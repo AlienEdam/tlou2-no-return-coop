@@ -1,5 +1,6 @@
 #pragma once
 #include "playback_options.hpp"
+#include "dog_presentation.hpp"
 #include "replica_job_handles.hpp"
 #include "victim_phase.hpp"
 #include "victim_root.hpp"
@@ -559,6 +560,14 @@ inline void Render(void* data,unsigned type,bool before){
     static thread_local p::Frame frame;
     if(nativeCommands.load(std::memory_order_relaxed)){
         if(!StillMapped(m,handle))return;
+        if(dog::Recipe(m.spawner)){
+            if(isHost&&before&&sampleCommandRoot){
+                p::NativePose body{};
+                if(ReadRoot(actor,body)&&StillMapped(m,handle))
+                    sampleCommandRoot(m,body,now,static_cast<std::uint32_t>(Micros()));
+            }else if(!isHost&&!before&&presentRoot)presentRoot(m,nullptr,now,nullptr);
+            return;
+        }
         if(!before){
             const auto observe=r97_commands::evaluatedVictim.load(std::memory_order_acquire);
             if(observe)observe({m.scope,m.spawner,m.occurrence},m.actor,m.id,m.peerId,m.generation,isHost);

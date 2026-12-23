@@ -71,6 +71,19 @@ inline constexpr std::array Pins{
     tw_player_inputs::detail::Pin{"Fade",Fade,0x1d2,0x88e59a3edfe01c03ULL},
     tw_player_inputs::detail::Pin{"ReadKey",ReadKey,0x1d,0x13b0985b83a8abb5ULL},
 };
+inline bool VerifyDog(std::uintptr_t base){
+    unsigned matched{};
+    for(const auto& p:Pins)if(p.rva==DogRegistration||p.rva==DogNative||p.rva==HasType){
+        if(!base||!tw_player_inputs::detail::Matches(base,p))return false;
+        ++matched;
+    }
+    return matched==3;
+}
+inline bool IsDog(std::uintptr_t base,std::uintptr_t type){
+    if(!base||!type)return false;
+    __try{return reinterpret_cast<bool(__fastcall*)(std::uintptr_t,std::uint64_t)>(base+HasType)(type,sid("Dog"));}
+    __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 inline bool Verify(std::uintptr_t base){
     if(!base||!std::all_of(Pins.begin(),Pins.end(),[&](const auto& p){return tw_player_inputs::detail::Matches(base,p);}))return false;
     return tw_player_locator::MatchImagePointers(base,[&](auto pointers){

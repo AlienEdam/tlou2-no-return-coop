@@ -2,6 +2,7 @@
 #include <span>
 #include "../../../ordinary_binding.hpp"
 #include "../../../ordinary_frame.hpp"
+#include "../../../dog_jobs.hpp"
 #include "../../../host_motion_timing_api.hpp"
 // r44 enemy AnimCmdList replay prototype (Twelve Weeks' puppet animation, GPL-3.0, adapted to P1-owned zombies).
 // P1: the census hook (anim_census.hpp) publishes each mapped original's translated list here (Publish); the network
@@ -607,6 +608,10 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     auto& receiver=twinReceivers[slot];
     const bool ordinaryReceiver=twin&&binding&&receiver.binding.load()==binding;
     const bool guardedTwin=ordinaryReceiver&&!epoch;
+    namespace dog=standalone::dog;
+    const auto canine=enemy?dog::Registered(slot,binding):dog::Token{};
+    const auto dogFrame=canine?standalone::ordinary_transition::Frame():0;
+    if(canine&&(!guardedTwin||!replaceNative||protectedJob||move.body||!dogFrame||!dog::Live(canine,copyAddress)))return 0;
     const bool movedHuman=move.body&&ordinaryReceiver&&epoch&&epoch==binding;
     namespace ob=standalone::ordinary_binding;
     const auto ticket=guardedTwin?receiver.Admission():ob::Ticket{};
@@ -634,6 +639,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     };
     if(!moveCurrent()){ib::Fail(ib::Job);return refused(continuity::Movement);}
     const bool pinned=admission&&ob::Gate::State(admission)!=ob::Mode::Ready;
+    if(canine&&(!admission||pinned))return 0;
     if((ticket.gate&&!admission)||(guardedTwin&&(!receiver.Live(copyAddress,binding)||receiver.input.load()==RigInput::Different))){
         ib::Fail(ticket.gate&&!admission?ib::Lease:ib::Rig);
         Note(slot,false);return refused(continuity::Admission);
@@ -644,7 +650,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         if(observed)observed->Sample(slot,epoch);
         Note(slot,false);pf::Path(pf::Scripted);return refused(continuity::Participant);
     }
-    const bool enemyHold=enemy&&replaceNative&&binding&&copyAddress&&(!epoch||humans.load(std::memory_order_relaxed));
+    const bool enemyHold=enemy&&!canine&&replaceNative&&binding&&copyAddress&&(!epoch||humans.load(std::memory_order_relaxed));
     auto& cached=enemy?enemyLastGood[slot]:lastGood;
     auto& gap=enemyGaps[epoch?1:0];
     const bool sameBinding=p.epoch.load(std::memory_order_relaxed)==epoch&&epoch==humanEpochs[slot].load(std::memory_order_acquire);
@@ -704,11 +710,16 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             if(!clockReadAt){hold=true;holdEvidence.reason=HoldReason::Clock;++gap.clockGap;pf::Set(pf::HoldOwnerClock);}
             else if(rootClock.Presented(nowUs)){++gap.clockCarried;pf::Set(pf::OwnerClockCarried);}
         }
-        if((guardedTwin||(twin&&epoch&&receiver.binding.load()==binding&&standalone::host_timing::humanEnabled.load()))&&!hold)if(const auto read=standalone::host_timing::readClock.load(std::memory_order_relaxed))
+        if(canine){
+            const auto clock=dog::clock.load();
+            const auto stamp=clock?clock(canine,copyAddress,dogFrame):0;
+            if(!stamp||!rootClock.first)return 0;
+            T=rootClock.last+static_cast<std::int32_t>(stamp-static_cast<std::uint32_t>(rootClock.last));
+        }else if((guardedTwin||(twin&&epoch&&receiver.binding.load()==binding&&standalone::host_timing::humanEnabled.load()))&&!hold)if(const auto read=standalone::host_timing::readClock.load(std::memory_order_relaxed))
             matchedTime=read(copyAddress,receiver.id.load(),receiver.generation.load(),projectedRoot);
-        if(matchedTime&&rootClock.first)
+        if(!canine&&matchedTime&&rootClock.first)
             T=rootClock.last+static_cast<std::int32_t>(static_cast<std::uint32_t>(matchedTime)-static_cast<std::uint32_t>(rootClock.last));
-        else if(!hold&&rootClock.first){
+        else if(!canine&&!hold&&rootClock.first){
             T=rootClock.Presented(nowUs);
             if(!T){++counters.stale;if(!enemyHold){Note(slot,false);pf::Path(pf::Stale);return refused(continuity::ClockTime);}hold=true;holdEvidence.reason=HoldReason::Clock;++gap.clockGap;pf::Set(pf::HoldOwnerClock);}
         }
@@ -834,7 +845,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             return playerTable;
         };
         const bool fallback=rich&&(!player||playerFallback.load(std::memory_order_relaxed));ClipFallback layers{};
-        const bool infected=twin&&rich&&!epoch;
+        const bool infected=twin&&rich&&!epoch&&!canine;
         const bool sampleRequired=layerTrace&&layerTrace->life&&rich&&!held&&!continuing;
         const bool probing=sampleRequired||(stockHuman&&rich);
         hc::JobPairs jobPairs;
@@ -887,7 +898,17 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             case ClipFallback::Refusal::SlotRange:++playerRefusedSlotRange;break;
             default:break;}
             if(layers.missing)++humanMissingClip;return 0u;};
+        bool hasClip=false;
         for(std::uint32_t i=0;i<count;){const auto sz=CmdSize(words[i]);
+            if(canine){
+                switch(CmdOp(words[i])){
+                case nr_census::OpClip:hasClip=true;break;
+                case nr_census::OpHeader:case nr_census::OpTerm:case nr_census::OpBlend:
+                case nr_census::OpFeather:case nr_census::OpFlip:case nr_census::OpMirror:
+                case nr_census::OpEmpty:break;
+                default:return 0;
+                }
+            }
             if(CmdOp(words[i])==nr_census::OpClip){std::uint64_t id{};std::memcpy(&id,words+i+2,8);
                 const auto face=player?nr_player_face::FindTrack(id):nr_player_face::Track{};
                 std::uintptr_t anim{};
@@ -994,7 +1015,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                         rejectedCandidate?Resolution::RefusedCandidate:Resolution::TrueMiss;
                     nr_infected_clips::resolverJournal.Note(slot,journalKey,id,result,selectedHierarchy);
                 }
-                if(strictTwin&&!epoch&&!held&&!continuing&&nr_infected_clips::Index(words[i+1])!=nr_infected_clips::Count){
+                if(strictTwin&&!canine&&!epoch&&!held&&!continuing&&nr_infected_clips::Index(words[i+1])!=nr_infected_clips::Count){
                     if(anim)nr_infected_clips::banks.Resolved(words[i+1],id);
                     else{
                         const auto exact=nr_clip_miss::PackageOf(id,words[i+1],true);
@@ -1002,6 +1023,12 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                     }
                 }
                 std::uintptr_t data{};std::uint32_t clipHier{};
+                if(canine){
+                    std::uint16_t frames{};
+                    if(!anim||!ReadQ(anim+ClipData,data)||!data||!ReadD(data+HierarchyId,clipHier)||clipHier!=hierId||
+                       !nr_player_assets::Read(data+0x22,frames)||!frames||!std::isfinite(F(words[i+5]))||
+                       F(words[i+5])<0||F(words[i+5])>float(frames-1))return 0;
+                }
                 if(!anim){++counters.clipMissing;if(strictTwin)++twinUnresolvedClips;
                     if(finish.output){
                         if(!finish.offsets)finish.offsets.emplace();
@@ -1042,6 +1069,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 if(sampleRequired)dependencies.Command(words+o);
                 o+=sz;}
             i+=sz;}
+        if(canine&&!hasClip)return 0;
         if(layers.missing&&layerTrace){layerTrace->result.fallback=true;layerTrace->result.fallbacks|=standalone::human_layers::EmptyOptional;}
         if(layers.missing){if(player){++playerFallbackLists;playerLayersZeroed+=layers.zeroed;}
             else{++enemyFallbackLists;enemyLayersZeroed+=layers.zeroed;}}
@@ -1148,7 +1176,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
                 ++hc::totals.bufferRefusals;revoked=true;return 0;
             }
         }
-        if(guardedTwin&&matchedTime&&replaceNative){
+        if(guardedTwin&&(matchedTime||canine)&&replaceNative){
             unsigned capacity{};
             if(!ReadD(list+8,capacity)||cursor>capacity||o>capacity-cursor)return 0;
         }
@@ -1160,9 +1188,27 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
             }
         }
         if(!moveCurrent()){ib::Fail(ib::Job);revoked=true;return 0;}
+        // The list is private until this callback returns. Restore the complete
+        // cursor and tail before falling through to stock if placement loses ownership.
+        std::array<std::uint32_t,4> original{};
+        if(canine){
+            if(!buffer||!dog::Live(canine,copyAddress)||dog::Registered(slot,binding)!=canine||
+               dog::Of(JobRig(ctx))!=dog::ForJob(slot,binding).rig||ticket.Read()!=admission||
+               !nr_player_assets::Read(list+12,original)||original[0]!=cursor)return 0;
+        }
         if(cursor>UINT32_MAX-o||!WriteBytes(buffer+4ull*cursor,words,o*4ull)){++counters.writeFailed;return 0;}
         const std::uint32_t next=cursor+o;const std::uint64_t zero8=0;const std::uint32_t zero4=0;
-        if(!WriteBytes(list+12,&next,4)||!WriteBytes(list+16,&zero8,8)||!WriteBytes(list+24,&zero4,4)){++counters.writeFailed;return 0;}
+        if(canine){
+            const std::uint32_t pending[]{next,0,0,0};
+            const auto place=dog::place.load();
+            if(!place||!WriteBytes(list+12,pending,sizeof(pending))||ticket.Read()!=admission||
+               captureBindings[slot].load()!=binding||streamRevision[slot].load()!=stream||
+               !place(canine,copyAddress,static_cast<unsigned>(displayTime),receiptUs,dogFrame)){
+                if(!WriteBytes(list+12,original.data(),sizeof(original)))++counters.writeFailed;
+                ++dog::refused;return 0;
+            }
+            ++dog::applied;
+        }else if(!WriteBytes(list+12,&next,4)||!WriteBytes(list+16,&zero8,8)||!WriteBytes(list+24,&zero4,4)){++counters.writeFailed;return 0;}
         if(node&&replaceNative&&(player||enemyHold)){node->gap=nextGap;node->locomotion=locomotion;node->localDraws=localDraws;}
         // Only describe the successful submission. Held retries use the existing
         // fallback evidence and cannot inherit a failed attempt's command path.
@@ -1188,7 +1234,7 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
         }
         if(guardedTwin)ib::Played(pick.sequence,hold||mix==Mix::Hold,unsigned(mix==Mix::Hold&&!hold?HoldReason::GapPose:holdEvidence.reason));
         if(finish.output){finish.peer=true;finish.sequence=pick.sequence;finish.capture=unsigned(shownTime);}
-        if(guardedTwin||(humanCopy&&matchedTime)){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,shownTime,hold||mix==Mix::Hold,displayTime,
+        if(!canine&&(guardedTwin||(humanCopy&&matchedTime))){if(const auto note=ordinaryDraw.load())note(slot,copyAddress,binding,pick.sequence,shownTime,hold||mix==Mix::Hold,displayTime,
             mix==Mix::Hold&&!hold?HoldEvidence{HoldReason::GapPose}:holdEvidence,words,o);}
         ++counters.frames;if(epoch)++humanFrames;drawnAt[slot].store(nowMs,std::memory_order_relaxed);Note(slot,true);
         if(epoch)humanDrawEpoch[slot].store(epoch,std::memory_order_release);
@@ -1315,6 +1361,14 @@ inline std::uintptr_t TryReplay(unsigned slot,std::uintptr_t ctx,std::uintptr_t 
     }
     if(before>=0)receiptUs=r.e[before].arrivalUs;
     if(layerTrace&&before>=0)layerTrace->result.requested=r.e[before].sequence;
+    if(canine){
+        if(before<0||!receiptUs||receiptUs>nowUs||nowUs-receiptUs>dog::FrameAgeUs||
+           T-m[before].t>dog::FrameAgeUs||!CopyEntry(r.e[before],m[before],a))return 0;
+        ++dog::selected;
+        const auto& entry=r.e[before];
+        displayTime=m[before].t;
+        return commit(a,m[before].n,{entry.sequence,entry.action,r.spawner,false},false);
+    }
     if(newest<0){++counters.empty;pf::Path(pf::Empty);return fail(HoldReason::Empty);}
     const auto ageTime=rootClock.first?(std::max)(T,rootClock.Target(nowUs)):T;
     if((rootClock.first&&before<0)||(epoch&&(before<0||ageTime-m[before].t>human::MaxHoldUs))){++counters.stale;pf::Path(pf::Stale);return fail(before<0?HoldReason::NoEarlier:HoldReason::Stale);}

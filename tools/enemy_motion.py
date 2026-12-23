@@ -12,7 +12,7 @@ FILE = re.compile(r"NoReturnStandalone\.enemy-motion\.(\d+)\.(\d+)\.jsonl", re.I
 MAX_DRAW_US = 125_000
 MAX_CLOCK_GAP_US = 6_000_000
 MAX_CLOCK_ERROR_US = 25_000
-KINDS = ("runner", "stalker", "clicker", "shambler", "bloater", "untyped")
+KINDS = ("runner", "stalker", "clicker", "shambler", "bloater", "untyped", "dog")
 
 
 @dataclass(slots=True)
@@ -51,6 +51,13 @@ def point(value):
     if len(value) != 3 or not all(isinstance(v, (float, int)) and math.isfinite(v) for v in value):
         raise ValueError("invalid enemy motion position")
     return tuple(value)
+
+
+def dog_summary(status):
+    """Read command counters separately from model visibility and job refusals."""
+    return {field: status.get(field) for field in (
+        "capture", "sent", "received", "stored", "selected", "applied", "fallback",
+        "refused", "submittedRoots", "visibleRigs", "rejectedJobs")}
 
 
 class Capture:

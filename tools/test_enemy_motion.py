@@ -45,6 +45,20 @@ def results(host=None,guest=None):
 
 
 class EnemyMotionTests(unittest.TestCase):
+    def test_dog_rejection_is_not_an_invisible_draw(self):
+        guest = batch(False, [(0, 1.)])
+        guest["actors"][0][9] = "dog"
+        guest["draws"][0][4] = 0
+        c = motion.Capture()
+        c.batch(guest, ("PC1", 2, 40), False)
+        self.assertEqual(c.kinds[KEY], {"dog"})
+        self.assertEqual(len(c.draws[KEY][False]), 1)
+        self.assertFalse(c.draws[KEY][False][0].drawn())
+        sample = motion.dog_summary(dict(received=4, stored=3, applied=1, rejectedJobs=2))
+        self.assertEqual([sample[k] for k in ("received", "stored", "applied", "rejectedJobs")], [4,3,1,2])
+        self.assertIsNone(sample["visibleRigs"])
+        self.assertEqual(len(c.draws[KEY][False]), 1)
+
     def test_infected_glide_requires_measured_jobs_and_resolves_writers(self):
         guest=batch(False,[(i,.02*i) for i in range(13)])
         guest["hostRootDraws"]=[dict(draw=i,owner="ordinary",pose="fresh",submitted=row[5],sequence=i+1)

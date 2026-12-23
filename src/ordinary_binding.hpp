@@ -4,7 +4,7 @@
 
 namespace standalone::ordinary_binding {
 using Id=std::uint64_t;
-enum class Read {MissingFamily, MissingRig, Infected, Other};
+enum class Read {MissingFamily, MissingRig, Infected, Other, Dog};
 struct Probe {Read result{};unsigned rig{};};
 enum class Decision {First, Ordinary, Rechecked, HoldFamily, HoldRig, Unsupported, RigChanged, Unverified};
 inline const char* Name(Decision d){
@@ -24,7 +24,8 @@ Decision Admit(unsigned previousRig,Verify verify,ReadNow read,unsigned& rig){
     }
     if(!verify())return Decision::Unverified;
     if(probe.result==Read::Other)return Decision::Unsupported;
-    if(probe.result!=Read::Infected)return !previousRig?Decision::Unverified:
+    if(probe.result==Read::Dog&&!probe.rig)return Decision::Unverified;
+    if(probe.result!=Read::Infected&&probe.result!=Read::Dog)return !previousRig?Decision::Unverified:
         probe.result==Read::MissingRig?Decision::HoldRig:Decision::HoldFamily;
     if(previousRig&&previousRig!=probe.rig)return Decision::RigChanged;
     rig=probe.rig;

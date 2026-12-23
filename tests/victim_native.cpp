@@ -268,6 +268,7 @@ void Close(){
 }
 
 #include "twin_native.inl"
+#include "dog_native.inl"
 
 namespace r205_tests {
 std::vector<std::uint8_t> Encoded(unsigned skeleton,bool includeTable){

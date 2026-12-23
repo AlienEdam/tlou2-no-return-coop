@@ -10,6 +10,7 @@
 #include "enemy_death_presentation.hpp"
 #include "ordinary_animation.hpp"
 #include "ordinary_binding.hpp"
+#include "dog_presentation.hpp"
 
 namespace standalone::r97_commands {
 struct Actor{
@@ -25,6 +26,7 @@ struct Actor{
     std::uintptr_t nativeHandle{};
     ordinary_binding::Ticket admission{};
     bool humanAiHandoff{};
+    dog::Token dog{};
 };
 struct Participant {
     std::uint64_t id{};std::uintptr_t actor{};std::uint32_t generation{};
@@ -40,7 +42,7 @@ struct Phase {
     Participant player{};
     bool operator==(const Phase&) const=default;
     bool Matches(const Actor& a,bool localHost)const{
-        return key.episode&&name&&hostId&&guestId&&actor&&generation&&host==localHost&&
+        return !a.dog&&key.episode&&name&&hostId&&guestId&&actor&&generation&&host==localHost&&
                key.scope==a.key.scope&&key.spawner==a.key.spawner&&key.occurrence==a.key.occurrence&&
                actor==a.actor&&generation==a.generation&&
                (host?hostId:guestId)==a.id&&(host?guestId:hostId)==a.peerId;
@@ -81,6 +83,7 @@ struct PairDraw {r97_roots::Pose player{},victim{};std::uint64_t sourceUs{};};
 bool AlignedVictim(const Phase& phase,const r97_roots::Draw& draw,std::uint64_t now,PairDraw& result);
 void NoteAlignedDraw();
 unsigned ReceiverSkeleton(std::uintptr_t actor);
+dog::Rig ReceiverRig(std::uintptr_t actor);
 bool OwnsThrownStunJob(unsigned slot,std::uintptr_t actor,std::uint64_t binding);
 bool Install(std::uintptr_t game);
 enum class Arrival { Refused,Buffered,Stored };

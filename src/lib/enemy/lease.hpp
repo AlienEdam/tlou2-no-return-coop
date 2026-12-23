@@ -208,6 +208,7 @@ public:
             }
         }
         if(!commanded_||now<commanded_||now-commanded_>=200){
+            if constexpr(requires{game.BeforeFallback(binding_);})if(!game.BeforeFallback(binding_))return;
             if(gap2<.04f){if(!holding_){if(!game.Clear(binding_)){state=State::Faulted;reason="arrival_clear_failed";++failures;return;}++holds;}holding_=true;walkGoalSet_=false;}
             else{
                 bool jumped=false;

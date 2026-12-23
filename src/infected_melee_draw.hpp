@@ -196,11 +196,12 @@ inline bool OnlyReplicaTarget(const std::array<mem::Handle,2>& roles,const mem::
 }
 inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id,std::uint32_t generation,
                                                       bool runnerSwingOnly,bool protectSelectedTarget=false,Id* soloMove=nullptr,Id* observedMove=nullptr,
-                                                      bool verifySelectedTarget=false){
+                                                      bool verifySelectedTarget=false,bool verifiedDog=false){
     using Stage=runner_guest_position::Action;
     const auto base=mem::game;
     const auto slotFor=[&]()->std::uintptr_t{
-        if(enemy_animation::Family(body)!=2)return ControllerActionSlot(base,body);
+        // A verified dog may share the two pinned NPC accessors. Do not infer a dog class from them.
+        if(!verifiedDog&&enemy_animation::Family(body)!=2)return ControllerActionSlot(base,body);
         std::uintptr_t table{},agent{},data{},ctl{},method{};
         if(!mem::Read(body,table)||!mem::Read(table+0xe90,method)||method!=base+0x4d1c90||
            !mem::Read(body+0x1bc8,agent)||!agent||!mem::Read(agent+8,data)||!data||!mem::Read(data+0x28,ctl)||!ctl||
@@ -266,6 +267,12 @@ inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id
     if((soloRows&&registered()!=*soloRows)||!identity.Matches(body)||slotFor()!=slot||
        !tw_player_paired::detail::Resolve(slot,after)||after!=action)return Stage::Unreadable;
     return action.live?Stage::Swing:Stage::Chase;
+}
+inline enemy_motion::RootAction DogController(std::uintptr_t body,Id id,std::uint32_t generation){
+    using A=runner_guest_position::Action;using R=enemy_motion::RootAuthority;
+    Id move{};
+    const auto state=IndependentAction(body,id,generation,false,true,&move,nullptr,false,true);
+    return {state==A::Chase?R::AI:state==A::Engaged?R::Participant:state==A::Swing?R::Combat:R::Unreadable,move};
 }
 inline enemy_motion::RootAction HostRootController(std::uintptr_t body,Id id,std::uint32_t generation){
     using A=runner_guest_position::Action;using R=enemy_motion::RootAuthority;
