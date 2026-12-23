@@ -112,23 +112,26 @@ inline void Preparation(Code c,Edit edit){
     for(auto failed:{path,time,off,on})c.Here(failed);
     c.Event(CommitPrep,34,{30,31,32,37,36,27});
     status(prep::Update);const auto ready=c.JumpTo(If,43);
+    status(prep::Resume);const auto local=c.JumpTo(If,43);
     status(prep::Complete);c.JumpTo(IfNot,43,frame);
-    c.Here(ready);
+    c.Here(ready);c.Here(local);
     write(Sid("survival-time-countdown"),30);write(Allowance,31);write(Held,32,true);
     c.Call(ResumeHud,46,{},false);
     c.Sym(37,0xee5e3bfeeee0c4c0ULL);c.Call(Sid("send-event"),46,{37,38,39,40,42});
     const auto noHold=c.JumpTo(IfNot,32);
     c.Call(Sid("hud-message-timer-pause"),46,{36},false);
     c.Here(noHold);
+    status(prep::Resume);const auto resume=c.JumpTo(If,43);
     status(prep::Complete);
     const auto ended=c.JumpTo(If,43);
     c.JumpTo(Branch,0,9);
     c.Here(ended);
     c.Float(43,1);c.Call(Sid("wait"),46,{43});c.JumpTo(Branch,0,110);
-    c.Here(stockPath);
-    const auto inactive=c.JumpTo(If,29);
-    c.Call(ResumeHud,46,{},false);c.Op(U16,32);write(Held,32,true);
-    c.Here(inactive);c.Op(U16,34);c.Resume(0,stock);
+    c.Here(stockPath);c.Here(resume);
+    // The original loop branches back to instruction zero after each
+    // wait. Only a new action may negotiate a new shared clock.
+    c.body[109]=To(c.body[109],c.Pc());
+    c.Op(U16,34);c.Resume(0,stock);
     auto debit=c.Redirect(58);
     c.JumpTo(If,34,frame);c.Resume(58,debit);
 }

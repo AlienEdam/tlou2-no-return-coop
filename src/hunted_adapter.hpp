@@ -3,15 +3,33 @@
 #include <bit>
 
 namespace standalone::hunted_prep {
-// Zero is also the result of an unreadable event. Only an explicit Stock
-// response permits a local debit. A failed Begin retries the initial reads.
-enum Decision : unsigned { RetryRead=0,Update=1,Complete=2,Wait=3,Stock=4 };
+// Zero is also the result of an unreadable event. Stock enters the original
+// loop directly. Resume installs both clocks before entering that loop.
+enum Decision : unsigned { RetryRead=0,Update=1,Complete=2,Wait=3,Stock=4,Resume=5 };
 struct ScriptClock {
-    double last{};
-    bool started{},guest{},sampled{},retrying{};
+    double last{},nextDebit{};
+    bool started{},guest{},sampled{},retrying{},released{};
     View pending{};
     unsigned read{};
     std::array<Id,5> fields{};
+    // The stock action spends one whole second *before* each wait. Both
+    // budgets started at whole seconds and only one runs at a time. Their
+    // sum therefore gives the unpaid fraction of the current wait, even
+    // when a backpack switch split that second between the two clocks.
+    Decision LocalFields(double clock,Inputs inputs){
+        started=retrying=guest=false;
+        if(inputs.clock)last=clock;
+        inputs.player=inputs.room=true; // Stock callbacks own the local bag now.
+        if(!inputs.Valid())return RetryRead;
+        const auto& t=pending.times;
+        const auto total=t.hunt+t.allowance;
+        nextDebit=std::floor(clock)+(t.done?0:total%1000);
+        pending.publish=true;
+        fields={t.done?Id(UINT32_MAX):t.hunt/1000,total/1000-t.hunt/1000,Id(t.held),
+                std::bit_cast<std::uint32_t>(float(t.hunt)/1000.f),
+                std::bit_cast<std::uint32_t>(float(t.allowance)/1000.f)};
+        return t.done?Complete:Update;
+    }
     Decision Poll(Channel& ch,bool begin,Id seconds,Id budget,Id held,float game,int inventory,
                   Id now,Inputs inputs={},bool replay=false){
         if(begin&&!retrying)*this={};
@@ -19,14 +37,19 @@ struct ScriptClock {
         inputs.manager=inputs.manager&&seconds<=Limit/1000&&budget<=Limit/1000&&held<=1&&(!begin||seconds);
         const double clock=double(game)*1000.;
         inputs.clock=inputs.clock&&std::isfinite(clock)&&clock>=0&&(guest||!sampled||clock>=last);
+        if(released)return inputs.script&&inputs.clock&&std::floor(clock)>=nextDebit?Stock:Wait;
         // A valid clock still measures elapsed time through a missed manager
-        // or HUD sample. Never consume a failed clock or a guest's local delta.
-        const unsigned delta=!sampled||guest||!inputs.clock?0u:
+        // or HUD sample. Guest deltas are only for a later return to stock.
+        const unsigned delta=!sampled||clock<last||!inputs.clock?0u:
             unsigned((std::min)(double(Limit),std::floor(clock)-std::floor(last)));
         if(inputs.clock&&!sampled){last=clock;sampled=true;}
         pending=ch.Poll(begin,inputs.manager?unsigned(seconds)*1000:0,inputs.manager?unsigned(budget)*1000:0,
                         delta,inventory,now,inputs,replay);
-        if(!pending.controlled)return !begin&&guest?Wait:Stock;
+        if(!pending.controlled){
+            if(pending.period)return LocalFields(clock,inputs);
+            started=retrying=false;
+            return Stock;
+        }
         guest=pending.guest;
         retrying=!pending.period;
         if(retrying)return RetryRead;
@@ -49,6 +72,11 @@ struct ScriptClock {
         const bool applied=ch.Commit(pending,inputs);
         read=0;pending.publish=false;
         if(!applied)return RetryRead;
+        if(!pending.controlled){
+            released=true;
+            if(pending.times.done)return Complete;
+            return nextDebit>std::floor(last)?Update:Resume;
+        }
         started=!pending.times.done;
         return started?Update:Complete;
     }

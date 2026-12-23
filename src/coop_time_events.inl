@@ -37,7 +37,7 @@ bool CoopTimeEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     if(cmd==vm::OpenBag||cmd==vm::CloseBag){
         if(a.size()!=1||!inputs.Valid())return true;
         if(hp::channel.Edge(cmd==vm::OpenBag,now)){*out=hp::Update;edgeAt=now;}
-        else if(!script.started&&!script.retrying)*out=hp::Stock;
+        else {*out=hp::Stock;edgeAt=0;}
         return true;
     }
     const bool begin=cmd==vm::BeginPrep;

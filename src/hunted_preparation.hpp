@@ -95,6 +95,7 @@ struct View {
     Times times{};
     bool controlled{},publish{},guest{};
     Id period{},revision{};
+    bool local{};
 };
 // Only the host spends either budget or declares completion. It publishes
 // both clocks under one revision, retrying the latest full state until ACK.
@@ -105,16 +106,52 @@ struct View {
 class Channel {
     struct Round {
         Room room{};
-        bool host{},local{},peer{},needAck{},finished{},ended{},retired{};
+        bool host{},local{},peer{},needAck{},finished{},ended{};
         Id period{},other{},seq{1},heard{},confirmed{},received{},lastRx{},lastSend{},lastFrame{},applied{};
         Times times{},snapshot{};
+        unsigned elapsed{};
+        Id clockAt{},decisionAt{};
     } r;
+    View release_{};
+    unsigned elapsed_{};
+    bool sampled_{};
     Id period_{},serial_{};
     mutable std::mutex mutex_;
     bool ready_{},observed_{},connected_{};
     Room route_{};
     bool host_{};
     static bool Recent(Id now,Id at,Id limit){return at&&Age(now,at)<limit;}
+    // One exit for either role, even if a new pairing arrives before the
+    // script polls again. Retain only this local action's clock and input.
+    void Retire(){
+        if(!r.period)return;
+        if(!r.finished&&!r.ended){
+            release_={.times=r.host||!r.heard?r.times:r.snapshot,.guest=!r.host,.period=r.period,
+                      .local=r.local};
+            elapsed_=r.elapsed;
+            sampled_=r.clockAt>=r.decisionAt;
+        }
+        r={};
+    }
+    View ResumeLocal(unsigned delta,bool clock){
+        if(!release_.period||!clock)return release_;
+        auto& t=release_.times;
+        if(release_.guest){
+            // A guest can finish the published interval. Missing decisions
+            // during a long silence cannot spend any subsequent seconds.
+            const unsigned left=(t.hunt+t.allowance)%1000;
+            delta=(std::min)(left?left:1000u,elapsed_+(sampled_?delta:0u));
+            release_.guest=false;
+        }
+        // Account for the interval up to this poll once. From here on even
+        // a failed HUD commit must retry with only the local backpack.
+        if(!t.done){
+            t.Advance(delta);
+            t.done=false; // Stock chooses the debit at zero unless already decided.
+            t.held=release_.local&&t.allowance;
+        }
+        return release_;
+    }
     void Changed(){++r.seq;r.lastSend=0;}
     void Publish(){
         r.times.held=!r.times.done&&r.times.allowance&&(r.local||r.peer);
@@ -134,11 +171,11 @@ public:
         observed_=Inputs{.room=reading==Reading::Present&&bool(room)&&capable}.Valid();
         if(!observed_)room.map=0;
         if(reading==Reading::Left||host!=host_||r.room.ChangedSession(room)||
-           (observed_&&r.room.map&&room.map!=r.room.map))r.retired=true;
+           (observed_&&r.room.map&&room.map!=r.room.map))Retire();
         route_=room;host_=host;
         ready_=reading!=Reading::Left&&capable;
         connected_=observed_&&ready_&&connected;
-        if(!r.period||r.retired)return;
+        if(!r.period)return;
         if(!observed_){
             // Preserve the claim's original expiry, outstanding receipts and
             // even an acknowledged completion awaiting its first script poll.
@@ -153,7 +190,10 @@ public:
         std::lock_guard lock(mutex_);
         // The sample lease limits transmission, never ownership of a stock
         // callback. Both close actions must stay suppressed through End.
-        if(!r.period||r.ended||r.retired)return false;
+        if(!r.period||r.ended){
+            if(release_.period)release_.local=open;
+            return false;
+        }
         if(r.finished)return true;
         if(r.local!=open){r.local=open;if(!r.host)Changed();}
         return true;
@@ -163,24 +203,32 @@ public:
     View Poll(bool begin,unsigned hunt,unsigned allowance,unsigned delta,int inventory,Id now,Inputs inputs,bool replay=false){
         std::lock_guard lock(mutex_);
         if(begin){
+            release_={};
             // Presence gates transmission only. A missed first check must
             // not select the local loop for the rest of the preparation.
-            if(!ready_)return {};
+            if(!ready_){r={};return {};}
             const Inputs start{.manager=inputs.manager&&hunt&&hunt<=Limit&&allowance<=Limit,
                                .script=inputs.script,.clock=inputs.clock};
             if(!start.Valid())
                 return {{},true,false,!host_};
             r={};
             r.room=route_;r.host=host_;r.period=++period_;
-            if(r.host)r.times=r.snapshot={hunt,allowance};
+            r.times={hunt,allowance,!r.host&&allowance&&inputs.player&&inventory==1};
+            if(r.host)r.snapshot=r.times;
         }
-        if(!r.period||r.finished||r.retired)return {};
+        if(!r.period)return ResumeLocal(delta,inputs.clock);
+        if(r.finished)return {};
         if(inputs.player&&inventory>=0&&r.local!=(inventory==1)){r.local=inventory==1;if(!r.host)Changed();}
         if(inputs.player&&inputs.script)r.lastFrame=now;
         if(r.host&&inputs.clock){
             r.times.Advance(delta);
             if(!Recent(now,r.lastRx,Lease))r.peer=false;
             Publish();
+        }
+        // For local continuation only. Never advance a guest's shared clocks.
+        if(!r.host&&inputs.clock){
+            if(r.clockAt>=r.decisionAt)r.elapsed=(std::min)(1000u,r.elapsed+delta);
+            r.clockAt=now;
         }
         const Id revision=r.host?r.seq:r.heard;
         inputs.room=inputs.room&&observed_;
@@ -192,7 +240,12 @@ public:
     // writing anything. Recheck the route and revision after those reads.
     bool Commit(const View& v,Inputs inputs){
         std::lock_guard lock(mutex_);
-        inputs.room=inputs.room&&observed_&&!r.retired&&v.period==r.period;
+        if(!v.controlled){
+            if(!inputs.Valid()||!v.publish||!v.period||v.period!=release_.period||v.local!=release_.local)return false;
+            release_={};
+            return true;
+        }
+        inputs.room=inputs.room&&observed_&&v.period==r.period;
         if(!inputs.Valid()||!v.publish||r.finished||v.revision<=r.applied||
            v.revision!=(r.host?r.seq:r.heard))return false;
         r.applied=v.revision;
@@ -201,14 +254,15 @@ public:
     }
     void End(){
         std::lock_guard lock(mutex_);
+        release_={};
         if(r.finished)r.ended=true;
-        else if(r.host)r.retired=true;
+        else if(r.host)r={};
     }
     template<class Sign,class Send> bool SendDue(const Link& l,Id now,Sign sign,Send send){
         Packet p{};
         {
             std::lock_guard lock(mutex_);
-            if(!connected_||!r.period||r.retired||!r.room.Matches(l)||r.host!=l.host||!l.Fresh(now)||
+            if(!connected_||!r.period||!r.room.Matches(l)||r.host!=l.host||!l.Fresh(now)||
                (!r.host&&!r.finished&&!Recent(now,r.lastFrame,SampleLease)))return false;
             // Once the host finishes there is no guest claim left to renew.
             const bool unconfirmed=(r.host||!r.finished)&&r.confirmed<r.seq;
@@ -227,7 +281,7 @@ public:
         Packet p{};const auto body=bytes.first(BodyBytes);
         if(!verify(body,bytes.last(32))||!Decode(body,p)||p.host==l.host||!p.room.Matches(l))return false;
         std::lock_guard lock(mutex_);
-        if(!connected_||!r.period||r.retired||r.room!=p.room||r.host!=l.host||p.serial<=r.received||
+        if(!connected_||!r.period||r.room!=p.room||r.host!=l.host||p.serial<=r.received||
            (p.echo&&p.echo!=r.period)||p.period<r.other||p.ack>r.seq)return false;
         // Once both actions have exchanged state, neither an early restart
         // nor a delayed introduction can re-address this action's terminal
@@ -249,6 +303,12 @@ public:
             if(p.revision==r.heard&&p.times!=r.snapshot)return false;
             if(p.revision>r.heard){
                 if(r.snapshot.done)return false;
+                // An initial echo of the starting values doesn't restart
+                // their interval. Never charge time before a new decision.
+                const auto& old=r.heard?r.snapshot:r.times;
+                if(old.hunt!=p.times.hunt||old.allowance!=p.times.allowance){
+                    r.elapsed=0;r.decisionAt=now;
+                }
                 r.snapshot=p.times;
             }
         }

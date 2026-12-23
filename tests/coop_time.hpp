@@ -339,6 +339,7 @@ inline void RoomReadings(nr_enemy::Signer& signer){
     std::puts("PASS r764 65536 paired room schedules against physical intervals, delivery order and confirmed changes");
 }
 #include "coop_time_schedules.hpp"
+#include "coop_time_departure.hpp"
 inline void Menu(){
     using namespace menu;
     using native_join::menu::Container;
@@ -437,6 +438,6 @@ inline void Menu(){
 inline void Run(){
     nr_enemy::Signer signer(encounter_join::Digest{});
     Capability();Boundaries(signer);Reconnect(signer);Schedules(signer);Authority(signer);
-    RoomReadings(signer);InputSchedules(signer);Menu();
+    RoomReadings(signer);InputSchedules(signer);Departures(signer);Menu();
 }
 } // namespace coop_time_tests
