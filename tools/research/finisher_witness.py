@@ -8,6 +8,9 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from melee_trace import HEADER, MAGIC, RINGS, V2_RINGS, TAPS, checksum, label, pose
 from archive_rows import rows
 from finisher_archive import digest, key
@@ -68,7 +71,7 @@ def snapshot(sample):
 
 def session(root, seat, ep, uid, generation, low_frame, high_frame):
     mid=root/seat
-    path=mid/"NoReturnStandalone.status.json"
+    path=recording_names.recorded(mid/"NoReturnCoop.status.json")
     arrays=("enemies.renderedStageReceipts.*","enemies.wholePairedActions.actions.*",
             "enemies.signedStageDecisions.*","enemies.lethalStageTiming.*","enemies.playerMeleeHistory.*",
             "enemyDeathDraws.rows.*","infectedLethalBlows.terminalFinishers.rows.*","playerDrawEvidence.runs.*",

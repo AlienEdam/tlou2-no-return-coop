@@ -100,7 +100,7 @@ inline void Serve(std::stop_token stop,const std::filesystem::path& folder,U bir
     try {
         Sink sink;
         if(!birth){ioError=ERROR_INVALID_DATA;return;}
-        const auto path=folder/(L"NoReturnStandalone.shield.v2."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(birth)+L".bin");
+        const auto path=folder/(L"NoReturnCoop.shield.v2."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(birth)+L".bin");
         sink.file=CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(sink.file==INVALID_HANDLE_VALUE){ioError=GetLastError();return;}
         sink.Checkpoint(false);enabled=!ioError;

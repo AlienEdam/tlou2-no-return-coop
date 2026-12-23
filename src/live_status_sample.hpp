@@ -1,4 +1,5 @@
 #pragma once
+#include "coop_profile.hpp"
 #include "frame_cost.hpp"
 #include "lib/run-join/encounter-join/run_socket_trace.hpp"
 #include "encounter_wait.hpp"
@@ -17,7 +18,7 @@ public:
     void Published(bool leaving){ended=leaving;}
     bool NeedsFinal() const {return !ended;}
     static bool ReadOption(const wchar_t* ini){
-        return GetPrivateProfileIntW(L"NoReturnStandalone",L"StatusReport",1,ini)!=0;
+        return GetPrivateProfileIntW(coop_profile::Section(ini),L"StatusReport",1,ini)!=0;
     }
 };
 struct LiveStatusSample {

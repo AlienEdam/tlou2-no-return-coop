@@ -284,17 +284,17 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     struct TempIni { const wchar_t* path; ~TempIni(){DeleteFileW(path);} } cleanup{ini};
     // Exercise the old opt-in, then remove it so the default is read from a
     // keyless INI after an actual alternation setting was active.
-    if(!WritePrivateProfileStringW(L"NoReturnStandalone",L"TraceRouteAlternate",L"1",ini))return 98;
+    if(!WritePrivateProfileStringW(L"NoReturnCoop",L"TraceRouteAlternate",L"1",ini))return 98;
     standalone::ConfigureDiagnosticTraces(ini);
     if(!standalone::melee_trace::alternate)return 99;
-    if(!WritePrivateProfileStringW(L"NoReturnStandalone",L"TraceRouteAlternate",nullptr,ini))return 98;
+    if(!WritePrivateProfileStringW(L"NoReturnCoop",L"TraceRouteAlternate",nullptr,ini))return 98;
     if(!enabled){
         for(const wchar_t* key:{L"TraceHumanMelee",L"TraceHumanState",L"TraceHumanStance",L"TracePartnerVelocity",
                                 L"TraceRescueSearch",L"TraceFitVm",L"TraceClickerStrikeChoice",L"TraceRouteAlternate",
                                 L"TracePuppetBinding",L"TraceFlinchDecisions",L"TracePhysicalInventory",
                                 L"TracePartnerInputs",L"TraceLegGroundInputs",L"TracePartnerBlendInputs",
                                 L"TraceCoopInteraction",L"TraceEngagedDecisions",L"TracePairedKills",L"TraceBench",L"TraceShortJoin",L"TraceStatisticsSection",L"TraceHuntedCap"}){
-            if(!WritePrivateProfileStringW(L"NoReturnStandalone",key,L"0",ini))return 98;
+            if(!WritePrivateProfileStringW(L"NoReturnCoop",key,L"0",ini))return 98;
         }
     }
     standalone::ConfigureDiagnosticTraces(ini);

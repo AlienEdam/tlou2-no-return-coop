@@ -220,7 +220,7 @@ inline void Options(){
     const auto path=std::filesystem::temp_directory_path()/(L"boss-start-"+std::to_wstring(GetCurrentProcessId())+L".ini");
     for(const auto& [text,expected]:std::array<std::pair<const char*,int>,7>{{
         {"",0},{"BossTest=0",0},{"BossTest=1",1},{"BossTest=2",2},{"BossTest=3",3},{"BossTest=1oops",-1},{"BossTest=-1",-1}}}){
-        {std::ofstream f(path);f<<"[NoReturnStandalone]\n"<<text<<"\n";Check(f.good(),"write offline INI");}
+        {std::ofstream f(path);f<<"[NoReturnCoop]\n"<<text<<"\n";Check(f.good(),"write offline INI");}
         const auto value=bt::Option(path.c_str());
         std::filesystem::remove(path);
         Check(value==expected,"strict host option and off by default");

@@ -290,8 +290,8 @@ class EnemyMotionTests(unittest.TestCase):
                 launch = dict(build="local", processId=7, processCreationFiletime=15)
                 played = dict(launch, role=role, enemyMotion=dict(observations=7, writerCalls={"body": 18}))
                 idle = dict(launch, role=other, enemyMotion=dict(observations=0, writerCalls={"body": 0}))
-                pinned = seat/"NoReturnStandalone.status.7.15.json"
-                journal = seat/"NoReturnStandalone.enemy-motion.7.15.jsonl"
+                pinned = seat/"NoReturnCoop.status.7.15.json"
+                journal = seat/"NoReturnCoop.enemy-motion.7.15.jsonl"
                 journal.write_text(json.dumps(batch(host))+"\n")
                 def score(current, older):
                     pinned.write_text(json.dumps(older))
@@ -318,11 +318,11 @@ class EnemyMotionTests(unittest.TestCase):
                 (folder/seat).mkdir()
                 s=statuses[seat]=dict(role="host" if host else "guest",build="local",processId=7,
                                       processCreationFiletime=15)
-                path=folder/seat/"NoReturnStandalone.enemy-motion.7.15.jsonl"
+                path=folder/seat/"NoReturnCoop.enemy-motion.7.15.jsonl"
                 path.write_bytes(json.dumps(batch(host)).encode()+b'\n{"v":')
                 manifest["machines"][seat]={"files":[dict(path=path.name,kind="enemyMotion",
                     sha256=hashlib.sha256(path.read_bytes()).hexdigest())]}
-                (folder/seat/"NoReturnStandalone.status.json").write_text(json.dumps(s))
+                (folder/seat/"NoReturnCoop.status.json").write_text(json.dumps(s))
             (folder/"manifest.json").write_text(json.dumps(manifest))
             res=motion.score_session(folder,{"LAN":"LAN","PC1":"PC1"},statuses,lambda _:None)
             self.assertEqual(len(res["files"]),2)

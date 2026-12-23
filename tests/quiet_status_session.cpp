@@ -15,8 +15,8 @@ extern "C" __declspec(dllexport) bool QuietSession(const wchar_t* directory,void
         FILETIME created{},exited{},kernel{},user{};
         if(!GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel,&user)){ready.set_value(false);return;}
         const snapshots::Owner id{GetCurrentProcessId(),(std::uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime};
-        const auto canonical=snapshots::Rotate(folder,"NoReturnStandalone.status",id);
-        const auto named=snapshots::Named(folder,"NoReturnStandalone.status",id);
+        const auto canonical=snapshots::Rotate(folder,"NoReturnCoop.status",id);
+        const auto named=snapshots::Named(folder,"NoReturnCoop.status",id);
         snapshotPrefix=snapshots::Prefix(id);
         LiveStatusSchedule schedule(LiveStatusSchedule::ReadOption((folder/L"offline.ini").c_str()));
         status_writer::Requests<LiveStatusSample> writer;

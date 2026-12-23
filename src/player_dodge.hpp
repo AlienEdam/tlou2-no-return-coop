@@ -6,7 +6,7 @@
 
 namespace standalone::player_dodge {
 namespace melee=r97_melee;
-// r222 (GOAL 73): [NoReturnStandalone] BystanderSignedOrder=0 restores r207-r221 for an A/B test.
+// r222 (GOAL 73): [NoReturnCoop] BystanderSignedOrder=0 restores r207-r221 for an A/B test.
 inline std::atomic<bool> bystanderSignedOrder{true};
 inline std::atomic<std::uint64_t> bystanderOrderAdvances{},bystanderReceipts{};
 using victim_roots::Action;

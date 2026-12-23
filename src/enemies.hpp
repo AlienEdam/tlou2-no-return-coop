@@ -1,4 +1,5 @@
 #pragma once
+#include "coop_profile.hpp"
 #include "limb_record.hpp"
 #include "combat_history.hpp"
 #include "shield_state.hpp"
@@ -1089,10 +1090,10 @@ inline void ClipStored(host_motion::Time,host_motion::Time,unsigned,host_motion:
 }
 inline void ReadRootLocatorOption(const wchar_t* ini){
     wchar_t value[16]{};
-    GetPrivateProfileStringW(L"NoReturnStandalone",L"ExperimentalInfectedRoot",L"0",value,16,ini);
+    GetPrivateProfileStringW(coop_profile::Section(ini),L"ExperimentalInfectedRoot",L"0",value,16,ini);
     experimentalInfectedRoot.store(std::wstring_view(value)==L"1");
     std::wstring setting(64,L'\0');
-    while(GetPrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"",setting.data(),static_cast<DWORD>(setting.size()),ini)==setting.size()-1&&setting.size()<32768)
+    while(GetPrivateProfileStringW(coop_profile::Section(ini),L"EnemyCopyMotion",L"",setting.data(),static_cast<DWORD>(setting.size()),ini)==setting.size()-1&&setting.size()<32768)
         setting.resize(setting.size()*2);
     setting.resize(std::wcslen(setting.c_str()));
     using M=ordinary_locator::CopyMotion;
@@ -1109,17 +1110,17 @@ inline void ReadRootLocatorOption(const wchar_t* ini){
     {std::lock_guard guard(motionSettingMutex);unknownMotionSetting=unknown.str();}
     copyMotion.store(mode);requestHostMotion.store(mode==M::Host);
     wchar_t timing[32]{};
-    finisher_presentation::stageFirst=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherStageFirst",0,ini)==1;
-    finisher_presentation::ownsDeath=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherOwnsDeath",0,ini)==1;
-    partner_packages::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"PartnerLoadPackages",1,ini)==1;
-    partner_clips::resolve=GetPrivateProfileIntW(L"NoReturnStandalone",L"PartnerClipResolve",0,ini)==1;
-    finisher_presentation::noEmptyPose=GetPrivateProfileIntW(L"NoReturnStandalone",L"PartnerNoEmptyPose",0,ini)==1;
-    GetPrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"newest",timing,32,ini);
+    finisher_presentation::stageFirst=GetPrivateProfileIntW(coop_profile::Section(ini),L"FinisherStageFirst",0,ini)==1;
+    finisher_presentation::ownsDeath=GetPrivateProfileIntW(coop_profile::Section(ini),L"FinisherOwnsDeath",0,ini)==1;
+    partner_packages::enabled=GetPrivateProfileIntW(coop_profile::Section(ini),L"PartnerLoadPackages",1,ini)==1;
+    partner_clips::resolve=GetPrivateProfileIntW(coop_profile::Section(ini),L"PartnerClipResolve",0,ini)==1;
+    finisher_presentation::noEmptyPose=GetPrivateProfileIntW(coop_profile::Section(ini),L"PartnerNoEmptyPose",0,ini)==1;
+    GetPrivateProfileStringW(coop_profile::Section(ini),L"HostMotionTiming",L"newest",timing,32,ini);
     const bool matched=_wcsicmp(timing,L"matched")==0;
     matchedTiming.store(matched);
-    humanFreeMotion=matched&&mode==M::Host&&GetPrivateProfileIntW(L"NoReturnStandalone",L"HumanFreeMotion",0,ini)==1;
-    traceHumanStance=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanStance",1,ini)==1;
-    const bool allHumans=mode==M::Host&&GetPrivateProfileIntW(L"NoReturnStandalone",L"HumanHostMotion",1,ini)==1;
+    humanFreeMotion=matched&&mode==M::Host&&GetPrivateProfileIntW(coop_profile::Section(ini),L"HumanFreeMotion",0,ini)==1;
+    traceHumanStance=GetPrivateProfileIntW(coop_profile::Section(ini),L"TraceHumanStance",1,ini)==1;
+    const bool allHumans=mode==M::Host&&GetPrivateProfileIntW(coop_profile::Section(ini),L"HumanHostMotion",1,ini)==1;
     host_timing::humanAllStates=allHumans;
     host_timing::humanEnabled=allHumans||humanFreeMotion.load();
     host_timing::nativeHumanJob.store(allHumans?&host_root::NativeHumanStage:nullptr);

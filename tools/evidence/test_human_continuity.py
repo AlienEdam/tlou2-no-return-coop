@@ -108,8 +108,8 @@ class Continuity(unittest.TestCase):
 
     def test_submitted_commands_and_generation(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp)/"NoReturnStandalone.enemy-motion.1.2.jsonl"
-            ext = Path(tmp)/"NoReturnStandalone.human-continuity.v1.1.2.bin"
+            path = Path(tmp)/"NoReturnCoop.enemy-motion.1.2.jsonl"
+            ext = Path(tmp)/"NoReturnCoop.human-continuity.v1.1.2.bin"
             def sample(host=False, generation=6, **variant):
                 batch = dict(batch=1, actors=[[1,2,1,1,3,0,4,5,6,"human",int(host),7,8,9,10,1]],
                              draws=[], rigPostureHeights=[], humanPresentation=[], hostRootDraws=[])
@@ -177,8 +177,8 @@ class Continuity(unittest.TestCase):
 
     def test_prefix_and_join(self):
         with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp)/"NoReturnStandalone.enemy-motion.1.2.jsonl"
-            e = Path(tmp)/"NoReturnStandalone.human-continuity.v1.1.2.bin"
+            p = Path(tmp)/"NoReturnCoop.enemy-motion.1.2.jsonl"
+            e = Path(tmp)/"NoReturnCoop.human-continuity.v1.1.2.bin"
             row = hc.ROW.pack(1,0,100,20,0,5,hc.CHECK.index("permit"),2,0x4843)
             tail = hc.ROW.pack(2,1,103,21,0,5,3,0,0x4843)
             for n in range(40):

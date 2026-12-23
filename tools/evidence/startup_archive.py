@@ -1,7 +1,7 @@
 """Correlate a saved game WER, its minidump and merged-archive file operations.
 
 Native Process Monitor CSV exports may use a UTC timestamp column, or its Time of
-Day column with NoReturnStandalone.archive-io.clock.json containing startUtc
+Day column with NoReturnCoop.archive-io.clock.json containing startUtc
 (offset-aware ISO timestamp in the trace's local time zone). Input is per machine.
 Only associations observed in that machine's trace are reported.
 """
@@ -12,11 +12,15 @@ import json
 import mmap
 import ntpath
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 import re
 import struct
 
-TRACE = "NoReturnStandalone.archive-io.csv"
-CLOCK = "NoReturnStandalone.archive-io.clock.json"
+TRACE = "NoReturnCoop.archive-io.csv"
+CLOCK = "NoReturnCoop.archive-io.clock.json"
 ARCHIVE = "modloader-merge.psarc"
 FILE_EPOCH = 11644473600
 
@@ -109,9 +113,9 @@ def dump_evidence(path,report):
                     archivePathOnFaultingStack=True)
 
 def io_rows(folder):
-    path=folder/TRACE
+    path=recording_names.recorded(folder/TRACE)
     if not path.is_file():return None
-    clock=folder/CLOCK; anchor=None
+    clock=path.with_name(path.name.replace(".csv", ".clock.json")); anchor=None
     if clock.is_file():anchor=stamp(json.loads(clock.read_bytes())["startUtc"])
     prev=None;day=anchor.date() if anchor else None
     with path.open(encoding="utf-8-sig",newline="") as f:
@@ -137,7 +141,7 @@ def io_rows(folder):
                        detail=row.get("Detail",""),handle=row.get("Handle",""))
 
 def correlate(folder):
-    events=sorted(io_rows(folder),key=lambda r:(r["time"],r["order"]));available=(folder/TRACE).is_file()
+    events=sorted(io_rows(folder),key=lambda r:(r["time"],r["order"]));available=recording_names.recorded(folder/TRACE).is_file()
     results=[];seen=set()
     for w in sorted(folder.rglob("Report.wer")):
         r=wer(w)

@@ -9,6 +9,10 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from functools import cache
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+import recording_names
 
 HEADER = struct.Struct("<5Q")
 RECORD = struct.Struct("<4Q2I8f")
@@ -21,8 +25,8 @@ WINDOWS_EPOCH = 116444736000000000
 def read_capture(directory):
     receipt_path = directory / "capture.json"
     receipt = json.loads(receipt_path.read_bytes()) if receipt_path.is_file() else {}
-    status_name = receipt.get("statusFile", "NoReturnStandalone.status.json")
-    if status_name not in ("NoReturnStandalone.status.json", "NoReturnStandalone.status.json.tmp"):
+    status_name = receipt.get("statusFile", recording_names.recorded(directory / "NoReturnCoop.status.json").name)
+    if status_name not in recording_names.names("NoReturnCoop.status.json") + recording_names.names("NoReturnCoop.status.json.tmp"):
         raise ValueError("Unknown runner status snapshot")
     status = json.loads((directory / status_name).read_bytes())
     stats = status["runnerTrace"]

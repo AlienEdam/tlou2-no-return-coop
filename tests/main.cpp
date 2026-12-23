@@ -1337,6 +1337,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "player_progress.hpp"
 #include "physical_participant_fixture.hpp"
 #include "crash_reports.hpp"
+#include "coop_profile.hpp"
 #include "exit_reasons.hpp"
 #include "victim_camera_checks.hpp"
 
@@ -2381,6 +2382,10 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="partner-burst"){partner_input_tests::Burst();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-inputs"){partner_input_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="post-anim-velocity"){post_anim_velocity_tests::Run();return 0;}
+        if(argc==1||(argc==2&&std::string_view(argv[1])=="coop-profile")){
+            coop_profile_tests::Run();
+            if(argc!=1)return 0;
+        }
         if(argc==1)boss_start_tests::Run();
         if(argc==1){host_join_tests::Run();punch_routes::Run();host_reply_tests::Run();Units();partner_health_tests::Run();partner_input_tests::Run();post_anim_velocity_tests::Run();leg_ground_tests::Run();replica_bound_frame_tests::Run();infected_render_tests::Run();boss_infected_tests::motion::Run();boss_infected_tests::channels::Run();std::cout<<"PASS attachment overlap and pose continuity, retail clock and player-damage call contracts, partner entry wait, enemy replication and inherited standalone regressions\n";}
         else if(argc==4&&std::string_view(argv[1])=="tw-root-hardware")tw_root_hardware_tests::ReplayFile(argv[2],argv[3]);

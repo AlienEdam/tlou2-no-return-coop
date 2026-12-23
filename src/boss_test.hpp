@@ -1,4 +1,5 @@
 #pragma once
+#include "coop_profile.hpp"
 #include "lib/join-run/network.hpp"
 #include "lib/run-join/world-import/board_import.hpp"
 
@@ -12,7 +13,7 @@ using boundary_graph::Sid;
 inline int requested{};
 inline int Option(const wchar_t* ini){
     wchar_t value[16]{};
-    const auto n=GetPrivateProfileStringW(L"NoReturnStandalone",L"BossTest",L"0",value,16,ini);
+    const auto n=GetPrivateProfileStringW(coop_profile::Section(ini),L"BossTest",L"0",value,16,ini);
     if(!n)return 0;
     return n==1&&value[0]>=L'0'&&value[0]<=L'9'?value[0]-L'0':-1;
 }

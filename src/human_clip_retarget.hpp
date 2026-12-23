@@ -1,4 +1,5 @@
 #pragma once
+#include "coop_profile.hpp"
 #include "human_clip_residency.hpp"
 #include "lib/method6/enemy/human_replay.hpp"
 #include <Windows.h>
@@ -11,7 +12,7 @@ inline std::atomic<bool> stockMode{};
 inline std::atomic<Id> retargetImage{};
 inline void ReadLookupOption(const wchar_t* ini){
     wchar_t word[16]{};
-    GetPrivateProfileStringW(L"NoReturnStandalone",L"HumanClipLookup",L"strict",word,16,ini);
+    GetPrivateProfileStringW(coop_profile::Section(ini),L"HumanClipLookup",L"strict",word,16,ini);
     stockMode.store(_wcsicmp(word,L"stock")==0);
 }
 inline void ConfigureRetarget(Id image){

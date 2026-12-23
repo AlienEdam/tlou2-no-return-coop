@@ -113,7 +113,7 @@ def main():
     if before != source_fingerprint():
         raise ValueError("Source changed during compilation")
     receipt = dict(passed=True, revision=version, branch=branch, commit=git("rev-parse", "HEAD").decode().strip(),
-                   sourceTree=before, retailSha256=digest(retail), pluginSha256=digest(Path("build/NoReturnStandalone.asi")),
+                   sourceTree=before, retailSha256=digest(retail), pluginSha256=digest(Path("build/NoReturnCoop.asi")),
                    helperSha256=digest(Path("build/NoReturnFreezeCapture-r206.exe")), requiredPassMarkers=len(required),
                    passLines=sum(x.startswith("PASS ") for x in lines), startedUtc=started,
                    completedUtc=datetime.now(timezone.utc).isoformat(), activeGames=int(running),

@@ -1,4 +1,5 @@
 #include "standalone_version.hpp"
+#include "coop_profile.hpp"
 #include "start_report.hpp"
 #include <winsock2.h>
 #include <windows.h>
@@ -1248,7 +1249,7 @@ void ConfigureRescueCaptures(bool search,bool fit){
     bystander::observeLease=search?+[](const bystander::Lease* l){rescue_reference::leaseView.Publish(l);}:nullptr;
 }
 void ConfigureDiagnosticTraces(const wchar_t* ini){
-    const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(L"NoReturnStandalone",key,1,ini);};
+    const auto option=[ini](const wchar_t* key){return GetPrivateProfileIntW(coop_profile::Section(ini),key,1,ini);};
     trace_options::Configure(option);
     interactions::enabled=history_log::Configure(option);
     obs::enabled=option(L"TraceCombatObservation")!=0;
@@ -1265,12 +1266,12 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     limb_record::enabled=option(L"TraceLimbLoss")!=0;
     enemies::ReadRootLocatorOption(ini);
     knee_reaction::enabled=option(L"PartnerKneeReaction")==1;
-    bite_down::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"BiteDown",0,ini)==1;
-    grab_replay::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherPresentation",1,ini)==1;
+    bite_down::enabled=GetPrivateProfileIntW(coop_profile::Section(ini),L"BiteDown",0,ini)==1;
+    grab_replay::enabled=GetPrivateProfileIntW(coop_profile::Section(ini),L"FinisherPresentation",1,ini)==1;
     rescue_alignment::enabled=option(L"TraceRescueAlignment")!=0;
     speech::enabled=option(L"TraceRescueSpeech")!=0;
-    deadly_bite::enabled=(grab_replay::enabled||bite_down::enabled)&&GetPrivateProfileIntW(L"NoReturnStandalone",L"DeadlyBite",1,ini)==1;
-    grab_replay::standingPlayback=grab_replay::enabled&&deadly_bite::enabled&&GetPrivateProfileIntW(L"NoReturnStandalone",L"DeadlyBitePlayback",1,ini)==1;
+    deadly_bite::enabled=(grab_replay::enabled||bite_down::enabled)&&GetPrivateProfileIntW(coop_profile::Section(ini),L"DeadlyBite",1,ini)==1;
+    grab_replay::standingPlayback=grab_replay::enabled&&deadly_bite::enabled&&GetPrivateProfileIntW(coop_profile::Section(ini),L"DeadlyBitePlayback",1,ini)==1;
     deadly_bite::local=&coop_revive::channel.Bite();
     deadly_bite::current=&grab_replay::native::CurrentHold;
     rescue_trace::watchStanding=grab_replay::standingPlayback;
@@ -1281,14 +1282,14 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
         grab_replay::service=&grab_replay::native::Service;
         if(grab_replay::standingPlayback&&!bite_down::enabled)grab_replay::prime=&grab_replay::native::Prime;
     }
-    paired_down::enabled=bite_down::LegacyPair(GetPrivateProfileIntW(L"NoReturnStandalone",L"PairedKillDown",0,ini)==1);
+    paired_down::enabled=bite_down::LegacyPair(GetPrivateProfileIntW(coop_profile::Section(ini),L"PairedKillDown",0,ini)==1);
     if(paired_down::enabled){
         paired_down::intercept=&paired_down::native::Intercept;
         paired_down::capture=&paired_down::native::Capture;
         paired_down::holding=&paired_down::native::Holding;
         paired_down::measure=&paired_down::native::Measure;
     }
-    coop_revive_health::downedNoTarget=GetPrivateProfileIntW(L"NoReturnStandalone",L"DownedNoTarget",1,ini)!=0;
+    coop_revive_health::downedNoTarget=GetPrivateProfileIntW(coop_profile::Section(ini),L"DownedNoTarget",1,ini)!=0;
     human_state::enabled.store(human_state::FromIni(ini),std::memory_order_relaxed);
     hideout_positions::journal.enabled=option(L"TraceHideoutPositions")!=0;
     scoreboard::section::enabled=option(L"StatisticsSection")!=0;
@@ -1333,7 +1334,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     prototype_decisions::tracePuppet=option(L"TracePuppetBinding")==1;
     prototype_decisions::traceFlinch=option(L"TraceFlinchDecisions")==1;
     // This opt-in changes the host's player-attack route.
-    melee_trace::alternate=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceRouteAlternate",0,ini)!=0;
+    melee_trace::alternate=GetPrivateProfileIntW(coop_profile::Section(ini),L"TraceRouteAlternate",0,ini)!=0;
 }
 bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     practice::SetEnabled(withPractice);
@@ -1702,19 +1703,20 @@ DWORD WINAPI RunWorker(void* module) {
         const auto folder=std::filesystem::path(boundary_support::ModulePath(static_cast<HMODULE>(module))).parent_path();
         const snapshots::Owner launch{GetCurrentProcessId(),freeze::Birth(GetCurrentProcess())};
         snapshotPrefix=snapshots::Prefix(launch);
-        statusPath=snapshots::Rotate(folder,"NoReturnStandalone.status",launch);
-        launchStatusPath=snapshots::Named(folder,"NoReturnStandalone.status",launch);
-        snapshots::Prune(folder,"NoReturnStandalone.writer",8);
-        snapshots::Prune(folder,"NoReturnStandalone.recovery",8);
-        speechPath=snapshots::Rotate(folder,"NoReturnStandalone.rescue-speech",launch);
-        movementPath=snapshots::Rotate(folder,"NoReturnStandalone.movement",launch);
-        tw_player_root_commit::ReadCopyPassOption((folder/L"NoReturnStandalone.ini").c_str());
-        player_dodge::bystanderSignedOrder.store(GetPrivateProfileIntW(L"NoReturnStandalone",L"BystanderSignedOrder",1,
-            (folder/L"NoReturnStandalone.ini").c_str())!=0);
+        statusPath=snapshots::Rotate(folder,"NoReturnCoop.status",launch);
+        launchStatusPath=snapshots::Named(folder,"NoReturnCoop.status",launch);
+        snapshots::Prune(folder,"NoReturnCoop.writer",8);
+        snapshots::Prune(folder,"NoReturnCoop.recovery",8);
+        speechPath=snapshots::Rotate(folder,"NoReturnCoop.rescue-speech",launch);
+        movementPath=snapshots::Rotate(folder,"NoReturnCoop.movement",launch);
+        const auto iniPath=coop_profile::ReadPath(folder);
+        const auto* section=coop_profile::Section(iniPath.c_str());
+        tw_player_root_commit::ReadCopyPassOption(iniPath.c_str());
+        player_dodge::bystanderSignedOrder.store(GetPrivateProfileIntW(section,L"BystanderSignedOrder",1,
+            iniPath.c_str())!=0);
         std::ifstream encounterIni(folder/L"NoReturnCoopEncounters.ini",std::ios::binary);
         encounter_scaling::configured=encounter_scaling::Parse(encounterIni);
-        const auto iniPath=folder/L"NoReturnStandalone.ini";
-        engaged::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"EngagedNoInterrupt",1,iniPath.c_str())!=0;
+        engaged::enabled=GetPrivateProfileIntW(section,L"EngagedNoInterrupt",1,iniPath.c_str())!=0;
         engaged::reactionGate=&engaged::Reaction;
         engaged::selectionGate=&engaged::Selection;
         speech::soloRecord=&solo_rescue::NativeSpeech;
@@ -1732,43 +1734,43 @@ DWORD WINAPI RunWorker(void* module) {
             return link.Fresh(GetTickCount64())&&link.hostBoot==host&&link.joinBoot==guest&&link.run==run?link.encounter:0;
         };
         hit_candidates::settings.store(
-            (GetPrivateProfileIntW(L"NoReturnStandalone",L"HitSprayParticle",0,iniPath.c_str())==1?1u:0u)|
-            (GetPrivateProfileIntW(L"NoReturnStandalone",L"HitSkinRibbon",0,iniPath.c_str())==1?2u:0u)|
-            (GetPrivateProfileIntW(L"NoReturnStandalone",L"HitDripSpawner",0,iniPath.c_str())==1?4u:0u));
+            (GetPrivateProfileIntW(section,L"HitSprayParticle",0,iniPath.c_str())==1?1u:0u)|
+            (GetPrivateProfileIntW(section,L"HitSkinRibbon",0,iniPath.c_str())==1?2u:0u)|
+            (GetPrivateProfileIntW(section,L"HitDripSpawner",0,iniPath.c_str())==1?4u:0u));
         human_clip::ReadLookupOption(iniPath.c_str());
-        playback_options::grabKillRelay=GetPrivateProfileIntW(L"NoReturnStandalone",L"GrabKillRelay",0,iniPath.c_str())==1;
-        playback_options::rescueApproachAssist=GetPrivateProfileIntW(L"NoReturnStandalone",L"RescueApproachAssist",1,iniPath.c_str())!=0;
-        playback_options::rescueHostDecides=GetPrivateProfileIntW(L"NoReturnStandalone",L"RescueHostDecides",0,iniPath.c_str())==1;
+        playback_options::grabKillRelay=GetPrivateProfileIntW(section,L"GrabKillRelay",0,iniPath.c_str())==1;
+        playback_options::rescueApproachAssist=GetPrivateProfileIntW(section,L"RescueApproachAssist",1,iniPath.c_str())!=0;
+        playback_options::rescueHostDecides=GetPrivateProfileIntW(section,L"RescueHostDecides",0,iniPath.c_str())==1;
         wchar_t traversalMode[24]{};
-        GetPrivateProfileStringW(L"NoReturnStandalone",L"PartnerTraversalRoot",L"legacy",traversalMode,static_cast<DWORD>(std::size(traversalMode)),iniPath.c_str());
+        GetPrivateProfileStringW(section,L"PartnerTraversalRoot",L"legacy",traversalMode,static_cast<DWORD>(std::size(traversalMode)),iniPath.c_str());
         wchar_t rootMode[24]{}, pairMode[24]{};
-        GetPrivateProfileStringW(L"NoReturnStandalone",L"PartnerRoot",L"",rootMode,static_cast<DWORD>(std::size(rootMode)),iniPath.c_str());
-        GetPrivateProfileStringW(L"NoReturnStandalone",L"SignedPairPlayback",L"native",pairMode,static_cast<DWORD>(std::size(pairMode)),iniPath.c_str());
+        GetPrivateProfileStringW(section,L"PartnerRoot",L"",rootMode,static_cast<DWORD>(std::size(rootMode)),iniPath.c_str());
+        GetPrivateProfileStringW(section,L"SignedPairPlayback",L"native",pairMode,static_cast<DWORD>(std::size(pairMode)),iniPath.c_str());
         playback_options::Configure(pairMode,rootMode,traversalMode);
         bystander::native::rescueReferenceCurrent=&grapple_rescue::ReferenceCastCurrent;
         playback_options::referenceHold.store(&bystander::native::ReferenceHolds);
         player_traversal::mode.store(playback_options::ownerRoot ? player_traversal::Mode::Owner : player_traversal::Mode::Legacy);
 
-        doors::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"DoorSync",1,iniPath.c_str())!=0;
-        partner_input::prefix=folder/(L"NoReturnStandalone.partner-input."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(freeze::Birth(GetCurrentProcess())));
+        doors::enabled=GetPrivateProfileIntW(section,L"DoorSync",1,iniPath.c_str())!=0;
+        partner_input::prefix=folder/(L"NoReturnCoop.partner-input."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(freeze::Birth(GetCurrentProcess())));
         ConfigureDiagnosticTraces(iniPath.c_str());
         if(partner_input::enabled)motion_journal::Start(partner_input::prefix.wstring()+L".motion.bin");
-        finisher_victim::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherVictimHold",0,iniPath.c_str())==1;
-        finisher_release::enabled=GetPrivateProfileIntW(L"NoReturnStandalone",L"FinisherReleaseBlend",1,iniPath.c_str())==1;
+        finisher_victim::enabled=GetPrivateProfileIntW(section,L"FinisherVictimHold",0,iniPath.c_str())==1;
+        finisher_release::enabled=GetPrivateProfileIntW(section,L"FinisherReleaseBlend",1,iniPath.c_str())==1;
         if(finisher_victim::enabled)r97_players::BindFinisherVictim(&bystander::native::DrawHeldVictim);
         prototype_decisions::bundle=(playback_options::ownerRoot?1u:0u)|(playback_options::reference?2u:0u)|
             (enemies::requestHostMotion.load()?8u:enemies::copyMotion==ordinary_locator::CopyMotion::Puppet?4u:0u);
         constexpr std::array types{L"Runner",L"Stalker",L"Clicker",L"Shambler",L"Bloater"};
         for(unsigned i=0;i<types.size();++i){
-            const unsigned value=GetPrivateProfileIntW(L"NoReturnStandalone",types[i],0,iniPath.c_str());
+            const unsigned value=GetPrivateProfileIntW(section,types[i],0,iniPath.c_str());
             if(value>wave_spawns::Capacity){wave_test::invalidConfiguration=true;break;}
             wave_test::configured[i]=static_cast<std::uint8_t>(value);
         }
         if(!wave_test::Valid(wave_test::configured))wave_test::invalidConfiguration=true;
         if(wave_test::invalidConfiguration)wave_test::configured={};
         bystander::readAttackOption=[]{
-            const auto ini=statusPath.parent_path()/L"NoReturnStandalone.ini";
-            return GetPrivateProfileIntW(L"NoReturnStandalone",L"BystanderPlayerAttacks",0,ini.c_str())!=0;
+            const auto ini=coop_profile::ReadPath(statusPath.parent_path());
+            return GetPrivateProfileIntW(coop_profile::Section(ini.c_str()),L"BystanderPlayerAttacks",0,ini.c_str())!=0;
         };
         bystander::requestedPlayerAttacks.store(bystander::readAttackOption(),std::memory_order_relaxed);
         // Hold the same disk image read-only while hashing it and resolving pin RVAs.
@@ -1777,7 +1779,7 @@ DWORD WINAPI RunWorker(void* module) {
         if(imageHash!=retail::gameHash){State("unsupported_game");return 0;}
         if(!snapshotOk||!diskOk){State("retail_pin_image_unavailable");return 0;}
         pin_audit::BeginChecks();
-        const bool traceShield=GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanShield",1,iniPath.c_str())==1;
+        const bool traceShield=GetPrivateProfileIntW(section,L"TraceHumanShield",1,iniPath.c_str())==1;
         shield_trace::StartChecks(gameBase);
         hostage_release::Verify(gameBase);
         std::string pluginHash;
@@ -1803,7 +1805,7 @@ DWORD WINAPI RunWorker(void* module) {
 
         WSADATA sockets{};
         if(WSAStartup(MAKEWORD(2,2),&sockets)){State("winsock_failed");return 0;}
-        const auto marker=folder/L"NoReturnStandalone.practice";
+        const auto marker=folder/L"NoReturnCoop.practice";
         std::ifstream profile(marker,std::ios::binary);std::string flag;std::getline(profile,flag);
         if(!flag.empty()&&flag.back()=='\r')flag.pop_back();
         const bool withPractice=flag=="gas-station-single-runner-v1"||flag=="gas-station-single-runner-r13";
@@ -1811,14 +1813,15 @@ DWORD WINAPI RunWorker(void* module) {
         boss_test::requested=withPractice?0:boss_test::Option(iniPath.c_str());
         nj::setup::enabled=nj::setup::Enabled(iniPath.c_str());
         nj::join_observation::enabled=nj::setup::enabled&&GetPrivateProfileIntW(
-            L"NoReturnStandalone",L"TraceJoinTransport",1,iniPath.c_str())!=0;
-        if(nj::setup::enabled)nj::setup::internetAllowed=GetPrivateProfileIntW(L"NoReturnStandalone",L"InternetJoin",1,iniPath.c_str())!=0;
+            section,L"TraceJoinTransport",1,iniPath.c_str())!=0;
+        if(nj::setup::enabled)nj::setup::internetAllowed=GetPrivateProfileIntW(section,L"InternetJoin",1,iniPath.c_str())!=0;
         std::error_code packError;
-        runner_approach::enabled.store(!withPractice && std::filesystem::is_regular_file(
-            gameDir/L"mods"/L"NoReturn-Standalone-Jackson-One-Runner-v0.1.psarc",packError),std::memory_order_relaxed);
+        runner_approach::enabled.store(!withPractice && (std::filesystem::is_regular_file(
+            gameDir/L"mods"/L"NoReturn-Coop-Jackson-One-Runner-v0.1.psarc",packError)||
+            std::filesystem::is_regular_file(gameDir/L"mods"/L"NoReturn-Standalone-Jackson-One-Runner-v0.1.psarc",packError)),std::memory_order_relaxed);
         const auto dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(gameBase);
         const auto nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(gameBase+dos->e_lfanew);
-        runner_trace::Configure(folder/L"NoReturnStandalone.diagnostics",nt->OptionalHeader.SizeOfImage,withPractice);
+        runner_trace::Configure(folder/L"NoReturnCoop.diagnostics",nt->OptionalHeader.SizeOfImage,withPractice);
         join_flow::WindowConfig cfg;cfg.window=true;cfg.codeOff=true;cfg.host=true;cfg.bridgePort=28771;
         std::optional<Udp> transport;
         const auto* channel=reports::capture.load();
@@ -1852,8 +1855,8 @@ DWORD WINAPI RunWorker(void* module) {
         PublishMeleeTraceEnabled();
         nj::shared.menuHooks=true;nj::shared.prepared=true;nj::shared.ready=true;callbacksReady=true;
         reportLifetime.Start(gameDir,iniPath,launch.birth,failed_board::returnSupported);
-        const bool internetEnabled=nj::setup::enabled?nj::setup::internetAllowed:GetPrivateProfileIntW(L"NoReturnStandalone",L"InternetJoin",1,
-            (folder/L"NoReturnStandalone.ini").c_str())!=0;
+        const bool internetEnabled=nj::setup::enabled?nj::setup::internetAllowed:GetPrivateProfileIntW(section,L"InternetJoin",1,
+            iniPath.c_str())!=0;
         std::jthread faceWorker([gameDir](std::stop_token stop){r97_players::ServeFaceStreams(gameDir,stop);});
         const bool statusEnabled=LiveStatusSchedule::ReadOption(iniPath.c_str());
         NetworkLoop(transport,cfg.bridgePort,internetEnabled,statusEnabled,shieldWriter);

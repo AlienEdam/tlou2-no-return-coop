@@ -84,7 +84,7 @@ inline void Flush(const std::filesystem::path& folder,bool ending){
     if(ending)Close();
     try{
         if(!queue.head.load()&&!queue.drops.load())return;
-        if(path.empty())path=folder/(L"NoReturnStandalone.camera-history.v1."+std::to_wstring(GetCurrentProcessId())+
+        if(path.empty())path=folder/(L"NoReturnCoop.camera-history.v1."+std::to_wstring(GetCurrentProcessId())+
                                       L"."+std::to_wstring(GetTickCount64())+L".jsonl");
         struct File {HANDLE h=INVALID_HANDLE_VALUE;~File(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}} file;
         const auto store=[&](std::string& text,Id end,Id at,bool final){

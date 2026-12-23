@@ -7,6 +7,10 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+import recording_names
 
 from enemy_motion import SharedClock
 
@@ -311,7 +315,7 @@ def score(session):
 
     for seat in ("PC1","LAN"):
         folder = session/seat
-        doc = json.loads(checked(seat,folder/"NoReturnStandalone.movement.json"))
+        doc = json.loads(checked(seat,recording_names.recorded(folder/"NoReturnCoop.movement.json")))
         role = doc["role"]
         if role not in ("host","guest") or role in documents:
             raise ValueError("two opposite seats are required")
@@ -320,7 +324,7 @@ def score(session):
         if not height:
             continue
         if height.get("journalVersion") == 1:
-            path=folder/f"NoReturnStandalone.player-traversal.{doc['processId']}.{doc['processCreationFiletime']}.jsonl"
+            path=recording_names.recorded(folder/f"NoReturnCoop.player-traversal.{doc['processId']}.{doc['processCreationFiletime']}.jsonl")
             try:
                 height=read_traversal(checked(seat,path),doc['processId'],doc['processCreationFiletime'],height)
             except (FileNotFoundError,IncompleteJournal) as problem:
@@ -330,7 +334,7 @@ def score(session):
         trace = doc["playerMovementTrace"]
         if (trace.get("role") != role or [int(trace[k]) for k in ("hostBoot","guestBoot")] != pair):
             raise ValueError("height and movement journal identities differ")
-        path = folder/f"NoReturnStandalone.enemy-motion.{doc['processId']}.{doc['processCreationFiletime']}.jsonl"
+        path = recording_names.recorded(folder/f"NoReturnCoop.enemy-motion.{doc['processId']}.{doc['processCreationFiletime']}.jsonl")
         if not path.exists():
             continue
         for i,line in enumerate(checked(seat,path).splitlines(),1):

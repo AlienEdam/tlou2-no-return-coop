@@ -240,7 +240,7 @@ int wmain(int argc,wchar_t** argv){
             DWORD n=static_cast<DWORD>(exe.size());
             if(QueryFullProcessImageNameW(process.h,0,exe.data(),&n)){
                 exe.resize(n);
-                ini=fs::current_path()/L"NoReturnStandalone.ini";
+                ini=coop_profile::ReadPath(fs::current_path());
                 reportsRoot=fs::path(exe).parent_path()/L"NoReturnCrashReports";
             }
         }catch(...){}

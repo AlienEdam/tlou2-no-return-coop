@@ -4,6 +4,10 @@ import csv
 import json
 import math
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+import recording_names
 import struct
 
 OPS = ("between-callbacks", "vm-callback", "signed-collect", "signed-service", "signed-stage",
@@ -74,7 +78,7 @@ def decode(path, catalog=None):
         sites={int(r["site"]):r for r in csv.DictReader(src,delimiter="\t")}
     for e in exceptions["rows"]:
         base=e["moduleBase"]
-        e["module"]="process image" if base and base==words[PREFIX_WORDS-2] else "NoReturnStandalone.asi" if base and base==words[PREFIX_WORDS-1] else None
+        e["module"]="process image" if base and base==words[PREFIX_WORDS-2] else recording_names.companion(Path(path).name, "NoReturnCoop.asi") if base and base==words[PREFIX_WORDS-1] else None
         e["faultOrigin"]=("inside engine call" if e["module"]=="process image" else
                           "own guarded read" if e["site"] in (9,26,87) else "other or unknown")
         site=sites.get(e["site"])

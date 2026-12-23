@@ -18,7 +18,7 @@ def encounter_checks(folder):
         ranges={}
         for seat in ("LAN","PC1"):
             place=run/seat
-            doc=json.loads((place/"NoReturnStandalone.movement.json").read_bytes())
+            doc=json.loads((place/"NoReturnCoop.movement.json").read_bytes())
             pid,birth=doc["processId"],doc["processCreationFiletime"]
             summary=doc["playerTraversal"]
             rows=[]
@@ -26,9 +26,9 @@ def encounter_checks(folder):
                 sent=2_499_000+i*2_000_000
                 at=1_000_000+i*2_000_000 if seat=="LAN" else sent+2000
                 rows.append([17,29,1,1,sent,at,int(seat=="LAN"),1])
-            (place/f"NoReturnStandalone.enemy-motion.{pid}.{birth}.jsonl").write_text(
+            (place/f"NoReturnCoop.enemy-motion.{pid}.{birth}.jsonl").write_text(
                 json.dumps(dict(v=1,batch=1,clocks=rows))+"\n",encoding="utf-8")
-            data=(place/f"NoReturnStandalone.player-traversal.{pid}.{birth}.jsonl").read_bytes()
+            data=(place/f"NoReturnCoop.player-traversal.{pid}.{birth}.jsonl").read_bytes()
             complete=read_traversal(data,pid,birth,summary)
             assert complete["droppedRecords"]==0 and summary["droppedRecords"]==0
             summaries[seat]=summary["traversalDecisions"]
@@ -88,10 +88,10 @@ def run(folder):
             at = owner if host else guest+2000
             clocks[1,1][guest][host].append((at,1))
             rows.append([17,29,1,1,guest,at,int(host),1])
-        (folder/seat/f"NoReturnStandalone.enemy-motion.{pid}.1234.jsonl").write_text(
+        (folder/seat/f"NoReturnCoop.enemy-motion.{pid}.1234.jsonl").write_text(
             json.dumps(dict(v=1,batch=1,clocks=rows))+"\n",encoding="utf-8")
     mapping = Clocks(clocks)
-    docs = {role:json.loads((folder/seat/"NoReturnStandalone.movement.json").read_bytes())
+    docs = {role:json.loads((folder/seat/"NoReturnCoop.movement.json").read_bytes())
             for role,seat in (("host","LAN"),("guest","PC1"))}
     def inspect(data=docs, timing=mapping):
         return {r["owner"]:r for r in compare(data,timing)["episodes"]}

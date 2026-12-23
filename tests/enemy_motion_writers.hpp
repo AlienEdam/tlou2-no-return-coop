@@ -44,7 +44,7 @@ inline void WriterReplay(){
         source.Drain([&](const std::string& batch){
             if(!fixture.empty()){
                 const auto directory=fixture/"writers"/seat;std::filesystem::create_directories(directory);
-                std::ofstream out(directory/(std::string(seat)=="LAN"?"NoReturnStandalone.enemy-motion.11.22.jsonl":"NoReturnStandalone.enemy-motion.33.44.jsonl"),std::ios::binary);
+                std::ofstream out(directory/(std::string(seat)=="LAN"?"NoReturnCoop.enemy-motion.11.22.jsonl":"NoReturnCoop.enemy-motion.33.44.jsonl"),std::ios::binary);
                 out<<batch;out.close();Check(bool(out),"write captured writer fixture");
             }
             return true;

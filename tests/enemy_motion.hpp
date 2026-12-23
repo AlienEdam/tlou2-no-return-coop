@@ -88,7 +88,7 @@ inline void Run(){
         if(!fixture.empty()){
             const auto dir=std::filesystem::path(fixture)/(host?"LAN":"PC1");
             std::filesystem::create_directories(dir);
-            std::ofstream out(dir/(host?"NoReturnStandalone.enemy-motion.11.22.jsonl":"NoReturnStandalone.enemy-motion.33.44.jsonl"),std::ios::binary);
+            std::ofstream out(dir/(host?"NoReturnCoop.enemy-motion.11.22.jsonl":"NoReturnCoop.enemy-motion.33.44.jsonl"),std::ios::binary);
             out<<encoded;out.close();Check(bool(out),"write compiled paired fixture");
         }
     }

@@ -8,6 +8,9 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import melee_trace
 from replication_scorecard import target
 
@@ -28,7 +31,7 @@ def launches(folder, card):
     baseline = json.loads(card.read_bytes())["summary"]["humanReplication"]
     statuses = {}
     for seat in ("PC1", "LAN"):
-        path = folder / seat / "NoReturnStandalone.status.json"
+        path = recording_names.recorded(folder / seat / "NoReturnCoop.status.json")
         status = json.loads(path.read_bytes())
         ident = [status["processId"], status["processCreationFiletime"]]
         if ident != baseline["processes"][seat]:
@@ -102,10 +105,10 @@ def census(folder, statuses, baseline):
         other, = set(statuses) - {seat}
         enemy = status["enemies"]
         log = enemy["wholePairedActions"]
-        path = folder / seat / "NoReturnStandalone.status.json"
+        path = recording_names.recorded(folder / seat / "NoReturnCoop.status.json")
         receipts[f"{seat}/{path.name}"] = digest(path)
         pid, born = status["processId"], status["processCreationFiletime"]
-        binary = folder / seat / f"NoReturnStandalone.trace.{pid}.{born}.bin"
+        binary = recording_names.recorded(folder / seat / f"NoReturnCoop.trace.{pid}.{born}.bin")
         trace = melee_trace.Trace(binary, seat)
         if (trace.pid, trace.birth) != (pid, born):
             raise ValueError("status and trace refer to different processes")

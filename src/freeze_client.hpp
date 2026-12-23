@@ -23,7 +23,7 @@ inline std::string SiteTotalsJson(){
 }
 inline constexpr wchar_t HelperName[]=L"NoReturnFreezeCapture-r206.exe";
 inline std::wstring Stem(Word pid,Word birth){
-    return L"NoReturnStandalone.freeze."+std::to_wstring(pid)+L"."+std::to_wstring(birth);
+    return L"NoReturnCoop.freeze."+std::to_wstring(pid)+L"."+std::to_wstring(birth);
 }
 inline DWORD Start(const std::filesystem::path& folder,const std::filesystem::path& helper,HMODULE plugin=nullptr) {
     const auto pid=GetCurrentProcessId();const auto birth=Birth(GetCurrentProcess());

@@ -4,6 +4,10 @@ from collections import Counter
 import json
 from math import dist
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+import recording_names
 
 import enemy_motion as motion
 from melee_trace import Trace
@@ -23,8 +27,8 @@ def read_seats(session, all_launches):
     status = {}
     for seat, host in (("PC1", False), ("LAN", True)):
         directory = session / seat
-        current = status[seat] = json.loads((directory / "NoReturnStandalone.status.json").read_bytes())
-        snapshots = [json.loads(p.read_bytes()) for p in directory.glob("NoReturnStandalone.status.*.*.json")]
+        current = status[seat] = json.loads((recording_names.recorded(directory / "NoReturnCoop.status.json")).read_bytes())
+        snapshots = [json.loads(p.read_bytes()) for p in recording_names.recordings(directory, "NoReturnCoop.status.*.*.json")]
         # One process in run 4 saved an earlier lobby role. Require the encounter role in
         # a seat status and validate it again on every admitted journal actor and clock.
         processes = {(s["processId"], s["processCreationFiletime"]) for s in ([current] + snapshots if all_launches else [current])
@@ -61,7 +65,7 @@ def run(session, out, all_launches):
         if admitted["seat"] != "PC1":
             continue
         m = motion.FILE.fullmatch(admitted["file"])
-        name = f"NoReturnStandalone.trace.{m[1]}.{m[2]}.bin"
+        name = recording_names.companion(admitted["file"], f"NoReturnCoop.trace.{m[1]}.{m[2]}.bin")
         if name not in receipts:
             continue
         trace = Trace(directory / name, "PC1", receipts[name])

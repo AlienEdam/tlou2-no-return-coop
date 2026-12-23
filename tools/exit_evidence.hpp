@@ -103,7 +103,7 @@ inline bool Ended(Word pid,Word birth){
 // names alone, or treat an access failure as evidence of a dead process.
 inline Word Closed(const fs::path& path,Word removeBirth=0){
     const auto name=path.filename().wstring();
-    if(!name.starts_with(L"NoReturnStandalone.freeze.")||!name.ends_with(L".exit.bin"))return 0;
+    if(!name.starts_with(L"NoReturnCoop.freeze.")||!name.ends_with(L".exit.bin"))return 0;
     HANDLE file=CreateFileW(path.c_str(),GENERIC_READ|(removeBirth?DELETE:0),0,nullptr,
                             OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     if(file==INVALID_HANDLE_VALUE)return 0;
@@ -116,7 +116,7 @@ inline Word Closed(const fs::path& path,Word removeBirth=0){
     Receipt r{};DWORD bytes{};
     if(!ReadFile(file,&r,size,&bytes,nullptr)||bytes!=size||!r.birth||
        r.magic!=(size==sizeof(Receipt)?Magic:0x3454495845524eULL)||
-       name!=L"NoReturnStandalone.freeze."+std::to_wstring(r.pid)+L"."+std::to_wstring(r.birth)+L".exit.bin"||
+       name!=L"NoReturnCoop.freeze."+std::to_wstring(r.pid)+L"."+std::to_wstring(r.birth)+L".exit.bin"||
        !Ended(r.pid,r.birth)||(!r.finished&&r.helperPid&&!Ended(r.helperPid,0)))return 0;
     if(removeBirth&&removeBirth==r.birth){
         FILE_DISPOSITION_INFO disposition{TRUE};

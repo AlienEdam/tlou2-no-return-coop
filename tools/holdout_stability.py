@@ -3,6 +3,10 @@ import argparse
 import json
 import mmap
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+import recording_names
 import struct
 
 from melee_trace import Trace
@@ -12,9 +16,9 @@ WORKER_STACK = (0x126cb3f, 0x126ef6f, 0x126da19, 0x12354a0)
 
 
 def load_launch(folder, pid):
-    trace_path, = folder.glob(f"NoReturnStandalone.trace.{pid}.*.bin")
+    trace_path, = recording_names.recordings(folder, f"NoReturnCoop.trace.{pid}.*.bin")
     trace = Trace(trace_path, folder.name)
-    for path in (folder/f"NoReturnStandalone.status.{pid}.{trace.birth}.json", folder/"NoReturnStandalone.status.json"):
+    for path in (recording_names.recorded(folder/f"NoReturnCoop.status.{pid}.{trace.birth}.json"), recording_names.recorded(folder/"NoReturnCoop.status.json")):
         if path.exists():
             status = json.loads(path.read_bytes())
             if (status["processId"], status["processCreationFiletime"]) == (pid, trace.birth):
@@ -98,7 +102,7 @@ def reported_group_stops(path):
 def incident(folder, host, peer, receipt):
     start, end = receipt["gameFrameTick"], receipt["detectedTick"]
     samples = []
-    for path in sorted(folder.glob(f"NoReturnStandalone.freeze.{host.pid}.{host.birth}.{start}.*.json")):
+    for path in sorted(recording_names.recordings(folder, f"NoReturnCoop.freeze.{host.pid}.{host.birth}.{start}.*.json")):
         sample = json.loads(path.read_bytes())
         workers = [t for t in sample["threads"] if t["name"].startswith("NdJobWorkerThread ") and
                    t["name"].removeprefix("NdJobWorkerThread ").isdigit()]
@@ -141,7 +145,7 @@ def compare(session, host_pid, guest_pid, encounter, host_seat="LAN", guest_seat
     if not host_rooms.intersection(guest_rooms):
         raise ValueError("No matching signed room in both trace headers or retained edges")
     incidents = []
-    for path in sorted(host_folder.glob(f"NoReturnStandalone.hang.{host_pid}.*.json")):
+    for path in sorted(recording_names.recordings(host_folder, f"NoReturnCoop.hang.{host_pid}.*.json")):
         rec = json.loads(path.read_bytes())
         if rec["marker"]["encounterSequence"]==encounter and rec["dumpState"]!="receipt-only":
             incidents.append(incident(host_folder,host,peer,rec))

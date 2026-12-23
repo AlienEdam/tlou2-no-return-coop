@@ -1,4 +1,9 @@
 """Compare living post-pose infected draws using the two PCs' local motion journals."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+import recording_names
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
@@ -8,7 +13,7 @@ import math
 import re
 from enemy_motion_writers import WriterIntervals, peer_step
 
-FILE = re.compile(r"NoReturnStandalone\.enemy-motion\.(\d+)\.(\d+)\.jsonl", re.I)
+FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.enemy-motion\.(\d+)\.(\d+)\.jsonl", re.I)
 MAX_DRAW_US = 125_000
 MAX_CLOCK_GAP_US = 6_000_000
 MAX_CLOCK_ERROR_US = 25_000
@@ -544,7 +549,7 @@ def score_session(folder, seats, statuses, classify, selected_only=False):
     manifest = folder/"manifest.json"
     machines = json.loads(manifest.read_bytes()).get("machines",{}) if manifest.exists() else {}
     if not any("enemyMotion" in s for s in statuses.values()) and not any(
-            next((folder/name).glob("NoReturnStandalone.enemy-motion.*.*.jsonl"),None) for name in seats.values()
+            next(recording_names.recordings(folder/name, "NoReturnCoop.enemy-motion.*.*.jsonl"),None) for name in seats.values()
     ) and not any(r.get("kind")=="enemyMotion" for m in machines.values() for r in m.get("files",[]) if isinstance(r,dict)):
         return score_capture(cap)
     for seat, name in seats.items():
@@ -556,7 +561,7 @@ def score_session(folder, seats, statuses, classify, selected_only=False):
         observed_roles = defaultdict(set)
         writer_samples = {}
         snapshots = [status]
-        for path in directory.glob("NoReturnStandalone.status.*.*.json"):
+        for path in recording_names.recordings(directory, "NoReturnCoop.status.*.*.json"):
             snapshots.append(json.loads(path.read_bytes()))
         for snapshot in snapshots:
             if selected_only and any(snapshot.get(k) != status.get(k) for k in ("processId", "processCreationFiletime")):
@@ -585,9 +590,9 @@ def score_session(folder, seats, statuses, classify, selected_only=False):
                 cap.writer_counters[name,proc] = dict(seat=name,process=proc,**counters)
         receipts = {v["path"]:v["sha256"] for v in machines.get(name,{}).get("files",[])
                     if isinstance(v,dict) and FILE.fullmatch(v.get("path",""))}
-        if status.get("enemyMotion",{}).get("observations") and not any(directory.glob("NoReturnStandalone.enemy-motion.*.*.jsonl")):
+        if status.get("enemyMotion",{}).get("observations") and not any(recording_names.recordings(directory, "NoReturnCoop.enemy-motion.*.*.jsonl")):
             cap.issues.append(f"{name} recorded enemy motion but its process journal is missing")
-        for path in sorted(directory.glob("NoReturnStandalone.enemy-motion.*.*.jsonl")):
+        for path in sorted(recording_names.recordings(directory, "NoReturnCoop.enemy-motion.*.*.jsonl")):
             match = FILE.fullmatch(path.name)
             if not match:
                 continue

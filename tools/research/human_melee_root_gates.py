@@ -7,6 +7,9 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import enemy_motion as motion
 import human_replication as human
 from read_human_melee_trace import Evidence
@@ -58,7 +61,7 @@ def analyze(archive):
     capture, traces, gates = motion.Capture(), Evidence(), {}
     for seat in ("LAN", "PC1"):
         folder = archive / seat
-        status = json.loads((folder / "NoReturnStandalone.status.json").read_bytes())
+        status = json.loads((recording_names.recorded(folder / "NoReturnCoop.status.json")).read_bytes())
         source = seat, status["processId"], status["processCreationFiletime"]
         host = seat == "LAN"
         files = list(folder.glob(f"*enemy-motion.{source[1]}.{source[2]}.jsonl"))

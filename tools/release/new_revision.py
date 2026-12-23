@@ -22,7 +22,7 @@ def prepare(root, parent, revision, package, digest, parent_ref=None):
         raise ValueError("Parent package does not match its delivery receipt")
     with ZipFile(package) as z:
         manifest = json.loads(z.read("MANIFEST.json"))
-        plugin = sha256(z.read("NoReturnStandalone.asi")).hexdigest()
+        plugin = sha256(z.read("NoReturnCoop.asi" if "NoReturnCoop.asi" in z.namelist() else "NoReturnStandalone.asi")).hexdigest()
     if manifest["version"] != "standalone-" + parent or manifest["pluginSha256"] != plugin:
         raise ValueError("Invalid parent manifest or plugin")
     path = root / "VERSION"

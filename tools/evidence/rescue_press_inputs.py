@@ -4,6 +4,10 @@ from collections import Counter
 from hashlib import sha256
 import json
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 import subprocess
 
 
@@ -49,7 +53,7 @@ def press_inputs(root, release, geometries, crash):
     manifest = json.loads((root / "manifest.json").read_bytes())
     seats, hashes = {}, {}
     for seat in ("PC1", "LAN"):
-        name = "NoReturnStandalone.status.json"
+        name = recording_names.recorded(root / seat / "NoReturnCoop.status.json").name
         item = next(x for x in manifest["machines"][seat]["files"] if x["path"] == name)
         data = (root / seat / name).read_bytes()
         hashes[seat] = sha256(data).hexdigest()
@@ -124,8 +128,8 @@ def main():
         rows, hashes = press_inputs(session, release, geometry["rescue"], crash)
         sources[session.name] = hashes
         if release == 322:
-            assert geometry["sourceHashes"]["PC1/NoReturnStandalone.status.json"] == hashes["PC1"]
-            assert geometry["sourceHashes"]["LAN/NoReturnStandalone.status.json"] == hashes["LAN"]
+            assert next(geometry["sourceHashes"][key] for key in recording_names.names("PC1/NoReturnCoop.status.json") if key in geometry["sourceHashes"]) == hashes["PC1"]
+            assert next(geometry["sourceHashes"][key] for key in recording_names.names("LAN/NoReturnCoop.status.json") if key in geometry["sourceHashes"]) == hashes["LAN"]
         all_rows.extend(rows)
     assert Counter(r["release"] for r in all_rows) == {317: 14, 322: 27, 327: 1}
     assert sum(len(r["entries"]) for r in all_rows if r["release"] == 322) == 14

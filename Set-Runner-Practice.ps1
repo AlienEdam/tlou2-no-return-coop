@@ -6,7 +6,7 @@ $ErrorActionPreference='Stop'
 $game=(Resolve-Path -LiteralPath $GameDirectory).ProviderPath
 $manifest=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'MANIFEST.json') -Raw | ConvertFrom-Json
 if($manifest.version -ne 'standalone-@VERSION@'){throw 'Use the @VERSION@ package.'}
-$plugin=Join-Path $game 'NoReturnStandalone.asi'
+$plugin=Join-Path $game 'NoReturnCoop.asi'
 try{$guard=[IO.File]::Open((Join-Path $game 'tlou-ii.exe'),'Open','ReadWrite','None')}
 catch{throw 'Close the game on the selected PC before changing the practice profile.'}
 try{
@@ -17,7 +17,7 @@ try{
         finally{$stream.Dispose()}
     }finally{$hash.Dispose()}
     if($digest -ne $manifest.pluginSha256){throw 'Install the standalone build from this package first.'}
-    $flag=Join-Path $game 'NoReturnStandalone.practice'
+    $flag=Join-Path $game 'NoReturnCoop.practice'
     $contents="gas-station-single-runner-v1"
     $exists=[IO.File]::Exists($flag)
     if($exists -and [IO.File]::ReadAllText($flag).TrimEnd([char[]]@(13,10)) -cnotin @($contents,"gas-station-single-runner-r13")){

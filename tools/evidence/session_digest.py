@@ -23,12 +23,19 @@ import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import startup_archive
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 
 ROOT = Path(__file__).resolve().parents[2]
 PC1 = Path(r"C:\Games\The Last of Us Part II Remastered")
 LAN = Path(r"\\LAN-PC\d\Games\The Last of Us Part II Remastered")
-STATUS, MOVEMENT = (f"NoReturnStandalone.{kind}.json" for kind in ("status", "movement"))
+STATUS, MOVEMENT = (f"NoReturnCoop.{kind}.json" for kind in ("status", "movement"))
 PC3 = Path(r"\\VPN-PC\The Last of Us - Part II Remastered")
+
+SPEECH = "NoReturnCoop.rescue-speech.json"
+SPEECH_NAMES = {n.casefold() for n in recording_names.names(SPEECH)}
+ARCHIVE_NAMES = {n.casefold() for key in (startup_archive.TRACE, startup_archive.CLOCK) for n in recording_names.names(key)}
+
 
 def remote_seat(folder):
     choices = [name for name in ("LAN", "PC2", "PC3") if (folder / name).is_dir()]
@@ -37,20 +44,24 @@ def remote_seat(folder):
     return choices[0] if choices else "LAN"
 
 
-LAUNCH_FILE = re.compile(r"NoReturnStandalone\.(status|movement|rescue-speech)\.(\d+)\.(\d+)\.json", re.I)
-HANG_FILE = re.compile(r"NoReturnStandalone\.hang\.\d+\.\d+\.(json|dmp)", re.I)
-INFECTED_BINDING_FILE = re.compile(r"NoReturnStandalone\.infected-binding\.v1\.([0-9]+)\.([0-9]+)\.bin", re.I)
-MELEE_TRACE_FILE = re.compile(r"NoReturnStandalone\.trace\.\d+\.\d+\.bin", re.I)
-PLAYER_TRAVERSAL_FILE = re.compile(r"NoReturnStandalone\.player-traversal\.(\d+)\.(\d+)\.jsonl", re.I)
-PARTNER_JOURNAL_FILE = re.compile(r"NoReturnStandalone\.partner-input\.(\d+)\.(\d+)\.motion\.bin", re.I)
-EXIT_RECEIPT_FILE = re.compile(r"NoReturnStandalone\.freeze\.(\d+)\.(\d+)\.exit\.bin", re.I)
+LAUNCH_FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.(status|movement|rescue-speech|writer|recovery)\.(\d+)\.(\d+)\.json", re.I)
+JOURNAL_FILE = re.compile(
+    r"NoReturn(?:Coop|Standalone)\.(human-continuity|infected-continuity|rescue-alignment|shield|life-mirror)"
+    r"\.v[123]\.(\d+)\.(\d+)\.bin", re.I)
+HISTORY_FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.(camera|combat)-history\.v1\.(\d+)\.(\d+)\.jsonl", re.I)
+HANG_FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.hang\.\d+\.\d+\.(json|dmp)", re.I)
+INFECTED_BINDING_FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.infected-binding\.v1\.([0-9]+)\.([0-9]+)\.bin", re.I)
+MELEE_TRACE_FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.trace\.\d+\.\d+\.bin", re.I)
+PLAYER_TRAVERSAL_FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.player-traversal\.(\d+)\.(\d+)\.jsonl", re.I)
+PARTNER_JOURNAL_FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.partner-input\.(\d+)\.(\d+)\.motion\.bin", re.I)
+EXIT_RECEIPT_FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.freeze\.(\d+)\.(\d+)\.exit\.bin", re.I)
 MOTION_WARNING_FILE = re.compile(
-    r"NoReturnStandalone\.partner-input\.(\d+)\.(\d+)\.motion-([1-9]\d*)\.jsonl", re.I
+    r"NoReturn(?:Coop|Standalone)\.partner-input\.(\d+)\.(\d+)\.motion-([1-9]\d*)\.jsonl", re.I
 )
-ENEMY_MOTION_FILE = re.compile(r"NoReturnStandalone\.enemy-motion\.(\d+)\.(\d+)\.jsonl", re.I)
-SPAWN_CHOICE_FILE = re.compile(r"NoReturnStandalone\.spawn-choice\.(\d+)\.(\d+)\.jsonl", re.I)
-WAVE_GATE_FILE = re.compile(r"NoReturnStandalone\.wave-gate\.(\d+)\.(\d+)\.jsonl", re.I)
-FREEZE_FILE = re.compile(r"NoReturnStandalone\.freeze\.\d+\.\d+\.(?:bin|\d+\.[12]\.(?:dmp|json))", re.I)
+ENEMY_MOTION_FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.enemy-motion\.(\d+)\.(\d+)\.jsonl", re.I)
+SPAWN_CHOICE_FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.spawn-choice\.(\d+)\.(\d+)\.jsonl", re.I)
+WAVE_GATE_FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.wave-gate\.(\d+)\.(\d+)\.jsonl", re.I)
+FREEZE_FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.freeze\.\d+\.\d+\.(?:bin|\d+\.[12]\.(?:dmp|json))", re.I)
 TIMEOUT = 10
 BLOCK = 1024 * 1024
 LINE_LIMIT = 39
@@ -133,20 +144,24 @@ def select_status(folder, build, files=None, warnings=None):
     The guest writes only per-process snapshots, and a short relaunch can replace the host's
     main report, so the main file is ranked by its own recorded process creation time.
     """
-    names = files if files is not None else (p.name for p in folder.glob("NoReturnStandalone.status.*.json"))
+    names = files if files is not None else (p.name for p in recording_names.recordings(folder, "NoReturnCoop.status.*.json"))
     snapshots = []
     for name in names:
         match = LAUNCH_FILE.fullmatch(name)
         if match and match[1].lower() == "status" and int(match[2]) and int(match[3]):
             snapshots.append((int(match[3]), int(match[2]), name))
-    main_created = -1
-    try:
-        main = read_json(folder / STATUS)
-        if isinstance(main, dict) and isinstance(main.get("processCreationFiletime"), int):
-            main_created = main["processCreationFiletime"]
-    except (OSError, ValueError):
-        pass
-    ranked = sorted([*snapshots, (main_created, 0, STATUS)], reverse=True)
+    for name in recording_names.names(STATUS):
+        if files is not None and name not in files:
+            continue
+        main_created = -1
+        try:
+            main = read_json(folder / name)
+            if isinstance(main, dict) and isinstance(main.get("processCreationFiletime"), int):
+                main_created = main["processCreationFiletime"]
+        except (OSError, ValueError):
+            pass
+        snapshots.append((main_created, 0, name))
+    ranked = sorted(snapshots, key=lambda row: (*row[:2], row[2].startswith(recording_names.CURRENT)), reverse=True)
     for name in [item[2] for item in ranked]:
         if files is not None and (name not in files or not files[name]["afterInstall"]):
             continue
@@ -162,7 +177,7 @@ def select_status(folder, build, files=None, warnings=None):
             continue
         if status.get("build") == build:
             return name, status
-        if name == STATUS and warnings is not None:
+        if name in recording_names.names(STATUS) and warnings is not None:
             warnings.append(f"{name}: build={status.get('build', 'unknown')}, expected {build}")
     return None, None
 
@@ -239,6 +254,11 @@ def copy_evidence(source, destination, relative, cutoff, pulse, diagnostic=False
     elif warning := MOTION_WARNING_FILE.fullmatch(source.name):
         record.update(kind="motionWarning", processId=int(warning[1]),
                       processCreationFiletime=int(warning[2]), window=int(warning[3]))
+    elif journal := JOURNAL_FILE.fullmatch(source.name):
+        first, _, suffix = journal[1].lower().partition("-")
+        record.update(kind=first + suffix.title(), processId=int(journal[2]), processCreationFiletime=int(journal[3]))
+    elif history := HISTORY_FILE.fullmatch(source.name):
+        record.update(kind=history[1].lower() + "History", processId=int(history[2]), tick=int(history[3]))
     elif binding := INFECTED_BINDING_FILE.fullmatch(source.name):
         record.update(kind="infectedBinding", processId=int(binding[1]), processCreationFiletime=int(binding[2]))
     elif motion := ENEMY_MOTION_FILE.fullmatch(source.name):
@@ -247,7 +267,7 @@ def copy_evidence(source, destination, relative, cutoff, pulse, diagnostic=False
         record.update(kind="spawnChoice", processId=int(choice[1]), processCreationFiletime=int(choice[2]))
     elif gate := WAVE_GATE_FILE.fullmatch(source.name):
         record.update(kind="waveGate", processId=int(gate[1]), processCreationFiletime=int(gate[2]))
-    elif source.name.lower() == "noreturnstandalone.rescue-speech.json":
+    elif source.name.casefold() in SPEECH_NAMES:
         record["kind"] = "rescueSpeech"
     elif launch := LAUNCH_FILE.fullmatch(source.name):
         record["kind"] = launch[1].lower() + "Snapshot"
@@ -256,7 +276,7 @@ def copy_evidence(source, destination, relative, cutoff, pulse, diagnostic=False
         record["processCreationFiletime" if pid else "previousWriteFiletime"] = stamp
     elif diagnostic and FREEZE_FILE.fullmatch(source.name):
         record["kind"] = "freezeJournal" if source.suffix.lower()==".bin" else "freezeSample"
-    elif diagnostic and source.name.casefold() in {startup_archive.TRACE.casefold(),startup_archive.CLOCK.casefold()}:
+    elif diagnostic and source.name.casefold() in ARCHIVE_NAMES:
         record["kind"] = "archiveIO"
     elif diagnostic:
         record["firstError"] = first_error(target)
@@ -280,12 +300,13 @@ def crash_files(folder, local, cutoff, pulse, on_error):
         relative = path.relative_to(folder)
         name = path.name.lower()
         if ((len(relative.parts) == 1 and (LAUNCH_FILE.fullmatch(name) or MOTION_WARNING_FILE.fullmatch(name) or
+                                          JOURNAL_FILE.fullmatch(name) or HISTORY_FILE.fullmatch(name) or
                                           PARTNER_JOURNAL_FILE.fullmatch(name) or EXIT_RECEIPT_FILE.fullmatch(name) or
                                           WAVE_GATE_FILE.fullmatch(name) or SPAWN_CHOICE_FILE.fullmatch(name) or
                                           ENEMY_MOTION_FILE.fullmatch(name) or PLAYER_TRAVERSAL_FILE.fullmatch(name))) or
                 (len(relative.parts) == 1 and INFECTED_BINDING_FILE.fullmatch(name)) or
                 HANG_FILE.fullmatch(name) or FREEZE_FILE.fullmatch(name) or MELEE_TRACE_FILE.fullmatch(name) or
-                name in {startup_archive.TRACE.lower(), startup_archive.CLOCK.lower(), "coop-crash.log", "t2r_fatal.txt"} or
+                name in ARCHIVE_NAMES | {"coop-crash.log", "t2r_fatal.txt"} or
                 path.suffix.lower() in {".dmp", ".mdmp", ".hdmp"} or
                 ("fatal" in name or "crash" in name or
                  any(re.search(r"crash|fatal", parent, re.I) for parent in relative.parts[:-1]))
@@ -340,11 +361,14 @@ def collect(folder, destination, cutoff, local, pulse):
         except OSError as error:
             on_error(error)
 
-    for name in (STATUS, MOVEMENT):
-        capture(folder / name, Path(name))
-    speech = Path("NoReturnStandalone.rescue-speech.json")
-    if (folder / speech).is_file():
-        capture(folder / speech, speech)
+    for key in (STATUS, MOVEMENT, SPEECH):
+        found = False
+        for name in recording_names.names(key):
+            if (folder / name).is_file():
+                capture(folder / name, Path(name))
+                found = True
+        if not found and key != SPEECH:
+            capture(folder / key, Path(key))
     for path, relative in crash_files(folder, local, cutoff, pulse, on_error):
         capture(path, relative, diagnostic=True)
     return {"state": "collected", "files": files, "warnings": warnings}
@@ -474,17 +498,18 @@ def summarize_machine(pc, folder, result, build, selected=None):
     status_name, status = selected or select_status(folder / pc, build, files, result["warnings"])
     result["selectedStatus"] = status_name
     movement = {}
-    record = files.get(MOVEMENT)
+    movement_name = recording_names.companion(status_name, MOVEMENT)
+    record = files.get(movement_name)
     if record:
         try:
-            payload = read_json(folder / pc / MOVEMENT)
+            payload = read_json(folder / pc / movement_name)
             if not isinstance(payload, dict):
                 raise ValueError("expected a JSON object")
             if payload.get("build") != build or not record["afterInstall"]:
                 raise ValueError(f"build={payload.get('build', 'unknown')}, afterInstall={record['afterInstall']}")
             movement = payload
         except (OSError, ValueError) as error:
-            result["warnings"].append(f"{MOVEMENT}: {error}")
+            result["warnings"].append(f"{movement_name}: {error}")
     if status is None:
         actor_lines.append(f"{pc} | {build} status unavailable")
         totals = None
@@ -1092,7 +1117,7 @@ def retained_actions(folder, expected_build=None, selected=None):
         elif expected_build:
             _, status = select_status(folder / pc, expected_build)
         else:
-            path = folder / pc / STATUS
+            path = recording_names.recorded(folder / pc / STATUS)
             status = read_json(path) if path.is_file() else None
         if status is None:
             continue
@@ -1282,10 +1307,12 @@ def melee_digest(folder):
 def legacy_melee_digest(folder, selected=None):
     statuses, traces, pcs = {}, {}, {}
     for pc in ("PC1", remote_seat(folder)):
-        status = read_json(folder / pc / STATUS) if selected is None else selected[pc][1]
+        status_name, status = selected[pc] if selected is not None else (recording_names.recorded(folder / pc / STATUS).name, None)
+        if selected is None:
+            status = read_json(folder / pc / status_name)
         if status is None:
             raise ValueError(f"{pc} has no matching session status")
-        movement = read_json(folder / pc / MOVEMENT)
+        movement = read_json(folder / pc / recording_names.companion(status_name, MOVEMENT))
         role = status["role"]
         trace = movement["playerMovementTrace"]
         if (role not in {"host", "guest"} or role in statuses or movement["role"] != role

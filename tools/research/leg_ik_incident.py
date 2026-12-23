@@ -75,9 +75,9 @@ def observation(path):
         raise ValueError("assert metadata mismatch")
     for thread in snapshot["threads"]:
         frames = thread["frames"]
-        sites = [(f["module"].lower(), f["rva"]) for f in frames]
+        sites = [(f["module"].lower().replace("noreturnstandalone.asi", "noreturncoop.asi"), f["rva"]) for f in frames]
         chain = [("tlou-ii.exe", rva) for rva in (0x1f46315, 0xdbb27a, 0x17b9ad6)]
-        chain += [("noreturnstandalone.asi", rva) for rva in (0x19cdef, 0x192f4b)]
+        chain += [("noreturncoop.asi", rva) for rva in (0x19cdef, 0x192f4b)]
         start = next((i for i in range(len(sites)) if sites[i:i+len(chain)] == chain), None)
         if start is None:
             continue

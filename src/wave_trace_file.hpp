@@ -14,7 +14,7 @@ public:
             FILETIME birth{},exit{},kernel{},user{};
             if(!GetProcessTimes(GetCurrentProcess(),&birth,&exit,&kernel,&user))return false;
             const Id stamp=(Id(birth.dwHighDateTime)<<32)|birth.dwLowDateTime;
-            const auto name=std::wstring(L"NoReturnStandalone.")+stream+L"."+std::to_wstring(GetCurrentProcessId())+
+            const auto name=std::wstring(L"NoReturnCoop.")+stream+L"."+std::to_wstring(GetCurrentProcessId())+
                 L"."+std::to_wstring(stamp)+L".jsonl";
             handle=CreateFileW((folder/name).c_str(),FILE_APPEND_DATA,FILE_SHARE_READ,nullptr,
                                CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);

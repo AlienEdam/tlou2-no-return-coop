@@ -27,7 +27,7 @@ REJECT = ("", "header/size", "sender/scene/flags", "hub", "authentication", "seq
 FAMILIES = {1:"knife-hit", 2:"knife-chain", 3:"finisher", 4:"infected-swing", 5:"grab-escape", 6:"rescue"}
 WINDOWS = {1:"entry", 2:"first evaluated layer", 4:"full weight", 8:"contact", 16:"removal",
            32:"release", 64:"first ordinary draw", 128:"following draw"}
-FILE = re.compile(r"NoReturnStandalone\.trace\.(\d+)\.(\d+)\.bin$", re.I)
+FILE = re.compile(r"NoReturn(?:Coop|Standalone)\.trace\.(\d+)\.(\d+)\.bin$", re.I)
 RINGS = [(4096,96)]*8+[(8192,192),(4096,48)]
 V2_RINGS = [(16384,96),(6144,96)]+[(0,96)]*6+[(8192,192),(22528,48)]
 TAPMASK = (1<<len(TAPS))-1

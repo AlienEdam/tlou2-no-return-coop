@@ -12,6 +12,33 @@ import struct
 
 
 class SnapshotCollection(unittest.TestCase):
+    def test_legacy_and_current_collections(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(digest, "require_local_exit"):
+            root = Path(folder)
+            source, dest = root / "input", root / "saved"
+            source.mkdir()
+            expected = {}
+            for stem, build, birth in (("NoReturnStandalone", "previous", 100), ("NoReturnCoop", "current", 200)):
+                for suffix in ("status.json", "movement.json", "rescue-speech.json", "trace.17.200.bin",
+                               "writer.17.200.json", "recovery.17.200.json", "shield.v2.17.200.bin",
+                               "human-continuity.v2.17.200.bin", "combat-history.v1.17.200.jsonl"):
+                    name = stem + "." + suffix
+                    data = json.dumps(dict(build=build, processCreationFiletime=birth)).encode()
+                    (source / name).write_bytes(data)
+                    expected[name] = hashlib.sha256(data).hexdigest()
+            (source / "NoReturnOther.trace.17.200.bin").touch()
+            result = digest.collect(source, dest, 0, False, lambda: None)
+            self.assertEqual(result["warnings"], [])
+            files = {row["path"]: row for row in result["files"]}
+            self.assertEqual({name: row["sha256"] for name, row in files.items()}, expected)
+            for stem, build in (("NoReturnStandalone", "previous"), ("NoReturnCoop", "current")):
+                name, _ = digest.select_status(dest, build, files)
+                self.assertEqual(name, stem + ".status.json")
+                self.assertEqual(digest.recording_names.companion(name, digest.MOVEMENT), stem + ".movement.json")
+                self.assertEqual(files[stem + ".trace.17.200.bin"]["kind"], "meleeTrace")
+            files[digest.STATUS]["afterInstall"] = False
+            self.assertEqual(digest.select_status(dest, "current", files), (None, None))
+
     def test_birth_and_selection_streams(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -19,7 +46,7 @@ class SnapshotCollection(unittest.TestCase):
             source.mkdir()
             payload = b'{"marker":777}\n'
             for kind in ("wave-gate", "spawn-choice"):
-                name = "NoReturnStandalone." + kind + ".17.300.jsonl"
+                name = "NoReturnCoop." + kind + ".17.300.jsonl"
                 (source / name).write_bytes(payload)
                 (source / (name + ".tmp")).touch()
                 (source / name.replace(".17.", ".x.")).touch()
@@ -75,10 +102,10 @@ class SnapshotCollection(unittest.TestCase):
                 source.mkdir()
                 for stem in (digest.STATUS, digest.MOVEMENT):
                     (source / stem).write_text("{}")
-                prefix = "NoReturnStandalone.partner-input.17.300.motion-"
+                prefix = "NoReturnCoop.partner-input.17.300.motion-"
                 expected = {}
                 for binary in ("partner-input.17.300.motion.bin", "freeze.17.300.exit.bin"):
-                    (source / ("NoReturnStandalone." + binary)).write_bytes(b"private")
+                    (source / ("NoReturnCoop." + binary)).write_bytes(b"private")
                 for index in range(1, 9):
                     name = f"{prefix}{index}.jsonl"
                     body = (json.dumps({"seat": seat, "window": index}) + "\n").encode()
@@ -86,7 +113,7 @@ class SnapshotCollection(unittest.TestCase):
                     expected[name] = body
                 for suffix in ("0.jsonl", "x.jsonl", "1.jsonl.tmp"):
                     (source / (prefix + suffix)).touch()
-                stale = source / "NoReturnStandalone.partner-input.17.200.motion-1.jsonl"
+                stale = source / "NoReturnCoop.partner-input.17.200.motion-1.jsonl"
                 stale.touch()
                 digest.os.utime(stale, (100, 100))
                 (source / "nested").mkdir()
@@ -112,8 +139,8 @@ class SnapshotCollection(unittest.TestCase):
             root = Path(folder)
             source = root / "source"
             source.mkdir()
-            current = "NoReturnStandalone.rescue-speech.json"
-            rotated = "NoReturnStandalone.rescue-speech.17.300.json"
+            current = "NoReturnCoop.rescue-speech.json"
+            rotated = "NoReturnCoop.rescue-speech.17.300.json"
             for name in (digest.STATUS, digest.MOVEMENT, current, rotated, current + ".tmp"):
                 (source / name).write_bytes(b"{}")
             result = digest.collect(source, root / "out", 0, False, lambda: None)
@@ -135,7 +162,7 @@ class SnapshotCollection(unittest.TestCase):
                     data = json.dumps({"processId": 17, "processCreationFiletime": birth or 300}).encode()
                     (source / name).write_bytes(data)
                     expected[name] = hashlib.sha256(data).hexdigest()
-            (source / "NoReturnStandalone.status.17.invalid.json").touch()
+            (source / "NoReturnCoop.status.17.invalid.json").touch()
             # All inputs are disposable. Avoid checking any machine running a game.
             with patch.object(digest, "require_local_exit"):
                 result = digest.collect(source, destination, 0, False, lambda: None)
@@ -168,8 +195,8 @@ class SnapshotCollection(unittest.TestCase):
                 write(seat, digest.STATUS, "standalone-r327", "host")
                 for pid, creation, build in [(17, 90, expected), (6612, 1000, expected),
                                               (99, 2000, "standalone-r320"), (0, 3000, expected)]:
-                    write(seat, f"NoReturnStandalone.status.{pid}.{creation}.json", build, role)
-            chosen = "NoReturnStandalone.status.6612.1000.json"
+                    write(seat, f"NoReturnCoop.status.{pid}.{creation}.json", build, role)
+            chosen = "NoReturnCoop.status.6612.1000.json"
             lines = digest.digest("r339", "", session, session, machines, expected, root, host="LAN")
             for seat in machines:
                 self.assertEqual(machines[seat]["selectedStatus"], chosen)
@@ -178,7 +205,7 @@ class SnapshotCollection(unittest.TestCase):
             manifest = {"revision": "r339", "machines": machines}
             (session / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             # An extra matching report copied into the archive later cannot replace its recorded source.
-            extra = session / "PC1" / "NoReturnStandalone.status.55.2100.json"
+            extra = session / "PC1" / "NoReturnCoop.status.55.2100.json"
             extra.write_text(json.dumps({"build": expected, "role": "host", "enemies": {"wholePairedActions": {}}}))
 
             self.assertEqual(digest.melee_digest(session), digest.retained_melee_lines(digest.read_json(session / "paired-actions.json")))
@@ -188,17 +215,17 @@ class SnapshotCollection(unittest.TestCase):
             main.write_text(json.dumps({"build": expected, "role": "guest", "processCreationFiletime": 5000}), encoding="utf-8")
             self.assertEqual(digest.select_status(session / "PC1", expected)[0], digest.STATUS)
             main.write_text(json.dumps({"build": expected, "role": "guest", "processCreationFiletime": 10}), encoding="utf-8")
-            self.assertEqual(digest.select_status(session / "PC1", expected)[0], "NoReturnStandalone.status.55.2100.json")
+            self.assertEqual(digest.select_status(session / "PC1", expected)[0], "NoReturnCoop.status.55.2100.json")
             files = {row["path"]: row for row in machines["LAN"]["files"]}
             files[chosen]["afterInstall"] = False
             self.assertEqual(digest.select_status(session / "LAN", expected, files)[0],
-                             "NoReturnStandalone.status.17.90.json")
+                             "NoReturnCoop.status.17.90.json")
             self.assertEqual(digest.select_status(session / "LAN", "standalone-r999", files), (None, None))
 
     def test_enemy_motion_file(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
-            src=root/"NoReturnStandalone.enemy-motion.17.200.jsonl"
+            src=root/"NoReturnCoop.enemy-motion.17.200.jsonl"
             src.write_bytes(b'{}\n')
             self.assertIn((src,Path(src.name)),list(digest.crash_files(root,False,0,lambda:None,lambda e:None)))
             r=digest.copy_evidence(src,root/"saved",Path(src.name),0,lambda:None,True)
@@ -207,7 +234,7 @@ class SnapshotCollection(unittest.TestCase):
     def test_player_traversal_journal(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            path = root/"NoReturnStandalone.player-traversal.17.200.jsonl"
+            path = root/"NoReturnCoop.player-traversal.17.200.jsonl"
             path.write_bytes(b'{"v":1}\n')
             self.assertIn((path,Path(path.name)),list(digest.crash_files(root,False,0,lambda:None,lambda e:None)))
             row = digest.copy_evidence(path,root/"saved",Path(path.name),0,lambda:None,True)
@@ -216,7 +243,7 @@ class SnapshotCollection(unittest.TestCase):
     def test_unattributed_legacy_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            source = root / "NoReturnStandalone.status.0.500.json"
+            source = root / "NoReturnCoop.status.0.500.json"
             source.write_bytes(b'{"build":"legacy"}')
             report = digest.copy_evidence(source, root / "copy", Path(source.name), 0, lambda: None, True)
             self.assertIsNone(report["processId"])

@@ -4,6 +4,10 @@ import json
 import math
 from collections import Counter, defaultdict
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 
 from archive_rows import rows
 from finisher_archive import brief_yaw, delta, digest
@@ -66,7 +70,7 @@ def points(cases):
     for ordinal,c in enumerate(cases):
         for seat in ("owner","copy"):
             side=c[seat]
-            if not Path(side["file"]).name.startswith("NoReturnStandalone.status"):
+            if not Path(side["file"]).name.startswith(recording_names.names("NoReturnCoop.status")):
                 continue
             by_file[side["file"]][int(c["identity"]["hostId"])].append((ordinal,seat))
     for file, targets in by_file.items():

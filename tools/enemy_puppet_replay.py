@@ -7,6 +7,10 @@ from hashlib import sha256
 import json
 from math import dist, isclose
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+import recording_names
 import subprocess
 
 import enemy_motion as motion
@@ -110,7 +114,7 @@ def traces(session, capture):
         trace = Trace(session / "PC1" / name, "PC1", inputs[name])
         names[name] = inputs[name]
         choices=[]
-        for filename in (name.replace(".trace.",".status.").replace(".bin",".json"),"NoReturnStandalone.status.json"):
+        for filename in (name.replace(".trace.",".status.").replace(".bin",".json"),recording_names.companion(name, "NoReturnCoop.status.json")):
             path=session/"PC1"/filename
             if filename not in inputs:
                 continue

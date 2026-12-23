@@ -10,10 +10,10 @@ inline void Run(){
     using status_writer::Micros;
     using Sample=LiveStatusSample;
     const auto ini=std::filesystem::temp_directory_path()/("nr-status-"+std::to_string(GetCurrentProcessId())+".ini");
-    {std::ofstream out(ini);out<<"[NoReturnStandalone]\n";}
+    {std::ofstream out(ini);out<<"[NoReturnCoop]\n";}
     LiveStatusSchedule normal(LiveStatusSchedule::ReadOption(ini.c_str()));
     Check(normal.Due(true,false)&&!normal.Due(false,false),"periodic reports default on");
-    Check(WritePrivateProfileStringW(L"NoReturnStandalone",L"StatusReport",L"0",ini.c_str())!=0,"write off override");
+    Check(WritePrivateProfileStringW(L"NoReturnCoop",L"StatusReport",L"0",ini.c_str())!=0,"write off override");
     LiveStatusSchedule quietMode(LiveStatusSchedule::ReadOption(ini.c_str()));
     Check(!quietMode.Due(true,false)&&quietMode.NeedsFinal(),"quiet mode skips periodic builds and retains clean exit");
     Check(quietMode.Due(true,true),"quiet mode retains pair-end report");

@@ -17,7 +17,7 @@ public:
     bool Append(const std::filesystem::path& folder,DWORD pid,Id birth,Id batch,const Journal::Snapshot& snapshot){
         if(!pid||!birth)return false;
         if(file_==INVALID_HANDLE_VALUE){
-            const auto name=L"NoReturnStandalone.player-traversal."+std::to_wstring(pid)+L"."+std::to_wstring(birth)+L".jsonl";
+            const auto name=L"NoReturnCoop.player-traversal."+std::to_wstring(pid)+L"."+std::to_wstring(birth)+L".jsonl";
             file_=CreateFileW((folder/name).c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
             if(file_==INVALID_HANDLE_VALUE)return false;
         }

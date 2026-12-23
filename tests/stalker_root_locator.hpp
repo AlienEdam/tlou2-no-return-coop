@@ -26,33 +26,33 @@ inline void Run(unsigned kind=2){
     Require(kind>0&&kind<recipe.size(),"registered infected kind");
     using Kind=standalone::infected_archetype::Kind;
     const auto config=std::filesystem::temp_directory_path()/(L"r330-root-"+std::to_wstring(GetCurrentProcessId())+L".ini");
-    {std::ofstream empty(config);empty<<"[NoReturnStandalone]\n";}
-    WritePrivateProfileStringW(L"NoReturnStandalone",L"HumanHostMotion",L"0",config.c_str());
+    {std::ofstream empty(config);empty<<"[NoReturnCoop]\n";}
+    WritePrivateProfileStringW(L"NoReturnCoop",L"HumanHostMotion",L"0",config.c_str());
     en::ReadRootLocatorOption(config.c_str());
     Require(en::requestHostMotion&&en::copyMotion==standalone::ordinary_locator::CopyMotion::Host,"missing mode selects host");
     Require(!en::matchedTiming&&!standalone::host_timing::readClock.load()&&en::MotionStatus().find("\"hostMotionTiming\":\"newest\"")!=std::string::npos,"default host timing uses the archived path");
     for(const auto value:{L"",L"unknown",L"newest"}){
-        WritePrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",value,config.c_str());
+        WritePrivateProfileStringW(L"NoReturnCoop",L"HostMotionTiming",value,config.c_str());
         en::ReadRootLocatorOption(config.c_str());
         Require(!en::matchedTiming&&!standalone::host_timing::readClock.load(),"invalid or explicit newest timing stays on base");
     }
-    Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"",config.c_str())!=0,"explicit empty mode");
+    Require(WritePrivateProfileStringW(L"NoReturnCoop",L"EnemyCopyMotion",L"",config.c_str())!=0,"explicit empty mode");
     en::ReadRootLocatorOption(config.c_str());Require(en::requestHostMotion,"empty mode selects host");
-    Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"local",config.c_str())!=0,"explicit archived local mode");
+    Require(WritePrivateProfileStringW(L"NoReturnCoop",L"EnemyCopyMotion",L"local",config.c_str())!=0,"explicit archived local mode");
     en::ReadRootLocatorOption(config.c_str());Require(!en::requestHostMotion,"local overrides the default");
-    WritePrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"matched",config.c_str());
+    WritePrivateProfileStringW(L"NoReturnCoop",L"HostMotionTiming",L"matched",config.c_str());
     for(const auto value:{L"puppet",L"local"}){
-        WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",value,config.c_str());
+        WritePrivateProfileStringW(L"NoReturnCoop",L"EnemyCopyMotion",value,config.c_str());
         en::ReadRootLocatorOption(config.c_str());
         Require(!standalone::host_timing::readClock.load()&&!standalone::host_timing::drawStamp.load()&&
                 !standalone::host_timing::storeStamp.load(),"local and puppet have no host timing callbacks");
     }
-    WritePrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"newest",config.c_str());
+    WritePrivateProfileStringW(L"NoReturnCoop",L"HostMotionTiming",L"newest",config.c_str());
     en::ReadRootLocatorOption(config.c_str());
     const auto enabled=[&]{return en::RootLocatorEnabled(static_cast<Kind>(kind));};
     Require(enabled()==(kind==2),"only registered stalkers start enabled");
     const auto option=[&](const wchar_t* value){
-        Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"ExperimentalInfectedRoot",value,config.c_str())!=0,
+        Require(WritePrivateProfileStringW(L"NoReturnCoop",L"ExperimentalInfectedRoot",value,config.c_str())!=0,
                 "write isolated fixture INI");
         en::ReadRootLocatorOption(config.c_str());
     };
@@ -166,7 +166,7 @@ inline void Run(unsigned kind=2){
     if(kind==1){
         namespace hr=en::host_root;namespace hm=standalone::host_motion;
         const auto& map=stalkerScene.map;
-        Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"host",config.c_str())!=0,"set host motion fixture INI");
+        Require(WritePrivateProfileStringW(L"NoReturnCoop",L"EnemyCopyMotion",L"host",config.c_str())!=0,"set host motion fixture INI");
         en::ReadRootLocatorOption(config.c_str());
         Require(en::copyMotion==standalone::ordinary_locator::CopyMotion::Host&&en::requestHostMotion,"read host motion startup option");
         const auto oldWorld=en::worldActive.exchange(true);
@@ -241,7 +241,7 @@ inline void Run(unsigned kind=2){
         Require(!submitHost(hm::Site::Setter,LanDraw),"native paired owner overrides a cached pose");
         authenticated(PcStock);rootAction={Reason::AI};++stalkerScene.render.frame;
         Require(submitHost(hm::Site::Presenter,PcStock),"newest buffered host sample on handback");
-        WritePrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"matched",config.c_str());
+        WritePrivateProfileStringW(L"NoReturnCoop",L"HostMotionTiming",L"matched",config.c_str());
         en::ReadRootLocatorOption(config.c_str());
         Require(en::matchedTiming&&en::MotionStatus().find("\"hostMotionTiming\":\"matched\"")!=std::string::npos,"matched host timing status");
         const auto strict=en::readRootController.exchange(+[](std::uintptr_t,Id,std::uint32_t){return rootAction;});
@@ -258,7 +258,7 @@ inline void Run(unsigned kind=2){
         rootAction={Reason::Participant,44};Require(!clock(map.actor,map.id,map.generation,projected),"paired acquisition immediately revokes the shared timing");
         rootAction={Reason::Solo,77};Require(!clock(map.actor,map.id,map.generation,projected),"solo combat keeps existing timing");
         rootAction={Reason::AI};en::readRootController=strict;
-        WritePrivateProfileStringW(L"NoReturnStandalone",L"HostMotionTiming",L"newest",config.c_str());
+        WritePrivateProfileStringW(L"NoReturnCoop",L"HostMotionTiming",L"newest",config.c_str());
         en::ReadRootLocatorOption(config.c_str());
         auto moved=std::make_unique<std::array<std::uint8_t,0x280>>();
         std::memcpy(moved->data(),reinterpret_cast<void*>(map.actor),moved->size());
@@ -272,7 +272,7 @@ inline void Run(unsigned kind=2){
         hr::Birth(view,ea::Micros());++stalkerScene.render.frame;
         Require(!submitHost(hm::Site::Presenter,PcStock),"signed birth invalidates the old stream");
         hr::Publish(view.slot,{},ea::Micros());hr::controller=oldController;en::worldActive=oldWorld;
-        Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",L"local",config.c_str())!=0,"select explicit local for archived control");
+        Require(WritePrivateProfileStringW(L"NoReturnCoop",L"EnemyCopyMotion",L"local",config.c_str())!=0,"select explicit local for archived control");
         en::ReadRootLocatorOption(config.c_str());
         std::puts("PASS r347 matched roster drives three ordinary writers through animation refusal");
     }
@@ -460,7 +460,7 @@ inline void Run(unsigned kind=2){
     }
     using namespace standalone::enemy_puppet;
     const auto choose=[&](const wchar_t* value){
-        Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",value,config.c_str())!=0,"write copy motion option");
+        Require(WritePrivateProfileStringW(L"NoReturnCoop",L"EnemyCopyMotion",value,config.c_str())!=0,"write copy motion option");
         en::ReadRootLocatorOption(config.c_str());
     };
     choose(L"unsupported");

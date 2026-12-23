@@ -48,7 +48,7 @@ struct NativeZeroWriter {
             if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                 reinterpret_cast<LPCWSTR>(caller),&module)){
                 const auto image=reinterpret_cast<std::uintptr_t>(module);
-                row.caller=caller-image;row.module=image==native::game?"retail":module==GetModuleHandleW(L"NoReturnStandalone.asi")?"plugin":"other";
+                row.caller=caller-image;row.module=image==native::game?"retail":module==GetModuleHandleW(L"NoReturnCoop.asi")?"plugin":"other";
             }else{row.module="unresolved";row.caller=caller;}
             row.owner="native health method";
             auto* d=lethal_contacts::dispatch.Get();

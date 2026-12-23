@@ -1,4 +1,4 @@
-"""Read one NoReturnStandalone.infected-binding.v1.*.bin after play.
+"""Read one NoReturnCoop.infected-binding.v1.*.bin after play.
 
 A later stock job must precede the next fresh host clip. A held clip is
 separate. A completed write on the stock frame proves co-occurrence only.

@@ -95,7 +95,7 @@ inline void Run(){
     const bool oldMode=hc::stockMode.load(),oldOn=ar::on.exchange(true),oldHumans=ar::humans.exchange(true);
     auto ini=std::filesystem::absolute("build/human-clip-lookup-test.ini");
     const auto option=[&](const wchar_t* v,bool expected){
-        Require(WritePrivateProfileStringW(L"NoReturnStandalone",L"HumanClipLookup",v,ini.c_str())!=0,"write offline lookup option");
+        Require(WritePrivateProfileStringW(L"NoReturnCoop",L"HumanClipLookup",v,ini.c_str())!=0,"write offline lookup option");
         hc::ReadLookupOption(ini.c_str());Require(hc::stockMode.load()==expected,"lookup INI has a strict default");
     };
     option(L"stock",true);option(nullptr,false);option(L"strict",false);option(L"stock-extra",false);

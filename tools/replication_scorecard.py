@@ -6,8 +6,11 @@ import json
 import math
 import re
 from pathlib import Path
-import struct
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+import recording_names
+import struct
 
 import melee_trace as mt
 import enemy_motion
@@ -232,8 +235,8 @@ def load_archive(folder, selected_only=False):
     seen = set()
     for seat, directory in paths.items():
         machine = machines.get(directory.name, {})
-        chosen = machine.get("selectedStatus", "NoReturnStandalone.status.json")
-        if not re.fullmatch(r"NoReturnStandalone\.status(?:\.\d+\.\d+)?\.json", chosen):
+        chosen = machine.get("selectedStatus", recording_names.recorded(directory / "NoReturnCoop.status.json").name)
+        if not isinstance(chosen, str) or not re.fullmatch(r"NoReturn(?:Coop|Standalone)\.status(?:\.\d+\.\d+)?\.json", chosen):
             raise ValueError("invalid collector status filename")
         status = directory / chosen
         if status.is_file():
@@ -243,7 +246,7 @@ def load_archive(folder, selected_only=False):
         else:
             issues.append(f"{directory.name} status missing")
         before = len(traces)
-        for path in sorted(directory.rglob("NoReturnStandalone.trace.*.bin")):
+        for path in sorted(recording_names.recordings(directory, "NoReturnCoop.trace.*.bin", recursive=True)):
             member = (seat, path.relative_to(directory).as_posix())
             seen.add(member)
             try:
@@ -251,7 +254,7 @@ def load_archive(folder, selected_only=False):
                     raise ValueError("trace absent from collector manifest")
                 if selected_only:
                     proc = statuses.get(seat, {})
-                    if path.name != f"NoReturnStandalone.trace.{proc.get('processId')}.{proc.get('processCreationFiletime')}.bin":
+                    if path.name not in recording_names.names(f"NoReturnCoop.trace.{proc.get('processId')}.{proc.get('processCreationFiletime')}.bin"):
                         continue
                 traces.append(mt.Trace(path, seat, hashes.get(member)))
             except (OSError, ValueError, struct.error) as exc:
@@ -1594,7 +1597,7 @@ def main(argv=None):
             base = read_json(args.baseline)
             if base.get("scorecard_version") == 1 and base.get("session") == args.baseline.parent.name:
                 journals = {s: read_json(q) for s in SEATS
-                            if (q := args.baseline.parent/s/"NoReturnStandalone.status.json").is_file()}
+                            if (q := recording_names.recorded(args.baseline.parent/s/"NoReturnCoop.status.json")).is_file()}
                 if journals and all(v.get("build") == base["build"] for v in journals.values()):
                     base.setdefault("summary", {})["motion"] = motion_counts(journals)
             apply_baseline(card, base)

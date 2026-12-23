@@ -15,7 +15,7 @@ struct File {
         FILETIME birth{},exit{},kernel{},user{};
         if(!GetProcessTimes(GetCurrentProcess(),&birth,&exit,&kernel,&user))return false;
         U stamp=(U(birth.dwHighDateTime)<<32)|birth.dwLowDateTime;
-        const auto name=L"NoReturnStandalone.rescue-alignment.v2."+std::to_wstring(GetCurrentProcessId())+
+        const auto name=L"NoReturnCoop.rescue-alignment.v2."+std::to_wstring(GetCurrentProcessId())+
             L"."+std::to_wstring(stamp)+L".bin";
         file=CreateFileW((folder/name).c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         return file!=INVALID_HANDLE_VALUE;

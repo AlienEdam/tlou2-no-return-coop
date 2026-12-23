@@ -5,6 +5,10 @@ import hashlib
 import json
 import struct
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 
 from archive_rows import rows
 from retail_witness import Image
@@ -150,7 +154,7 @@ def script_controls(root_bytes,child_bytes):
 def tickets(root):
     out=[]
     for seat in ("LAN","PC1"):
-        for _,s in rows(root/seat/"NoReturnStandalone.status.json",["enemies.rescueSearchTickets.searches.*"]):
+        for _,s in rows(recording_names.recorded(root/seat/"NoReturnCoop.status.json"),["enemies.rescueSearchTickets.searches.*"]):
             out.append(dict(seat=seat,ticket=s["ticket"],press=s["press"],requested=s["requestedMove"],
                 source=s["source"],gathered=s["count"],found=s["found"],unlisted=s["unlisted"],
                 entries=[{k:e[k] for k in ("move","predicate","worker","caller","accepted","declined","scriptYes","scriptNo")}

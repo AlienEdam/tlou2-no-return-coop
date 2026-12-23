@@ -13,17 +13,17 @@ def verify(executable, root):
         for quit_mode in ("direct", "return", "self-success"):
             folder = root / (pairing + "-" + quit_mode)
             folder.mkdir()
-            (folder / "offline.ini").write_text("[NoReturnStandalone]\nStatusReport=0\n")
+            (folder / "offline.ini").write_text("[NoReturnCoop]\nStatusReport=0\n")
             (folder / collector.MOVEMENT).write_text("{}")
             # Model relaunch after a previous quiet terminal. Rotate must leave
             # the older launch collectible and assign the canonical name anew.
-            older = folder / "NoReturnStandalone.status.17.23.json"
+            older = folder / "NoReturnCoop.status.17.23.json"
             older.write_text('{"processId":17,"processCreationFiletime":23,"build":"old"}')
             (folder / collector.STATUS).hardlink_to(older)
             child = subprocess.Popen([executable, folder, pairing, quit_mode])
             assert child.wait(timeout=20) == (0 if quit_mode == "self-success" else 37)
             assert (folder / "completed.txt").read_text() == "1", folder
-            named, = folder.glob(f"NoReturnStandalone.status.{child.pid}.*.json")
+            named, = folder.glob(f"NoReturnCoop.status.{child.pid}.*.json")
             assert json.loads(older.read_bytes())["build"] == "old"
             assert named.samefile(folder / collector.STATUS)
             # Only fixture folders are collected.
@@ -35,7 +35,7 @@ def verify(executable, root):
             selected, parsed = collector.select_status(folder / "collected", document["build"], files)
             assert selected in (collector.STATUS, named.name) and parsed == document
             assert document["processId"] == child.pid
-            assert named.name == f'NoReturnStandalone.status.{child.pid}.{document["processCreationFiletime"]}.json'
+            assert named.name == f'NoReturnCoop.status.{child.pid}.{document["processCreationFiletime"]}.json'
             assert document["role"] == ("host" if pairing == "paired" else "guest")
             assert document["encounterSequence"] == 42 and "downAndRevive" in document
             print(f"PASS quiet status {pairing} {quit_mode}: one write, collected {named.name}")

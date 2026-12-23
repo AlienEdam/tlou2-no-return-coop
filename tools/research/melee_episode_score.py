@@ -7,6 +7,9 @@ import json
 from pathlib import Path
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
+
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / "evidence"))
@@ -71,10 +74,10 @@ def score(folder, names):
     traces = []
     statuses = {}
     for seat in ("PC1", "LAN"):
-        status = json.loads((folder / seat / "NoReturnStandalone.status.json").read_bytes())
+        status = json.loads((recording_names.recorded(folder / seat / "NoReturnCoop.status.json")).read_bytes())
         statuses[seat] = status
-        file = "NoReturnStandalone.trace.{}.{}.bin".format(status["processId"], status["processCreationFiletime"])
-        trace = mt.Trace(folder / seat / file, seat)
+        file = "NoReturnCoop.trace.{}.{}.bin".format(status["processId"], status["processCreationFiletime"])
+        trace = mt.Trace(recording_names.recorded(folder / seat / file), seat)
         traces.append(trace)
     clocks = Clocks(traces)
     episodes = {}
@@ -142,7 +145,7 @@ def motion_clocks(folder, statuses, evidence):
     exchanges = defaultdict(lambda: defaultdict(lambda: {True: [], False: []}))
     for seat, s in statuses.items():
         source = (seat, s["processId"], s["processCreationFiletime"])
-        path = folder / seat / ("NoReturnStandalone.enemy-motion.%s.%s.jsonl" % source[1:])
+        path = recording_names.recorded(folder / seat / ("NoReturnCoop.enemy-motion.%s.%s.jsonl" % source[1:]))
         with path.open("rb") as stream:
             for sequence, line in enumerate(stream, 1):
                 batch = json.loads(line)

@@ -18,7 +18,7 @@ class Mapping:
         self.data=bytearray(mt.HEADER+sum(n*w for n,w in mt.RINGS)+mt.CASE_ROWS*mt.CASE_WIDTH+8)
         self.counts=[0]*10
         self.cases={}
-        self.name=f"NoReturnStandalone.trace.{self.pid}.{self.birth}.bin"
+        self.name=f"NoReturnCoop.trace.{self.pid}.{self.birth}.bin"
         struct.pack_into("<QII4Q",self.data,0,mt.MAGIC,1,mt.HEADER,self.pid,self.birth,1000,0x1450000+self.scope)
         self.data[48:112]=b"a"*64
         self.data[112:176]=b"b"*64

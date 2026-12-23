@@ -22,7 +22,7 @@ inline std::optional<Endpoint> ParseDsn(std::wstring_view text){
        project.empty()||project.size()>20||project.find_first_not_of(L"0123456789")!=project.npos)return {};
     return Endpoint{std::wstring(host),L"/api/"+std::wstring(project)+L"/minidump/?sentry_key="+std::wstring(key)};
 }
-inline constexpr char Boundary[]="NoReturnStandalone-90c28b74c7b0";
+inline constexpr char Boundary[]="NoReturnCoop-90c28b74c7b0";
 inline Bytes Multipart(const Incident& r){
     if(r.format==ApplicationError||!Valid(r))return {};
     const std::string prefix=std::string("--")+Boundary+"\r\nContent-Disposition: form-data; name=\"";
@@ -87,7 +87,7 @@ template<class Start=decltype(&WinHttpSendRequest)> struct HttpTransport {
     template<class Ready> Result operator()(const Endpoint& endpoint,const Bytes& body,Attempt& attempt,Ready ready)const{
         using namespace standalone_http;
         if(body.empty()||body.size()>PostLimit||!attempt.Active())return {};
-        InternetHandle session(WinHttpOpen(L"NoReturnStandalone/1",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC));
+        InternetHandle session(WinHttpOpen(L"NoReturnCoop/1",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC));
         if(!session.value||!attempt.Active())return {};
         InternetHandle connection(WinHttpConnect(session.value,endpoint.host.c_str(),INTERNET_DEFAULT_HTTPS_PORT,0));
         if(!connection.value||!attempt.Active())return {};

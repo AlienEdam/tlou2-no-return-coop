@@ -5,6 +5,10 @@ import json
 import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 
 def verified(path, manifest):
     expected = next(f["sha256"] for f in manifest["files"] if f["path"] == path.name)
@@ -21,9 +25,9 @@ def replay(root, score_path, output, executable):
     score = json.loads(score_path.read_bytes())
     records, summary = [], {}
     for seat, action in (("LAN", "human attacks P1"), ("PC1", "human attacks P2")):
-        status = json.loads(verified(root / seat / "NoReturnStandalone.status.json", manifest[seat]).read_bytes())
-        file = verified(root / seat / ("NoReturnStandalone.enemy-motion.%s.%s.jsonl" %
-                        (status["processId"], status["processCreationFiletime"])), manifest[seat])
+        status = json.loads(verified(recording_names.recorded(root / seat / "NoReturnCoop.status.json"), manifest[seat]).read_bytes())
+        file = verified(recording_names.recorded(root / seat / ("NoReturnCoop.enemy-motion.%s.%s.jsonl" %
+                        (status["processId"], status["processCreationFiletime"]))), manifest[seat])
         calls = {r["call"]: r for r in score["proof"] if r["cls"] == action}
         events = defaultdict(list)
         observer_calls = set()

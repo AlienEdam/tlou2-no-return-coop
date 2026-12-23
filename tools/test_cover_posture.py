@@ -10,7 +10,7 @@ class CoverPostureReplay(unittest.TestCase):
     def seat(self, path, host):
         path.mkdir()
         status = dict(role='host' if host else 'guest', build='fixture', processId=1, processCreationFiletime=2)
-        (path / 'NoReturnStandalone.status.json').write_text(json.dumps(status))
+        (path / 'NoReturnCoop.status.json').write_text(json.dumps(status))
         room = [10, 20, 30, 40]
         actor = [*room, 55, 0, 6, 7, 1, 'human', int(host), 1, 2, 3, 4, 1]
         batch = dict(v=1, batch=1, actors=[actor], clocks=[], draws=[], humanPresentation=[], postureHeights=[])
@@ -27,7 +27,7 @@ class CoverPostureReplay(unittest.TestCase):
             batch['postureHeights'].append([i, 1.0 if high else 0.6, 1.6 if high else 1.0])
             batch['humanPresentation'][-1].update(pelvisWorld=[0, 1.0 if high else 0.6, 0],
                                                    neckWorld=[0, 1.6 if high else 1.0, 0])
-        (path / 'NoReturnStandalone.enemy-motion.1.2.jsonl').write_text(json.dumps(batch) + '\n')
+        (path / 'NoReturnCoop.enemy-motion.1.2.jsonl').write_text(json.dumps(batch) + '\n')
         return batch
 
     def test_clock_bracket_and_duration(self):
@@ -54,7 +54,7 @@ class CoverPostureReplay(unittest.TestCase):
             host['actors'].append(host['actors'][0].copy())
             host['actors'][1][12] += 100
             host['draws'][3][0] = 1
-            path = root / 'LAN/NoReturnStandalone.enemy-motion.1.2.jsonl'
+            path = root / 'LAN/NoReturnCoop.enemy-motion.1.2.jsonl'
             path.write_text(json.dumps(host) + '\n')
             compare(root, root / 'out', (.7, 1.2), (.9, 1.5), .15)
             result = json.loads((root / 'out/summary.json').read_text())

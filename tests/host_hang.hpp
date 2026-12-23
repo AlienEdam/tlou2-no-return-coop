@@ -158,6 +158,6 @@ inline void Stall(std::string_view kind, const std::filesystem::path& folder) {
     status << "{\"build\":\"standalone-r199\",\"role\":\"host\",\"hostHangWatchdog\":";
     wh::watchdog.WriteStatus(status);
     status << '}';
-    ::Check(standalone::SaveFile(folder / "NoReturnStandalone.status.json", status.str()), "fixture status written");
+    ::Check(standalone::SaveFile(folder / "NoReturnCoop.status.json", status.str()), "fixture status written");
 }
 }

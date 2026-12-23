@@ -2,6 +2,10 @@
 import argparse
 import json
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+import recording_names
 
 LIFE = ("hostBoot", "guestBoot", "run", "encounter", "spawner", "occurrence", "hostId", "guestId")
 STAGE = ("hostBoot", "guestBoot", "run", "encounter", "hostId", "guestId", "episode", "phase")
@@ -92,7 +96,7 @@ def main():
     parser.add_argument("archive", type=Path, help="Closed paired archive with PC1 and LAN status files")
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    statuses = [json.loads((args.archive / seat / "NoReturnStandalone.status.json").read_bytes())
+    statuses = [json.loads((recording_names.recorded(args.archive / seat / "NoReturnCoop.status.json")).read_bytes())
                 for seat in ("PC1", "LAN")]
     if {s["role"] for s in statuses} != {"host", "guest"}:
         raise ValueError("Expected one host and one guest")

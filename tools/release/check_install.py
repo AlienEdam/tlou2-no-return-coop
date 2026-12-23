@@ -24,8 +24,8 @@ def check(config, package, receipt):
         root = Path(folder)
         setup = root / "setup"
         voice = "mods/No Return Ellie Marks.psarc"
-        for name in ("MANIFEST.json", "Install-Standalone.ps1", "NoReturnStandalone.asi",
-                     "NoReturnFreezeCapture-r206.exe", "loader/winmm.dll", "NoReturnCoopEncounters.ini", "NoReturnStandalone.ini") + ((voice,) if voice in z.namelist() else ()):
+        for name in ("MANIFEST.json", "Install-Coop.ps1", "NoReturnCoop.asi",
+                     "NoReturnFreezeCapture-r206.exe", "loader/winmm.dll", "NoReturnCoopEncounters.ini", "NoReturnCoop.ini") + ((voice,) if voice in z.namelist() else ()):
             z.extract(name, setup)
         manifest = json.loads(z.read("MANIFEST.json"))
         feature = manifest["testBuildStatus"]["feature"]
@@ -40,7 +40,8 @@ def check(config, package, receipt):
         loader_results = []
         for index, profile in enumerate(cfg["profiles"]):
             with ZipFile(profile["parent"]) as parent:
-                binary = parent.read("NoReturnStandalone.asi")
+                stem = "NoReturnCoop" if "NoReturnCoop.asi" in parent.namelist() else "NoReturnStandalone"
+                binary = parent.read(stem + ".asi")
             # Recreate the helper recorded for this profile, including earlier compatible releases.
             with ZipFile(profile.get("helperPackage", profile["parent"])) as source:
                 helper = source.read("NoReturnFreezeCapture-r206.exe")
@@ -54,11 +55,12 @@ def check(config, package, receipt):
             work.mkdir()
             shutil.copyfile(retail, work / "tlou-ii.exe")
             (work / "winmm.dll").write_bytes(loader)
-            (work / "NoReturnStandalone.asi").write_bytes(binary)
+            (work / (stem + ".asi")).write_bytes(binary)
             (work / "NoReturnFreezeCapture-r206.exe").write_bytes(helper)
             loader_time = (work / "winmm.dll").stat().st_mtime_ns
-            settings = work / "NoReturnStandalone.ini"
-            settings.write_bytes(b"[NoReturnStandalone]\r\n")
+            settings = work / (stem + ".ini")
+            original = f"[{stem}]\r\nJoinFlow=2\r\n".encode()
+            settings.write_bytes(original)
             encounters = work / "NoReturnCoopEncounters.ini"
             expected_ini = z.read(encounters.name)
             if digest(expected_ini) != manifest["encounterIniSha256"]:
@@ -69,18 +71,19 @@ def check(config, package, receipt):
                 encounters.write_bytes(expected_ini)
                 ini_time = encounters.stat().st_mtime_ns
             installed = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                                        str(setup / "Install-Standalone.ps1"), "-GameDirectory", str(work)],
+                                        str(setup / "Install-Coop.ps1"), "-GameDirectory", str(work)],
                                        check=True, stdout=subprocess.PIPE, text=True)
-            if installed.stdout.splitlines() != [f"Standalone {version} is ready in {work}"]:
+            if installed.stdout.splitlines() != [f"No Return Co-op {version} is ready in {work}"]:
                 raise ValueError(f"Unexpected installer output: {installed.stdout}")
-            if (digest((work / "NoReturnStandalone.asi").read_bytes()) != verify["pluginSha256"]
+            if (digest((work / "NoReturnCoop.asi").read_bytes()) != verify["pluginSha256"]
                     or (work / "winmm.dll").read_bytes() != loader
                     or (work / "winmm.dll").stat().st_mtime_ns != loader_time
                     or digest((work / "NoReturnFreezeCapture-r206.exe").read_bytes()) != manifest["freezeHelperSha256"]
                     or encounters.read_bytes() != expected_ini or (ini_time is not None and encounters.stat().st_mtime_ns != ini_time)
                     or ((work / voice).is_file() != ("ellieMarksSha256" in manifest))
                     or ("ellieMarksSha256" in manifest and digest((work / voice).read_bytes()) != manifest["ellieMarksSha256"])
-                    or settings.read_bytes() != b"[NoReturnStandalone]\r\n"):
+                    or settings.read_bytes() != original or (work / "NoReturnStandalone.asi").exists()
+                    or (work / "NoReturnCoop.ini").read_bytes() != b"[NoReturnCoop]\r\nJoinFlow=2\r\n"):
                 raise ValueError("Disposable upgrade readback failed")
             rows.append(dict(profile=profile["name"], predecessor=digest(binary), loader=digest(loader),
                              previousHelper=digest(helper), helper=manifest["freezeHelperSha256"], loaderTimestampPreserved=True, settingsPreserved=True,
@@ -93,7 +96,7 @@ def check(config, package, receipt):
                 exe = work / "tlou-ii.exe"
                 exe.write_bytes(harness)
                 subprocess.run([str(exe)], cwd=work, check=True, timeout=20)
-                status = json.loads((work / "NoReturnStandalone.status.json").read_bytes())
+                status = json.loads((work / "NoReturnCoop.status.json").read_bytes())
                 if status["build"] != manifest["version"] or status["state"] != "unsupported_game":
                     raise ValueError("Loader discovery failed")
                 loader_results.append(dict(profile=profile["name"], loader=digest(loader), state=status["state"]))

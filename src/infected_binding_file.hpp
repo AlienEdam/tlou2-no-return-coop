@@ -10,7 +10,7 @@ namespace recordings {
 inline constexpr Id MaxBytes=256ull*1024*1024;
 inline constexpr Id BudgetBytes=512ull*1024*1024;
 inline constexpr unsigned MaxEntries=4096;
-inline constexpr wchar_t Prefix[]=L"NoReturnStandalone.infected-binding.v1.";
+inline constexpr wchar_t Prefix[]=L"NoReturnCoop.infected-binding.v1.";
 inline std::wstring Name(DWORD pid,Id birth){
     return Prefix+std::to_wstring(pid)+L"."+std::to_wstring(birth)+L".bin";
 }

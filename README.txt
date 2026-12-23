@@ -1,9 +1,9 @@
-No Return Standalone @VERSION@
+No Return Co-op @VERSION@
 
 Two-PC online co-op for No Return in The Last of Us Part II Remastered, PC version 1.6.10721.105.
 
-To test which hit effect the other player sees, use the [NoReturnStandalone]
-section of NoReturnStandalone.ini. HitSprayParticle tests the particle at impact,
+To test which hit effect the other player sees, use the [NoReturnCoop]
+section of NoReturnCoop.ini. HitSprayParticle tests the particle at impact,
 HitSkinRibbon tests the ribbon on the target, and HitDripSpawner tests the drips.
 All three default to 0. For each test, set one switch to 1 and the other two to 0.
 Use the same values on both PCs. Swap shooters and compare what the observer sees.
@@ -23,7 +23,7 @@ guest's lethal shot when the matching death notice arrives. With FinisherOwnsDea
 a verified finishing hit can settle the enemy's health once as its animation plays.
 
 Both PCs record details about human melee, rescue attempts, blood spray and the
-partner's pose. To try the finisher changes, set these switches in NoReturnStandalone.ini
+partner's pose. To try the finisher changes, set these switches in NoReturnCoop.ini
 on both PCs. FinisherStageFirst=1 lets a matching finisher start before the enemy's death
 is settled. FinisherOwnsDeath=1 lets the victim's animation finish before a fallback
 death is applied. PartnerNoEmptyPose=1 reuses a valid pose or lets the game draw the
@@ -31,15 +31,17 @@ partner when a pose is missing. All three default to 0, including after an upgra
 
 An idle guest can now return from a blank results board after the host leaves. Infected
 finishers check contact before starting, and both PCs record more detail about rescues
-and human melee. In NoReturnStandalone.ini, the guest can try HostMotionTiming=matched
+and human melee. In NoReturnCoop.ini, the guest can try HostMotionTiming=matched
 to keep infected movement in time with animation (default newest). For humans, set
 HumanClipLookup=stock on both PCs to try clips made for another body (default strict).
 
 Install
 1. Close the game on both PCs. Disable other co-op mods in the game folder.
 2. Open PowerShell in this folder and run:
-   .\Install-Standalone.ps1 -GameDirectory "<game folder>"
-   The installer verifies the plugin and replaces an earlier Standalone build in place.
+   .\Install-Coop.ps1 -GameDirectory "<game folder>"
+   The installer verifies the plugin and removes the old plugin name before activation.
+   It copies existing settings into [NoReturnCoop] in NoReturnCoop.ini on first upgrade.
+   Keep the original INI as a backup. Without the new INI, the old one is read-only.
 3. Use the same build on both PCs.
 
 Play
@@ -66,14 +68,14 @@ ports are encrypted in those messages. The peers learn each other's endpoints.
 Gameplay goes directly between the PCs. Some routers block direct connections.
 
 Infected movement
-EnemyCopyMotion=host is the default in NoReturnStandalone.ini. The guest follows
+EnemyCopyMotion=host is the default in NoReturnCoop.ini. The guest follows
 signed host movement for ordinary infected. Use local or puppet to select an earlier mode.
 A missing, empty or unknown value selects host. Status records unknown values and
 the active mode. Without fresh bound motion from the host, the guest uses local movement.
 Human enemies keep their existing movement. The host can supply either guest setting.
 
 To try hybrid on both PCs, close the game and set EnemyCopyMotion=hybrid under
-[NoReturnStandalone] in each game's NoReturnStandalone.ini. The host still places
+[NoReturnCoop] in each game's NoReturnCoop.ini. The host still places
 each ordinary infected. The guest can use a verified local movement animation and
 falls back to the host animation on the same draw. Set EnemyCopyMotion=host
 or remove the setting on both PCs to return to default movement.
@@ -84,8 +86,8 @@ If a previous build installed mods\No Return Ellie Marks.psarc, keep that
 file outside the game's mods folder for this test.
 
 Reports
-After both games close, each game folder holds NoReturnStandalone.status.json and NoReturnStandalone.movement.json.
+After both games close, each game folder holds NoReturnCoop.status.json and NoReturnCoop.movement.json.
 Attach both PCs' files from the same session to a test report.
 
 Remove
-Close the game and delete NoReturnStandalone.asi from the game folder.
+Close the game and delete NoReturnCoop.asi from the game folder.

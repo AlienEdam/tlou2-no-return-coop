@@ -151,7 +151,7 @@ struct SeatFile {
     void End(unsigned frames){
         journal.FinishPending();Flush();const auto s=journal.Read(false);
         Require(s.frames[0]==frames&&s.frames[1]==frames&&!s.lost&&!s.missed&&!s.missedEntries,"retained every independent draw");
-        const auto role=host?"host":"guest";std::ofstream out(folder/"NoReturnStandalone.movement.json");
+        const auto role=host?"host":"guest";std::ofstream out(folder/"NoReturnCoop.movement.json");
         out<<"{\"processId\":"<<pid<<",\"processCreationFiletime\":"<<birth<<",\"role\":\""<<role
            <<"\",\"playerMovementTrace\":{\"role\":\""<<role<<"\",\"hostBoot\":\"17\",\"guestBoot\":\"29\"},\"playerTraversal\":";
         tr::Write(out,s,false);out<<'}';Require(out.good(),"traversal fixture movement summary");

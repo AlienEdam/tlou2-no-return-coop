@@ -29,10 +29,10 @@ def deliver(package, destination, evidence):
             raise ValueError("Package SHA-256 differs from staging")
         with ZipFile(BytesIO(data)) as archive:
             manifest = json.loads(archive.read("MANIFEST.json"))
-            source = archive.read("NoReturn-Standalone-" + build["revision"] + "-source.zip")
+            source = archive.read("NoReturn-Coop-" + build["revision"] + "-source.zip")
             if (archive.testzip() or manifest["sourceCommit"] != build["commit"]
                     or sha256(source).hexdigest() != manifest["sourceSha256"] or manifest["sourceSha256"] != validation["sourceSha256"]
-                    or sha256(archive.read("NoReturnStandalone.asi")).hexdigest() != build["pluginSha256"]
+                    or sha256(archive.read("NoReturnCoop.asi")).hexdigest() != build["pluginSha256"]
                     or manifest["version"] != "standalone-" + build["revision"]):
                 raise ValueError("Package member verification failed")
             with ZipFile(BytesIO(source)) as code:

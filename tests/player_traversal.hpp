@@ -68,8 +68,8 @@ inline void WriteSeat(const std::filesystem::path& file,bool host){
     tape->Session(39,13);Check(tape->Read(true).spans[0].empty());
 }
 inline void Run(const std::filesystem::path& path){
-    WriteSeat(path/"LAN/NoReturnStandalone.movement.json",true);
-    WriteSeat(path/"PC1/NoReturnStandalone.movement.json",false);
+    WriteSeat(path/"LAN/NoReturnCoop.movement.json",true);
+    WriteSeat(path/"PC1/NoReturnCoop.movement.json",false);
     player_traversal_encounter_tests::Generate(path);
     std::cout<<"PASS r333 passive traversal captures both completed rigs across held roots, stale callbacks and ordinary travel\n";
 }

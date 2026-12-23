@@ -138,7 +138,7 @@ public:
         GetSystemTimeAsFileTime(&utc);
         const Tick wall = (static_cast<Tick>(utc.dwHighDateTime) << 32) | utc.dwLowDateTime;
         const Tick stamp=lastFileStamp_=(std::max)(wall,lastFileStamp_+1);
-        incident.stem = "NoReturnStandalone.hang." + std::to_string(incident.pid) + "." + std::to_string(stamp);
+        incident.stem = "NoReturnCoop.hang." + std::to_string(incident.pid) + "." + std::to_string(stamp);
         const auto receipt = folder / (incident.stem + ".json");
         auto save = [&](DumpState state, DWORD error) {
             std::ostringstream out;

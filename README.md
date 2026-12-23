@@ -10,7 +10,7 @@ An unofficial plugin that lets two PCs play one **No Return** run of *The Last o
 Use the same build on both PCs for short invites. Close the game, then from a release folder:
 
 ```powershell
-.\Install-Standalone.ps1 -GameDirectory "<game folder>"
+.\Install-Coop.ps1 -GameDirectory "<game folder>"
 ```
 
 1. The host selects **INVITE**, shares the copied code privately and enters the hideout.

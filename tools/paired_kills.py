@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Join two NoReturnStandalone.enemy-motion logs for one play. No game access."""
+"""Join two NoReturnCoop.enemy-motion logs for one play. No game access."""
 import argparse
 from bisect import bisect_right
 from collections import defaultdict

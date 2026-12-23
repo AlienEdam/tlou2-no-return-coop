@@ -3,6 +3,10 @@ import argparse
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 
 from human_melee_actions import digest, save
 from read_human_melee_trace import Evidence, summarize
@@ -39,10 +43,10 @@ def read_room(archive):
             inputs[f"{seat}/{path.name}"] = sha
             return path
         folder = archive / seat
-        status = json.loads(checked(folder / "NoReturnStandalone.status.json").read_bytes())
+        status = json.loads(checked(recording_names.recorded(folder / "NoReturnCoop.status.json")).read_bytes())
         statuses[seat] = status
         pid, birth = status["processId"], status["processCreationFiletime"]
-        trace = melee_trace.Trace(checked(folder / f"NoReturnStandalone.trace.{pid}.{birth}.bin"), seat)
+        trace = melee_trace.Trace(checked(recording_names.recorded(folder / f"NoReturnCoop.trace.{pid}.{birth}.bin")), seat)
         # The protected binary ring survives rollover of the detailed JSON ring.
         # Decode its reason IDs from literal witnesses in this launch.
         labels = dict(melee_trace.OUTCOME_LABELS)
@@ -74,7 +78,7 @@ def read_room(archive):
                     else:
                         changes.append([*decision, 1])
                 binary[key] = changes
-        path = checked(folder / f"NoReturnStandalone.enemy-motion.{pid}.{birth}.jsonl")
+        path = checked(recording_names.recorded(folder / f"NoReturnCoop.enemy-motion.{pid}.{birth}.jsonl"))
         with path.open("rb") as stream:
             for line in stream:
                 evidence.batch(json.loads(line), (seat, pid, birth), seat == "LAN", {}, set())

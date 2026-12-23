@@ -4,6 +4,10 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+import recording_names
 
 from replay_infected_timing import batches, delta, quantiles
 
@@ -17,7 +21,7 @@ def gaps(values):
 
 
 def read_seat(folder):
-    status = json.loads((folder / 'NoReturnStandalone.status.json').read_bytes())
+    status = json.loads((recording_names.recorded(folder / 'NoReturnCoop.status.json')).read_bytes())
     journal, = folder.glob(f"*enemy-motion.{status['processId']}.{status['processCreationFiletime']}.jsonl")
     if int(journal.name.split('.')[2]) != status['processId']:
         raise ValueError('status and motion journal are from different launches')

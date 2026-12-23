@@ -6,6 +6,9 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
+
 from archive_rows import rows
 
 ACTION = "enemies.wholePairedActions.actions.*"
@@ -61,7 +64,7 @@ def analyze(directories):
     combined_inputs = []
     for root in directories:
         for side in ("LAN", "PC1"):
-            for path in sorted((root/side).glob("NoReturnStandalone.status*.json")):
+            for path in sorted(recording_names.recordings(root/side, "NoReturnCoop.status*.json")):
                 sha = digest(path)
                 if sha in seen:
                     continue

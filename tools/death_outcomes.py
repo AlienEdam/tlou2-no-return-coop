@@ -1,4 +1,9 @@
 """Compare peer deaths and witnessed stock effects on the two process-matched seats."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+import recording_names
 from collections import Counter, defaultdict
 import json
 
@@ -18,7 +23,7 @@ def read_motion(folder, seats, statuses):
         if not pid or not birth or status.get("role") not in ("host", "guest"):
             continue
         name = seats[seat]
-        member = folder / name / f"NoReturnStandalone.enemy-motion.{pid}.{birth}.jsonl"
+        member = recording_names.recorded(folder / name / f"NoReturnCoop.enemy-motion.{pid}.{birth}.jsonl")
         if not member.is_file():
             continue
         receipts = [f["sha256"] for f in machines.get(name, {}).get("files", [])

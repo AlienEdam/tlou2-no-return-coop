@@ -7,6 +7,10 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+import recording_names
 
 from enemy_motion import MAX_DRAW_US, SharedClock
 
@@ -23,11 +27,11 @@ class Sample:
 
 
 def read_seat(folder, host, exchanges, source):
-    status = json.loads((folder / 'NoReturnStandalone.status.json').read_bytes())
+    status = json.loads((recording_names.recorded(folder / 'NoReturnCoop.status.json')).read_bytes())
     if status['role'] != ('host' if host else 'guest'):
         raise ValueError(f'Unexpected role in {folder}')
-    journal = folder / ('NoReturnStandalone.enemy-motion.'
-                        f"{status['processId']}.{status['processCreationFiletime']}.jsonl")
+    journal = recording_names.recorded(folder / ('NoReturnCoop.enemy-motion.'
+                        f"{status['processId']}.{status['processCreationFiletime']}.jsonl"))
     tracks = defaultdict(list)
     digest = hashlib.sha256()
     count = 0

@@ -5,6 +5,10 @@ import json
 import struct
 import subprocess
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 
 
 def retail_proof(path):
@@ -88,7 +92,7 @@ def replay(args):
     presses = json.loads(args.presses.read_bytes())
     cases, fields = [], []
     for seat, ordinals in (("LAN", range(207, 212)), ("PC1", (437, 438))):
-        status = json.loads((args.session / seat / "NoReturnStandalone.status.json").read_bytes())
+        status = json.loads((recording_names.recorded(args.session / seat / "NoReturnCoop.status.json")).read_bytes())
         wounds = list(wound_rows(status))
         for ordinal in ordinals:
             press, = (row for row in presses[seat]["presses"] if row["ordinal"] == ordinal)

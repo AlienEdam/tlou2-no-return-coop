@@ -123,7 +123,7 @@ inline void Run(const char* evidencePath=nullptr){
     Check(GetTempPathW(MAX_PATH,temp)&&GetTempFileNameW(temp,L"mch",0,ini),"temporary offline INI");
     namespace en=standalone::enemies;
     for(const auto value:{L"hybrid",L"host",L"puppet",L"local",L"",static_cast<const wchar_t*>(nullptr)}){
-        Check(WritePrivateProfileStringW(L"NoReturnStandalone",L"EnemyCopyMotion",value,ini)!=0,"write option");
+        Check(WritePrivateProfileStringW(L"NoReturnCoop",L"EnemyCopyMotion",value,ini)!=0,"write option");
         en::ReadRootLocatorOption(ini);
         const bool hybrid=value&&std::wstring_view(value)==L"hybrid";
         const bool other=value&&(std::wstring_view(value)==L"puppet"||std::wstring_view(value)==L"local");

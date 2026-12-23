@@ -58,7 +58,7 @@ inline void Flush(const std::filesystem::path& folder,bool ending){
         for(auto& lane:lanes)empty&=lane.claimed.load()==lane.written.load()+lane.lost.load();
         if(!current&&!lost&&!incomplete)return;
         if(!ending&&empty&&previous==current&&lastLost==lost)return;
-        if(path.empty())path=folder/(L"NoReturnStandalone.combat-history.v1."+std::to_wstring(GetCurrentProcessId())+
+        if(path.empty())path=folder/(L"NoReturnCoop.combat-history.v1."+std::to_wstring(GetCurrentProcessId())+
                                      L"."+std::to_wstring(GetTickCount64())+L".jsonl");
         const bool begin=!bytes.load();
         struct File {

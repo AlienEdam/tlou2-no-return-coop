@@ -7,6 +7,10 @@ import hashlib
 import json
 from math import dist, isclose
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 import tempfile
 
 from human_melee_actions import digest, launches, save
@@ -35,7 +39,7 @@ def spool(folder, statuses, keys, scratch, trace=None):
             pid, birth = status["processId"], status["processCreationFiletime"]
             source = (seat, pid, birth)
             host = status["role"] == "host"
-            path = folder / seat / f"NoReturnStandalone.enemy-motion.{pid}.{birth}.jsonl"
+            path = recording_names.recorded(folder / seat / f"NoReturnCoop.enemy-motion.{pid}.{birth}.jsonl")
             sha = hashlib.sha256()
             with path.open("rb") as stream:
                 for batch_no, line in enumerate(stream, 1):

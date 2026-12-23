@@ -77,24 +77,27 @@ def package(parent, parent_digest, receipt_path, output, upgrade, ellie_marks=No
     head = git("rev-parse", "HEAD").decode().strip()
     if head != receipt["commit"] or git("branch", "--show-current").decode().strip() != version or git("status", "--porcelain").strip():
         raise ValueError("The worktree differs from the guarded commit")
-    if not output.name.startswith("NoReturn-Standalone-" + version + "-") or output.exists():
+    if not output.name.startswith("NoReturn-Coop-" + version + "-") or output.exists():
         raise ValueError("A new versioned output name is required")
     if digest(parent.read_bytes()) != parent_digest:
         raise ValueError("Parent package fingerprint mismatch")
     with ZipFile(parent) as z:
         old = json.loads(z.read("MANIFEST.json"))
-        source = "NoReturn-Standalone-" + old["version"].removeprefix("standalone-") + "-source.zip"
-        fixed = {"Install-Standalone.ps1", "Set-Runner-Practice.ps1", "README.txt", "LICENSE.txt",
+        legacy = "NoReturnStandalone.asi" in z.namelist()
+        prefix = "NoReturnStandalone" if legacy else "NoReturnCoop"
+        installer = "Install-Standalone.ps1" if legacy else "Install-Coop.ps1"
+        source = ("NoReturn-Standalone-" if legacy else "NoReturn-Coop-") + old["version"].removeprefix("standalone-") + "-source.zip"
+        fixed = {installer, "Set-Runner-Practice.ps1", "README.txt", "LICENSE.txt",
                  "Method6-THIRD-PARTY-NOTICES.txt", "MinHook-LICENSE.txt", "Twelve-Weeks-LICENSE.txt",
-                 "Twelve-Weeks-NOTICE.txt", "NoReturnFreezeCapture-r206.exe", "NoReturnStandalone.asi",
+                 "Twelve-Weeks-NOTICE.txt", "NoReturnFreezeCapture-r206.exe", prefix + ".asi",
                  "loader/LICENSE.txt", "loader/winmm.dll"}
         if ELLIE_MARKS in z.namelist():
             if digest(z.read(ELLIE_MARKS)) != old.get("ellieMarksSha256"):
                 raise ValueError("Parent Ellie mark bank differs from its manifest")
             fixed.add(ELLIE_MARKS)
         notice = "licenses/miniupnpc.txt"
-        if "NoReturnStandalone.ini" in z.namelist():
-            fixed.add("NoReturnStandalone.ini")
+        if prefix + ".ini" in z.namelist():
+            fixed.add(prefix + ".ini")
         if "NoReturnCoopEncounters.ini" in z.namelist():
             fixed.add("NoReturnCoopEncounters.ini")
         if notice in z.namelist():
@@ -102,7 +105,11 @@ def package(parent, parent_digest, receipt_path, output, upgrade, ellie_marks=No
         if sorted(z.namelist()) != sorted(fixed | {"MANIFEST.json", source}):
             raise ValueError("Unexpected parent package membership")
         files = {name: z.read(name) for name in fixed}
-        if digest(files["NoReturnStandalone.asi"]) != old["pluginSha256"] or digest(files["loader/winmm.dll"]) != old["loaderSha256"]:
+        if legacy:
+            files["NoReturnCoop.asi"] = files.pop(prefix + ".asi")
+            files.pop(prefix + ".ini", None)
+            files.pop(installer)
+        if digest(files["NoReturnCoop.asi"]) != old["pluginSha256"] or digest(files["loader/winmm.dll"]) != old["loaderSha256"]:
             raise ValueError("Parent manifest mismatch")
     if upgrade["sourceParent"] != old["pluginSha256"] or receipt["retailSha256"] != old["gameSha256"]:
         raise ValueError("Upgrade receipts differ from selected parent or retail image")
@@ -118,29 +125,29 @@ def package(parent, parent_digest, receipt_path, output, upgrade, ellie_marks=No
     upgrade = upgrade_history(old, upgrade)
     files["NoReturnCoopEncounters.ini"] = Path("NoReturnCoopEncounters.ini").read_bytes()
     old["encounterIniSha256"] = digest(files["NoReturnCoopEncounters.ini"])
-    files["NoReturnStandalone.ini"] = Path("NoReturnStandalone.ini").read_bytes()
-    old["standaloneIniSha256"] = digest(files["NoReturnStandalone.ini"])
+    files["NoReturnCoop.ini"] = Path("NoReturnCoop.ini").read_bytes()
+    old["standaloneIniSha256"] = digest(files["NoReturnCoop.ini"])
     files[notice] = Path("src/third_party/miniupnpc/LICENSE").read_bytes()
     old["thirdParty"]["internetJoin"] = dict(name="miniupnpc", license="BSD-3-Clause", notice=notice)
-    for name in ("Install-Standalone.ps1", "Set-Runner-Practice.ps1", "README.txt", "LICENSE.txt"):
+    for name in ("Install-Coop.ps1", "Set-Runner-Practice.ps1", "README.txt", "LICENSE.txt"):
         files[name] = Path(name).read_bytes()
-    for name, key in (("NoReturnStandalone.asi", "pluginSha256"), ("NoReturnFreezeCapture-r206.exe", "helperSha256")):
+    for name, key in (("NoReturnCoop.asi", "pluginSha256"), ("NoReturnFreezeCapture-r206.exe", "helperSha256")):
         files[name] = (Path("build") / name).read_bytes()
         if digest(files[name]) != receipt[key]:
             raise ValueError(f"Guarded output differs: {name}")
-    if ("standalone-" + version).encode() not in files["NoReturnStandalone.asi"]:
+    if ("standalone-" + version).encode() not in files["NoReturnCoop.asi"]:
         raise ValueError("Missing plugin version")
     archive = git("archive", "--format=zip", head)
     with ZipFile(BytesIO(archive)) as z:
         tracked = set(git("ls-tree", "-r", "--name-only", head).decode().splitlines())
         if z.testzip() or {p for p in z.namelist() if not p.endswith("/")} != tracked or z.comment.decode() != head:
             raise ValueError("Source archive does not match the guarded commit")
-        for name in ("Install-Standalone.ps1", "Set-Runner-Practice.ps1", "README.txt", "NoReturnCoopEncounters.ini", "NoReturnStandalone.ini"):
+        for name in ("Install-Coop.ps1", "Set-Runner-Practice.ps1", "README.txt", "NoReturnCoopEncounters.ini", "NoReturnCoop.ini"):
             if z.read(name).replace(b"\r\n", b"\n") != files[name].replace(b"\r\n", b"\n"):
                 raise ValueError(f"Source ZIP and package differ: {name}")
-        for name in ("Install-Standalone.ps1", "Set-Runner-Practice.ps1", "README.txt"):
+        for name in ("Install-Coop.ps1", "Set-Runner-Practice.ps1", "README.txt"):
             files[name] = stamp_version(files[name], version)
-    files["NoReturn-Standalone-" + version + "-source.zip"] = archive
+    files["NoReturn-Coop-" + version + "-source.zip"] = archive
     log = receipt_path.parent / "verified-build.log"
     if digest(log.read_bytes()) != receipt["logSha256"]:
         raise ValueError("Build log and receipt differ")
@@ -162,7 +169,7 @@ def package(parent, parent_digest, receipt_path, output, upgrade, ellie_marks=No
             and all(reports["tw-duplex-comparison.json"][direction]["status"] == "matched"
                     for direction in ("guestOnHost", "hostOnGuest"))):
         raise ValueError("Incomplete native, retail or loopback evidence")
-    feature = output.stem.removeprefix("NoReturn-Standalone-" + version + "-")
+    feature = output.stem.removeprefix("NoReturn-Coop-" + version + "-")
     topic = version + "".join(word.capitalize() for word in feature.split("-"))
     checks = old["offlineValidation"].copy()
     checks.update(compiledInputTree=receipt["sourceTree"], sourceTreeSha256=receipt["sourceTree"],
@@ -186,7 +193,7 @@ def package(parent, parent_digest, receipt_path, output, upgrade, ellie_marks=No
     checks[topic]["scaledAssault"] = scaled
     old.update(version="standalone-" + version, sourceCommit=head, sourceSha256=digest(archive),
                pluginSha256=receipt["pluginSha256"], freezeHelperSha256=receipt["helperSha256"],
-               installedUpgrade=upgrade, pluginImports=imported_dlls(files["NoReturnStandalone.asi"]), nativeGameplayValidated=False,
+               installedUpgrade=upgrade, pluginImports=imported_dlls(files["NoReturnCoop.asi"]), nativeGameplayValidated=False,
                testBuildStatus=dict(feature=feature, gameplayMeasured=False, installedOnEitherPC=False),
                offlineValidation=checks)
     files["MANIFEST.json"] = (json.dumps(old, indent=2) + "\n").encode()

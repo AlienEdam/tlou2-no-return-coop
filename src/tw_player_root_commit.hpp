@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "coop_profile.hpp"
 #include "tw_player_locator.hpp"
 #include "rescue_alignment.hpp"
 #include "partner_velocity.hpp"
@@ -39,7 +40,7 @@ struct PassEntry {std::uintptr_t actor{};std::uint32_t generation{};Selection ac
 enum class Divergence {None,BeforePass,InsidePass};
 inline std::atomic<bool> copyPassReassert{false};
 inline void ReadCopyPassOption(const wchar_t* path){
-    copyPassReassert.store(GetPrivateProfileIntW(L"NoReturnStandalone",L"CopyPassReassert",0,path)==1);
+    copyPassReassert.store(GetPrivateProfileIntW(coop_profile::Section(path),L"CopyPassReassert",0,path)==1);
 }
 template<class Setter> bool ReassertPass(Setter&& setter){
     return copyPassReassert.load(std::memory_order_relaxed)&&setter();

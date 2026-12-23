@@ -5,6 +5,10 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 
 
 ROOM = ("hostBoot", "guestBoot", "run", "encounter")
@@ -16,7 +20,7 @@ def key(row, fields):
 
 
 def load_status(session, manifest, seat):
-    filename = "NoReturnStandalone.status.json"
+    filename = recording_names.recorded(session / seat / "NoReturnCoop.status.json").name
     receipt, = [row for row in manifest["machines"][seat]["files"] if row["path"] == filename]
     raw = (session / seat / filename).read_bytes()
     if hashlib.sha256(raw).hexdigest() != receipt["sha256"]:

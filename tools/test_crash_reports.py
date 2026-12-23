@@ -56,8 +56,8 @@ def exercise(build, root, kind):
     runner = "standalone-tests.exe"
     for name in (runner, "NoReturnFreezeCapture-r206.exe"):
         shutil.copyfile(build / name, folder / name)
-    (folder / "NoReturnStandalone.ini").write_text(
-        "[NoReturnStandalone]\nCrashUpload=1\nCrashUploadDsn=\nUser=PrivateFixture\nEnemyCopyMotion=hybrid\n")
+    (folder / "NoReturnCoop.ini").write_text(
+        "[NoReturnCoop]\nCrashUpload=1\nCrashUploadDsn=\nUser=PrivateFixture\nEnemyCopyMotion=hybrid\n")
     child = subprocess.run([str(folder / runner), "report-child", kind], cwd=folder, timeout=35)
     assert child.returncode == {"crash": 0xC0000005, "negative": 0xFFFFFFFF}.get(kind, 0)
     # The helper runs out of process. Windows keeps its image in use until exit.
@@ -129,17 +129,17 @@ def exit_case(build, root, kind):
             magic = 0x3454495845524e if birth % 2 else 0x3554495845524e
             struct.pack_into("<3Q", raw, 0, magic, 4294967280, birth)
             struct.pack_into("<Q", raw, 25 * 8, int(birth > 2 and birth != 15))
-            (folder / f"NoReturnStandalone.freeze.4294967280.{birth}.exit.bin").write_bytes(raw)
+            (folder / f"NoReturnCoop.freeze.4294967280.{birth}.exit.bin").write_bytes(raw)
         kernel = ctypes.windll.kernel32
         times = (ctypes.c_uint64 * 4)()
         assert kernel.GetProcessTimes(ctypes.c_void_p(-1), *(ctypes.byref(times, i * 8) for i in range(4)))
         pid = kernel.GetCurrentProcessId()
-        live = folder / f"NoReturnStandalone.freeze.{pid}.{times[0]}.exit.bin"
+        live = folder / f"NoReturnCoop.freeze.{pid}.{times[0]}.exit.bin"
         struct.pack_into("<3Q", raw, 0, 0x3454495845524e, pid, times[0])
         live.write_bytes(raw)
-        protected = folder / "NoReturnStandalone.freeze.4294967280.16.exit.bin"
+        protected = folder / "NoReturnCoop.freeze.4294967280.16.exit.bin"
         protected.write_bytes(raw)
-        helper = folder / "NoReturnStandalone.freeze.4294967280.17.exit.bin"
+        helper = folder / "NoReturnCoop.freeze.4294967280.17.exit.bin"
         struct.pack_into("<4Q", raw, 0, 0x3454495845524e, 4294967280, 17, pid)
         helper.write_bytes(raw)
         (folder / "unrelated.exit.bin").write_bytes(b"private")
@@ -158,7 +158,7 @@ def exit_case(build, root, kind):
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.1)
-    path, = folder.glob(f"NoReturnStandalone.freeze.{child.pid}.*.exit.bin")
+    path, = folder.glob(f"NoReturnCoop.freeze.{child.pid}.*.exit.bin")
     r = read_exit(path.read_bytes())
     assert r["finished"] and r["channelReady"] and r["exitCode"] == child.returncode
     assert r["downTick"] and r["down"] is True
@@ -202,11 +202,11 @@ def exit_case(build, root, kind):
         assert bool(r["windowMessages"]) == (kind == "cancelled")
         assert "outside stop possible" in r["observations"]
     if kind == "close":
-        assert len(list(folder.glob("NoReturnStandalone.freeze.*.exit.bin"))) == 15
+        assert len(list(folder.glob("NoReturnCoop.freeze.*.exit.bin"))) == 15
         assert all(p.exists() for p in (live, protected, helper))
-        assert (folder / "NoReturnStandalone.freeze.4294967280.15.exit.bin").exists()
-        assert not (folder / "NoReturnStandalone.freeze.4294967280.2.exit.bin").exists()
-        assert not (folder / "NoReturnStandalone.freeze.4294967280.4.exit.bin").exists()
+        assert (folder / "NoReturnCoop.freeze.4294967280.15.exit.bin").exists()
+        assert not (folder / "NoReturnCoop.freeze.4294967280.2.exit.bin").exists()
+        assert not (folder / "NoReturnCoop.freeze.4294967280.4.exit.bin").exists()
         assert (folder / "unrelated.exit.bin").read_bytes() == b"private"
     if kind == "unhandled":
         assert not r["outsidePossible"] and r["observations"] == "Windows fault or crash exit code"

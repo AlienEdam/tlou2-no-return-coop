@@ -20,7 +20,7 @@ inline void StateQueryBudget(){
     struct Cleanup{const wchar_t* path;~Cleanup(){DeleteFileW(path);}} cleanup{file};
     Check(h::FromIni(file),"missing human trace option defaults on");
     const auto setting=[&](const wchar_t* value){
-        Check(WritePrivateProfileStringW(L"NoReturnStandalone",L"TraceHumanState",value,file)!=FALSE,"write human trace test option");
+        Check(WritePrivateProfileStringW(L"NoReturnCoop",L"TraceHumanState",value,file)!=FALSE,"write human trace test option");
         return h::FromIni(file);
     };
     std::array<h::SlotGate,2> gates{};

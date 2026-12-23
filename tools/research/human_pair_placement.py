@@ -5,6 +5,10 @@ from collections import Counter, defaultdict
 import json
 from math import atan2, cos, degrees, dist, radians, sin
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 import subprocess
 
 from human_melee_actions import digest, save
@@ -35,7 +39,7 @@ def archive(folder):
             hashes[f'{seat}/{path.name}'] = hashed
             return path
         p = folder / seat
-        status = states[seat] = json.loads(verified(p / 'NoReturnStandalone.status.json').read_bytes())
+        status = states[seat] = json.loads(verified(recording_names.recorded(p / 'NoReturnCoop.status.json')).read_bytes())
         source = (seat, status['processId'], status['processCreationFiletime'])
         host = status['role'] == 'host'
         wave = status['enemies']['waveSpawnOrder']
@@ -43,7 +47,7 @@ def archive(folder):
         if room and current != room:
             raise ValueError('different selected rooms')
         room = current
-        with verified(p / ('NoReturnStandalone.enemy-motion.%s.%s.jsonl' % source[1:])).open('rb') as stream:
+        with verified(recording_names.recorded(p / ('NoReturnCoop.enemy-motion.%s.%s.jsonl' % source[1:]))).open('rb') as stream:
             for seq, line in enumerate(stream, 1):
                 batch = json.loads(line)
                 if batch['batch'] != seq:

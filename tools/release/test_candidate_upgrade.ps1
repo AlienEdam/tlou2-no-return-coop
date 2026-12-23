@@ -7,7 +7,8 @@ function Read-CandidateManifest([string]$Path) {
     try {
         $reader=[IO.StreamReader]::new($zip.GetEntry('MANIFEST.json').Open())
         try {$record=$reader.ReadToEnd() | ConvertFrom-Json} finally {$reader.Dispose()}
-        foreach($entry in @{'NoReturnStandalone.asi'=$record.pluginSha256;'NoReturnFreezeCapture-r206.exe'=$record.freezeHelperSha256;'loader/winmm.dll'=$record.loaderSha256}.GetEnumerator()){
+        $pluginName=if($zip.GetEntry('NoReturnCoop.asi')){'NoReturnCoop.asi'}else{'NoReturnStandalone.asi'}
+        foreach($entry in @{$pluginName=$record.pluginSha256;'NoReturnFreezeCapture-r206.exe'=$record.freezeHelperSha256;'loader/winmm.dll'=$record.loaderSha256}.GetEnumerator()){
             $stream=$zip.GetEntry($entry.Key).Open()
             try {$actual=(Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant()} finally {$stream.Dispose()}
             if($actual -cne $entry.Value){throw "Archive fingerprint mismatch $($entry.Key)"}
@@ -17,7 +18,7 @@ function Read-CandidateManifest([string]$Path) {
 }
 $manifest=Read-CandidateManifest $Package
 # Use the repository's admission rules only. The archive supplies data, never code.
-$source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\Install-Standalone.ps1'))
+$source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\Install-Coop.ps1'))
 $start=$source.IndexOf('    $files=@(')
 $end=$source.IndexOf('    $created=@()',$start)
 if($start -lt 0 -or $end -le $start){throw 'Admission section missing'}
@@ -32,11 +33,11 @@ function Test-CandidateAdmission($Old,[string]$Plugin,[string]$Helper) {
     $ExpectedPluginSha256=$null
     $game=Join-Path $PSScriptRoot 'fixture-old'
     $packageRoot=Join-Path $PSScriptRoot 'fixture-new'
-    $active=Join-Path $game 'NoReturnStandalone.asi'
+    $active=Join-Path $game 'NoReturnCoop.asi'
     function FileHash([string]$Path){
         if($Path.StartsWith($packageRoot)){return $item.Hash}
         switch([IO.Path]::GetFileName($Path)){
-            'NoReturnStandalone.asi' {return $Plugin}
+            'NoReturnCoop.asi' {return $Plugin}
             'NoReturnFreezeCapture-r206.exe' {return $Helper}
             'winmm.dll' {return $Old.loaderSha256}
             default {throw 'Unexpected file check'}
@@ -46,7 +47,7 @@ function Test-CandidateAdmission($Old,[string]$Plugin,[string]$Helper) {
     if($ExpectedPluginSha256 -cne $Plugin -or $pending.Count){throw 'Upgrade not selected'}
     foreach($item in $files){
         if($item.Defaults -and $upgrades.Dest -contains (Join-Path $game $item.Name)){throw 'Settings overwritten'}
-        if($item.Name -eq 'NoReturnStandalone.asi' -and $Plugin -cne $item.Hash -and $upgrades.Previous -cnotcontains $Plugin){throw 'Plugin replacement missing'}
+        if($item.Name -eq 'NoReturnCoop.asi' -and $Plugin -cne $item.Hash -and $upgrades.Previous -cnotcontains $Plugin){throw 'Plugin replacement missing'}
         if($item.Name -eq 'NoReturnFreezeCapture-r206.exe' -and $Helper -cne $item.Hash -and $upgrades.Previous -cnotcontains $Helper){throw 'Helper replacement missing'}
     }
 }

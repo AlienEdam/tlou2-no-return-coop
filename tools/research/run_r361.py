@@ -7,6 +7,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
+
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
@@ -32,7 +35,7 @@ def main():
     directories=[d for rev in ("r340","r342","r348") for d in sorted((work/rev/"private-evidence/sessions").iterdir()) if d.is_dir()]
     if a.r356_host_session:
         for side in ("LAN","PC1"):
-            with (a.r356_host_session/side/"NoReturnStandalone.status.json").open("rb") as f:
+            with (recording_names.recorded(a.r356_host_session/side/"NoReturnCoop.status.json")).open("rb") as f:
                 f.read(1)
         directories.append(a.r356_host_session)
     directories.extend([tmp/"r356/humans1",local,latest])

@@ -2,10 +2,14 @@
 import argparse
 import json
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 
 
 def export(session, destination):
-    data = json.loads((session / "LAN" / "NoReturnStandalone.status.json").read_bytes())
+    data = json.loads((recording_names.recorded(session / "LAN" / "NoReturnCoop.status.json")).read_bytes())
     rows = []
     for ticket in sorted(data["enemies"]["rescueSearchTickets"]["searches"], key=lambda t: t["ticket"]):
         if not ticket["requestedMove"]:

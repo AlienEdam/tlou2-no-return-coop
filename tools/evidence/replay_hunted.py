@@ -3,6 +3,10 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 
 
 def read(path):
@@ -20,7 +24,7 @@ def replay(session, output):
             if len(data) != item["bytes"] or sha256(data).hexdigest() != item["sha256"]:
                 raise ValueError(f"Collector readback differs for {seat}/{path.name}")
             verified += 1
-        status = read(session / seat / "NoReturnStandalone.status.json")
+        status = read(recording_names.recorded(session / seat / "NoReturnCoop.status.json"))
         wave = status["enemies"]["waveSpawnOrder"]
         role = "host" if wave["host"] else "guest"
         if role in seats:
@@ -37,7 +41,7 @@ def replay(session, output):
     hr = {key(r): r for r in host["enemies"]["roster"]["list"]}
     gr = {key(r): r for r in guest["enemies"]["roster"]["list"]}
     by_slot = {r["serial"]: r for r in hw["records"]}
-    movement = read(session / guest_seat / "NoReturnStandalone.movement.json")["playerMovementTrace"]
+    movement = read(recording_names.recorded(session / guest_seat / "NoReturnCoop.movement.json"))["playerMovementTrace"]
     times = sorted((tick, row[index]) for name, index in (("owners", 2), ("receivers", 4))
                    for tick, row in zip(movement["sampleUptimeMs"][name], movement[name]))
     rows, lines = [], [" ".join(map(str, scope))]

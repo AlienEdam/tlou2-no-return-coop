@@ -16,7 +16,7 @@ inline void Switch(){
     const auto path=std::filesystem::path(exe).parent_path()/("copy-pass-fixture-"+std::to_string(GetCurrentProcessId())+".ini");
     std::filesystem::remove(path);
     for(const int mode:{-1,0,1}){
-        if(mode>=0)Check(WritePrivateProfileStringW(L"NoReturnStandalone",L"CopyPassReassert",mode?L"1":L"0",path.c_str())!=0,"write isolated option");
+        if(mode>=0)Check(WritePrivateProfileStringW(L"NoReturnCoop",L"CopyPassReassert",mode?L"1":L"0",path.c_str())!=0,"write isolated option");
         rc::ReadCopyPassOption(path.c_str());
         Check(rc::copyPassReassert.load()==(mode==1),"missing and zero observe, one opts in");
         standalone::tw_trace::CopyPassHistory history;

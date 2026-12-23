@@ -7,6 +7,10 @@ from hashlib import sha256
 import json
 import math
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+import recording_names
 
 from enemy_motion import KINDS, MAX_DRAW_US, SharedClock
 from replay_infected_timing import delta
@@ -31,13 +35,13 @@ def consecutive(a, b):
 
 def read_seat(session, name, exchanges, manifest, keep_commands=True):
     folder = session / name
-    status_file = folder / 'NoReturnStandalone.status.json'
+    status_file = recording_names.recorded(folder / 'NoReturnCoop.status.json')
     status_bytes = status_file.read_bytes()
     status = json.loads(status_bytes)
     host = status['role'] == 'host'
     if host != (name == 'LAN'):
         raise ValueError(f'Unexpected {name} role')
-    journal = folder / f"NoReturnStandalone.enemy-motion.{status['processId']}.{status['processCreationFiletime']}.jsonl"
+    journal = recording_names.recorded(folder / f"NoReturnCoop.enemy-motion.{status['processId']}.{status['processCreationFiletime']}.jsonl")
     digest = sha256()
     tracks = defaultdict(list)
     commands = defaultdict(list)

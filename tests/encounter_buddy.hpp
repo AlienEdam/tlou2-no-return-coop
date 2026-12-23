@@ -215,7 +215,7 @@ inline void Run(const std::filesystem::path& dir,const std::filesystem::path& ou
     const auto history=output/std::to_string(GetTickCount64());
     Check(std::filesystem::create_directory(history),"fresh launch history fixture");
     namespace archive=standalone::snapshots;
-    for(const std::string stem:{"NoReturnStandalone.status","NoReturnStandalone.movement"}){
+    for(const std::string stem:{"NoReturnCoop.status","NoReturnCoop.movement"}){
         auto live=history/(stem+".json");
         std::ofstream(live)<<"{\"build\":\"legacy\"}";
         for(unsigned birth=1;birth<=12;++birth){

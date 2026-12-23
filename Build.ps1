@@ -219,7 +219,7 @@ try {
     $objs+=Join-Path $out 'internet-join-worker.obj'
     $objs+=$upnpObjects
     CheckGame
-    & $link /nologo /DLL /INCREMENTAL:NO /OPT:REF /OPT:ICF "/OUT:$out\NoReturnStandalone.asi" "/MAP:$out\NoReturnStandalone.map" @objs @libs
+    & $link /nologo /DLL /INCREMENTAL:NO /OPT:REF /OPT:ICF "/OUT:$out\NoReturnCoop.asi" "/MAP:$out\NoReturnCoop.map" @objs @libs
     if($LASTEXITCODE){throw 'Standalone link failed'}
     WaitForCompiler 'prone-fixture'
     & $assembler /nologo /c "/Fo$out\prone-fixture.obj" "$root\tests\prone_query.asm"
@@ -245,7 +245,7 @@ try {
     if($LASTEXITCODE){throw 'Quiet status fixture process link failed'}
     & $Python -B "$root\tools\evidence\test_quiet_exit.py" "$out\quiet-status-process.exe"
     if($LASTEXITCODE){throw 'Quiet status exit collection failed'}
-    & $Python -B "$root\tools\check_player_presentation.py" "$out\NoReturnStandalone.asi"
+    & $Python -B "$root\tools\check_player_presentation.py" "$out\NoReturnCoop.asi"
     if($LASTEXITCODE){throw 'Combined player presentation is missing from the linked ASI'}
     # Exercise the actual delivered Method6 translator and codec using their original fixtures.
     $suiteResults=[ordered]@{}
@@ -342,7 +342,7 @@ try {
     if($LASTEXITCODE){throw 'Infected matcher fixture failed'}
     & "$out\standalone-tests.exe" r347-controls
     if($LASTEXITCODE){throw 'Host motion and optional capture controls failed'}
-    & "$out\standalone-tests.exe" release-version $revision "$out\NoReturnStandalone.asi"
+    & "$out\standalone-tests.exe" release-version $revision "$out\NoReturnCoop.asi"
     if($LASTEXITCODE){throw 'Standalone release identity fixture failed'}
     & $Python -B "$root\tools\test_combined_release.py" "$out\standalone-tests.exe" "$out\combined-checks"
     if($LASTEXITCODE){throw 'Combined replay or transform checks failed'}

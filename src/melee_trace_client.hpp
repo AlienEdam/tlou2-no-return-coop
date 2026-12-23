@@ -1,4 +1,5 @@
 #pragma once
+#include "coop_profile.hpp"
 #include "pin_match.hpp"
 #include "retail_pins.hpp"
 #include "wound_observation.hpp"
@@ -29,10 +30,10 @@ inline U VerifyPins(U base,std::string_view image){
     return mask;
 }
 inline void Start(const std::filesystem::path& folder,U base,std::string_view image,std::string_view plugin){
-    const auto ini=folder/L"NoReturnStandalone.ini";
-    if(!GetPrivateProfileIntW(L"NoReturnStandalone",L"MeleeTrace",1,ini.c_str()))return;
+    const auto ini=coop_profile::ReadPath(folder);
+    if(!GetPrivateProfileIntW(coop_profile::Section(ini.c_str()),L"MeleeTrace",1,ini.c_str()))return;
     const U pid=GetCurrentProcessId(),birth=freeze::Birth(GetCurrentProcess());
-    const auto path=folder/(L"NoReturnStandalone.trace."+std::to_wstring(pid)+L"."+std::to_wstring(birth)+L".bin");
+    const auto path=folder/(L"NoReturnCoop.trace."+std::to_wstring(pid)+L"."+std::to_wstring(birth)+L".bin");
     auto file=CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(file==INVALID_HANDLE_VALUE){initError=GetLastError();return;}
     auto mapping=CreateFileMappingW(file,nullptr,PAGE_READWRITE,0,sizeof(Store),nullptr);
@@ -46,7 +47,7 @@ inline void Start(const std::filesystem::path& folder,U base,std::string_view im
     if(plugin.size()==64)std::memcpy(h.plugin,plugin.data(),64);
     for(unsigned i=0;i<TapCount;++i){
         std::wstring key=L"MeleeTraceTap_";for(const char* p=pins[i].name;*p;++p)key.push_back(static_cast<wchar_t>(*p));
-        if(GetPrivateProfileIntW(L"NoReturnStandalone",key.c_str(),1,ini.c_str()))h.requested|=U{1}<<i;
+        if(GetPrivateProfileIntW(coop_profile::Section(ini.c_str()),key.c_str(),1,ini.c_str()))h.requested|=U{1}<<i;
     }
     mappedPath=path;
     h.magic=Magic;memory.store(s,std::memory_order_release);

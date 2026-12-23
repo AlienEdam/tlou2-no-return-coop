@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "coop_profile.hpp"
 #include "crash_capture.hpp"
 #include "freeze_telemetry.hpp"
 #include "standalone_version.hpp"
@@ -18,17 +19,17 @@ namespace standalone::reports {
 namespace fs=std::filesystem;
 using Bytes=std::vector<unsigned char>;
 constexpr size_t UploadLimit=256*1024;
-constexpr wchar_t Section[]=L"NoReturnStandalone";
+constexpr wchar_t Section[]=L"NoReturnCoop";
 inline std::wstring Option(const fs::path& path,const wchar_t* key){
     wchar_t value[1024]{};
-    const DWORD n=GetPrivateProfileStringW(Section,key,L"",value,static_cast<DWORD>(std::size(value)),path.c_str());
+    const DWORD n=GetPrivateProfileStringW(coop_profile::Section(path.c_str()),key,L"",value,static_cast<DWORD>(std::size(value)),path.c_str());
     return n<std::size(value)-1?std::wstring(value,n):std::wstring{};
 }
 inline bool Enabled(const fs::path& ini){return Option(ini,L"CrashUpload")==L"1";}
 inline bool Configured(const fs::path& ini){
     return Enabled(ini)&&!Option(ini,L"CrashUploadDsn").empty();
 }
-inline bool Ask(const fs::path& ini){return !Enabled(ini)&&Option(ini,L"CrashUploadAsked")!=L"1";}
+inline bool Ask(const fs::path& ini){return !coop_profile::Legacy(ini.c_str())&&!Enabled(ini)&&Option(ini,L"CrashUploadAsked")!=L"1";}
 // Bind a choice to the exact configuration displayed to that player. Hold
 // a nonblocking cross-process commit lock only during validation and replace.
 struct ProfileHandle {
@@ -70,7 +71,7 @@ inline ProfileVersion VersionOf(const fs::path& ini){
 enum class SaveChoice {Unchanged,Stale,Unverified,Saved};
 inline SaveChoice SaveConsent(const fs::path& ini,bool yes,const ProfileVersion& original,
                               const std::function<bool()>& current={},bool (*verify)(const fs::path&,bool)=nullptr){
-    if(!original.valid)return SaveChoice::Unchanged;
+    if(!original.valid||coop_profile::Legacy(ini.c_str()))return SaveChoice::Unchanged;
     auto stage=ini;
     static std::atomic<unsigned> serial{};
     stage+=L".consent."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(++serial);
@@ -128,7 +129,7 @@ inline bool Consent(const fs::path& ini,bool yes,bool (*current)()=nullptr){
 // Construct every public string from a schema. Arbitrary text (including the
 // DSN), private log lines, and binary process memory have no output channel.
 inline std::string Settings(const fs::path& ini){
-    std::string out="[NoReturnStandalone]\n";
+    std::string out="[NoReturnCoop]\n";
     const auto emit=[&](const wchar_t* key,std::initializer_list<std::wstring_view> allowed){
         auto value=Option(ini,key);
         if(std::find(allowed.begin(),allowed.end(),value)==allowed.end())return;
@@ -146,7 +147,7 @@ inline std::string Settings(const fs::path& ini){
     emit(L"HumanClipLookup",{L"strict",L"stock"});
     return out;
 }
-inline constexpr std::array Images{"unknown","tlou-ii.exe","NoReturnStandalone.asi","ntdll.dll",
+inline constexpr std::array Images{"unknown","tlou-ii.exe","NoReturnCoop.asi","ntdll.dll",
     "KERNELBASE.dll","KERNEL32.DLL","d3d12.dll","dxgi.dll","nvwgf2umx.dll","amdxx64.dll","D3D12Core.dll"};
 struct Location { DWORD image{},rva{},size{},timestamp{}; };
 template<class Modules> Location Locate(std::uint64_t pc,const Modules& modules){

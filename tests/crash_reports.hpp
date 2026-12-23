@@ -207,13 +207,13 @@ inline void SlowTransport(){
     std::puts("PASS stalled helper send and close leave frames free, pending cancellation closes once, 32 KiB cap");
 }
 inline void Run(const fs::path& folder){
-    const auto root=folder/L"NoReturnCrashReports",ini=folder/L"NoReturnStandalone.ini";
+    const auto root=folder/L"NoReturnCrashReports",ini=folder/L"NoReturnCoop.ini";
     fs::create_directories(folder);
     Require(!fs::exists(root)&&!fs::exists(ini),"test requires its own new folder");
     Require(cr::Ask(ini)&&!cr::Enabled(ini),"fresh install defaults to no");
     {
         std::ofstream file(ini);
-        file<<"[NoReturnStandalone]\nCrashUpload=0\nEnemyCopyMotion=hybrid\nHostMotionTiming=MySecret\n"
+        file<<"[NoReturnCoop]\nCrashUpload=0\nEnemyCopyMotion=hybrid\nHostMotionTiming=MySecret\n"
               "PartnerLoadPackages=1\nHitSkinRibbon=1.2.3.4\nUser=MySecret\nGame=D:\\Users\\MySecret\\game\n"
               "Lobby=JOIN-K79BG\nPeer=fe80::abc7\nSteamId=76561198012345678\nEpic=private-account\n"
               "Computer=DESKTOP-PRIVATE\nCrashUploadDsn=https://deadbeef@o123.ingest.us.sentry.io/456\n";
@@ -766,7 +766,7 @@ inline void FirstChance(){
 }
 inline int Child(std::string_view kind){
     const auto dir=fs::current_path();
-    cr::StartCapture(fx::Birth(GetCurrentProcess()),std::string(64,'a'),std::string(64,'b'),cr::Configured(dir/L"NoReturnStandalone.ini"));
+    cr::StartCapture(fx::Birth(GetCurrentProcess()),std::string(64,'a'),std::string(64,'b'),cr::Configured(dir/L"NoReturnCoop.ini"));
     if(fx::Start(dir,dir/fx::HelperName))return 81;
     cr::Status(true,true,4);
     const auto now=GetTickCount64();

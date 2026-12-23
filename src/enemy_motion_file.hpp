@@ -14,7 +14,7 @@ class File {
 public:
     ~File(){if(file_!=INVALID_HANDLE_VALUE)CloseHandle(file_);}
     bool Append(const std::filesystem::path& folder,std::string_view bytes,
-                const wchar_t* stem=L"NoReturnStandalone.enemy-motion.",const wchar_t* suffix=L".jsonl"){
+                const wchar_t* stem=L"NoReturnCoop.enemy-motion.",const wchar_t* suffix=L".jsonl"){
 
         if(file_==INVALID_HANDLE_VALUE){
             FILETIME birth{},exit{},kernel{},user{};
@@ -81,13 +81,13 @@ inline void Flush(const std::filesystem::path& folder){
     static HumanPlaybackFile windows;
     static File infected;
     static infected_history::Writer recorder;
-    recorder.Drain([&](auto bytes){return infected.Append(folder,bytes,L"NoReturnStandalone.infected-continuity.v2.",L".bin");});
+    recorder.Drain([&](auto bytes){return infected.Append(folder,bytes,L"NoReturnCoop.infected-continuity.v2.",L".bin");});
     journal.Drain([&](const auto& bytes){return file.Append(folder,bytes);},[&](Id batch,const auto& draws){
         history.Save(batch,draws,[&](auto bytes){
-            return extension.Append(folder,bytes,L"NoReturnStandalone.human-continuity.v1.",L".bin");
+            return extension.Append(folder,bytes,L"NoReturnCoop.human-continuity.v1.",L".bin");
         });
         windows.Save(batch,draws,[&](auto bytes){
-            return playback.Append(folder,bytes,L"NoReturnStandalone.human-continuity.v2.",L".bin");
+            return playback.Append(folder,bytes,L"NoReturnCoop.human-continuity.v2.",L".bin");
         });
     });
 }

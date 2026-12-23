@@ -8,6 +8,9 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import replication_scorecard as sc
 import human_replication as human
 
@@ -21,8 +24,8 @@ def measure(folder):
     manifest = json.loads((folder / "manifest.json").read_bytes())["machines"]
     inputs = {}
     for seat, s in statuses.items():
-        for path in (folder / seat / "NoReturnStandalone.status.json",
-                     folder / seat / f"NoReturnStandalone.enemy-motion.{s['processId']}.{s['processCreationFiletime']}.jsonl"):
+        for path in (recording_names.recorded(folder / seat / "NoReturnCoop.status.json"),
+                     recording_names.recorded(folder / seat / f"NoReturnCoop.enemy-motion.{s['processId']}.{s['processCreationFiletime']}.jsonl")):
             with path.open("rb") as stream:
                 h = hashlib.sha256()
                 for block in iter(lambda: stream.read(1024 * 1024), b""):

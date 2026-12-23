@@ -408,7 +408,7 @@ class ScorecardTests(unittest.TestCase):
                         m = Grab(host, mirrored)
                         m.stage(44,501,0,family=5,route=1)
                         m.save(folder/seat)
-                        (folder/seat/"NoReturnStandalone.status.json").write_text(json.dumps(status(host)),encoding="utf-8")
+                        (folder/seat/"NoReturnCoop.status.json").write_text(json.dumps(status(host)),encoding="utf-8")
                     (folder/"paired-actions.json").write_text(json.dumps(dict(build="standalone-r225",actions=[])))
                     command = [sys.executable, "-B", str(Path(sc.__file__)), "--session", str(folder)]
                     if mirrored:

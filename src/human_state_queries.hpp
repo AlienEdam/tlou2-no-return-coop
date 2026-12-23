@@ -1,4 +1,5 @@
 #pragma once
+#include "coop_profile.hpp"
 #include "awareness.hpp"
 #include "enemy_motion_journal.hpp"
 #include "human_state_native.hpp"
@@ -12,7 +13,7 @@ inline constexpr Id IntervalMs=100;
 
 
 inline bool FromIni(const wchar_t* path){
-    return GetPrivateProfileIntW(L"NoReturnStandalone",L"TraceHumanState",1,path)==1;
+    return GetPrivateProfileIntW(coop_profile::Section(path),L"TraceHumanState",1,path)==1;
 }
 
 // Only the serialized awareness poll owns a slot's clock. Rebinding or a failed read

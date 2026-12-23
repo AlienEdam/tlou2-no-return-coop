@@ -5,6 +5,10 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recording_names
 
 
 def point(sample):
@@ -138,7 +142,7 @@ def score(session, required=()):
     seats = {}
     hashes = {}
     for seat in ("PC1", "LAN"):
-        name = "NoReturnStandalone.status.json"
+        name = recording_names.recorded(session / seat / "NoReturnCoop.status.json").name
         data = (session / seat / name).read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         entry, = [item for item in manifest["machines"][seat]["files"] if item["path"] == name]

@@ -101,9 +101,9 @@ A personal melee effect requires a recognized script and matching live participa
 
 ## Diagnostics
 
-- `NoReturnStandalone.status.json` and `.movement.json` in the game folder: state, counters and refusals for the session.
-- `NoReturnStandalone.freeze.*` / `.hang.*` and `NoReturnFreezeCapture-r206.exe` (built from `tools/freeze_capture.cpp`): thread stacks when the game stops producing frames.
-- Switches live in the `[NoReturnStandalone]` section of `NoReturnStandalone.ini` in the game folder. `MeleeTrace` (melee trace rings) is on by default.
+- `NoReturnCoop.status.json` and `.movement.json` in the game folder: state, counters and refusals for the session.
+- `NoReturnCoop.freeze.*` / `.hang.*` and `NoReturnFreezeCapture-r206.exe` (built from `tools/freeze_capture.cpp`): thread stacks when the game stops producing frames.
+- Switches live in the `[NoReturnCoop]` section of `NoReturnCoop.ini` in the game folder. `MeleeTrace` (melee trace rings) is on by default.
 - `tools/evidence/session_digest.py` compares both PCs' files from one session (edit its PC paths first).
 
 ## Paired kill evidence (r533)
