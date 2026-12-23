@@ -58,6 +58,7 @@ struct Note {
     Link link{};Target enemy{};Id shot{},weapon{},order{};
     Player player{};const char* action{};float moved{};bool emitted{};unsigned nativeCalls{};Gate firstHostGate{},launchGate{};std::optional<Launch> launch{};
     Id contact{};int hpBefore{-1},hpAfter{-1};
+    Id emittedAt{};unsigned book{},generation{};
 };
 class Journal {
     std::mutex mutex_;std::array<Note,160> rows_{};Id count_{};
@@ -67,6 +68,10 @@ class Journal {
     std::map<Id,std::map<std::string_view,Id>> items_;
     ServiceHistory service_;
 public:
+    void HostEmission(Note note,Id now,unsigned book,unsigned generation){
+        note.emittedAt=now;note.book=book;note.generation=generation;
+        Add(note);
+    }
     void Accept(ShotService& s,const Link& l,const Target& t,Id serial,const Shot& shot){
         std::lock_guard lock(mutex_);
         service_.Accept(s,{l.hostBoot,l.joinBoot,l.run,l.encounter,t.spawner,t.ordinal,t.hostId,t.guestId},
@@ -107,6 +112,7 @@ public:
                <<",\"shot\":"<<r.shot<<",\"weapon\":"<<r.weapon<<",\"targetPlayer\":"<<static_cast<unsigned>(r.player)
                <<",\"event\":\""<<r.action<<"\",\"aimMovedM\":"<<r.moved<<",\"emitted\":"<<(r.emitted?"true":"false")<<",\"nativeCalls\":"<<r.nativeCalls
                <<",\"firstHostPredicate\":"<<std::quoted(Name(r.firstHostGate))<<",\"launchPredicate\":"<<std::quoted(Name(r.launchGate));
+            if(r.emittedAt)out<<",\"emittedAt\":"<<r.emittedAt<<",\"book\":"<<r.book<<",\"generation\":"<<r.generation;
             if(r.contact)out<<",\"physicalContact\":"<<r.contact<<",\"hpBefore\":"<<r.hpBefore<<",\"hpAfter\":"<<r.hpAfter;
             if(r.launch){
                 const auto array=[&](const auto& v){out<<'[';bool sep=false;for(float x:v){if(sep)out<<',';out<<x;sep=true;}out<<']';};

@@ -1,5 +1,10 @@
 # Status
 
+## Human target selection
+
+The host now records verified preferences and the next selected actor.
+Check ignored preferences and aimed-at shots in paired play before enabling a retry.
+
 ## Theater Infestation
 
 r761 uses the existing animation job and constructor observations to find living hostile infected in this boss room. The script thread verifies the handle, ID, generation and recognized archetype. Named bodies enter the ordinary roster once. Scripted arrivals retain their original spawner and ordinal. A guest that missed the live binding can use a previously witnessed living host occurrence and its later death to enter the regular guarded death queue.

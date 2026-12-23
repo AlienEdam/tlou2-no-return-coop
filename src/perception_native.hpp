@@ -2,6 +2,7 @@
 #include "lib/run-join/encounter-start/pins.hpp"
 #include "lib/enemy/native.hpp"
 #include <sstream>
+#include <string_view>
 #include "lib/method6/enemy/runner_combat.hpp"
 #include "lib/method6/enemy/process_lock.hpp"
 
@@ -133,42 +134,131 @@ inline HostApproach CloseHostApproach(bool eligible,bool ownsHost,int targetSeat
 }
 
 enum class PreferenceResult { Acquired, Renewed, Stock, Refused };
+// Observations come from the reads already required for selection and cleanup.
+// An empty preference is a successful read of zero.
+struct PreferenceAudit {
+    Id before{},after{};
+    bool read{},readBack{},replaced{};
+    std::string_view result{"skipped"},release{"skipped"};
+    bool operator==(const PreferenceAudit&)const=default;
+};
 template<class Actor> struct Preference {
     Actor enemy{},prior{},selectedPlayer{};
     std::uintptr_t component{};Id until{};
     bool Tracks(const Actor& actor)const{return component&&selectedPlayer==actor;}
-    template<class Native> bool Release(Native& n){
+    template<class Native> bool Release(Native& n,PreferenceAudit* audit=nullptr){
         if(!component)return true;
+        if(audit)audit->release="actor lost";
         if(!n.Live(enemy)){*this={};return true;}
         std::uintptr_t currentComponent{};Id current{};
+        if(audit)audit->release="read failed";
         if(!n.ReadPreference(enemy,currentComponent,current))return false;
+        if(audit)audit->release=currentComponent!=component?"component replaced":"preference replaced";
         if(currentComponent!=component||current!=selectedPlayer.id){*this={};return true;}
         const Actor restore=n.Live(prior)?prior:Actor{};
+        if(audit)audit->release="restore refused";
         if(!n.RestorePreference(enemy,component,current,restore))return false;
+        if(audit)audit->release="readback failed";
         if(!n.ReadPreference(enemy,currentComponent,current))return false;
+        if(audit)audit->release="still selected";
         if(currentComponent==component&&current==selectedPlayer.id)return false;
+        if(audit)audit->release=currentComponent==component&&current==restore.id?"restored":"replaced after restore";
         *this={};return true;
     }
-    template<class Native> PreferenceResult Select(Native& n,const Actor& npc,const Actor& other,const Actor& desired,Id now){
-        if(component&&(enemy!=npc||selectedPlayer!=desired)&&!Release(n))return PreferenceResult::Refused;
+    template<class Native> PreferenceResult Select(Native& n,const Actor& npc,const Actor& other,const Actor& desired,Id now,
+                                                   PreferenceAudit* audit=nullptr){
+        if(audit)audit->result="release failed";
+        if(component&&(enemy!=npc||selectedPlayer!=desired)&&!Release(n,audit))return PreferenceResult::Refused;
         std::uintptr_t at{};Id current{};
-        if(!n.Live(npc)||!n.Live(other)||!n.Live(desired)||!n.ReadPreference(npc,at,current)||!at)return PreferenceResult::Refused;
+        if(audit)audit->result="actor lost";
+        if(!n.Live(npc)||!n.Live(other)||!n.Live(desired))return PreferenceResult::Refused;
+        if(audit)audit->result="read failed";
+        if(!n.ReadPreference(npc,at,current)||!at)return PreferenceResult::Refused;
+        if(audit){audit->read=true;audit->before=current;}
         if(component){
-            if(component==at&&current==desired.id){until=now+800;return PreferenceResult::Renewed;}
+            if(component==at&&current==desired.id){
+                if(audit){audit->result="renewed";audit->readBack=true;audit->after=current;}
+                until=now+800;return PreferenceResult::Renewed;
+            }
+            if(audit)audit->replaced=true;
             *this={}; // The game changed the preference since our previous readback.
         }
+        if(audit)audit->result="stock";
         if(current&&current!=other.id)return PreferenceResult::Stock;
         const auto previous=current?other:Actor{};
+        if(audit)audit->result="request refused";
         if(!n.PreferPlayer(npc,desired,at,current))return PreferenceResult::Refused;
         // The native performed its write. If readback is momentarily unavailable,
         // retain only a conditional release for this exact component and generation.
         enemy=npc;prior=previous;selectedPlayer=desired;component=at;until=now+800;
         std::uintptr_t after{};Id selected{};
+        if(audit)audit->result="readback failed";
         if(!n.ReadPreference(npc,after,selected))return PreferenceResult::Refused;
+        if(audit){
+            audit->readBack=true;audit->after=selected;
+            audit->result=after!=at?"component changed":selected!=desired.id?"preference rejected":"acquired";
+        }
         if(after!=at||selected!=desired.id){*this={};return PreferenceResult::Refused;}
         return PreferenceResult::Acquired;
     }
 };
+// A renewal is a fresh read of the owned preference. Tracking a component
+// alone (including an acquisition whose readback failed) is insufficient.
+struct HumanChallenge {
+    int target{-1},seen{-1};
+    Id move{};
+    float d1{},d2{};
+    bool close{},reach{},blocked{};
+    bool Eligible()const{
+        return target==1&&seen==2&&!move&&!close&&!reach&&!blocked&&std::isfinite(d1)&&
+               d2>2.1f&&d2<=24.f&&d2+1.25f<d1;
+    }
+};
+struct PreferenceWindow {
+    Id acquired{},last{};
+    std::uintptr_t component{};
+    bool used{};
+    bool Advance(Id now,PreferenceResult decision,std::uintptr_t owned,bool eligible){
+        if(!eligible||!owned||!now){*this={};return false;}
+        if(decision==PreferenceResult::Acquired){*this={now,now,owned};return false;}
+        if(decision!=PreferenceResult::Renewed||component!=owned||now<=last||now-last>500){
+            *this={};return false;
+        }
+        last=now;
+        if(used||now-acquired<800)return false;
+        used=true;
+        return true;
+    }
+};
+struct HumanFollowup {
+    PreferenceWindow mismatch{},challenge{};
+    Id peer{};
+    void Cancel(){mismatch={};challenge={};}
+    bool Begin(bool host,bool ordinary,unsigned family,Id pairedId,unsigned down,bool changed,bool reversed){
+        const bool active=host&&ordinary&&family==2&&pairedId&&!down;
+        if(!active||changed||peer!=pairedId||reversed)Cancel();
+        peer=pairedId;
+        return active;
+    }
+};
+// The same decision can be measured without issuing a second request.
+// Only the offline experiment instantiates the write path.
+template<bool Retry,class Native,class Actor,class Current>
+std::string_view CheckPreference(PreferenceWindow& window,const HumanChallenge& challenge,Id now,
+        PreferenceResult decision,const Preference<Actor>& preference,Native& api,
+        const Actor& npc,const Actor& p1,const Actor& p2,Current current){
+    if(!window.Advance(now,decision,preference.component,
+        challenge.Eligible()&&preference.enemy==npc&&preference.Tracks(p2)))return "skipped";
+    if constexpr(!Retry)return "eligible";
+    else{
+        // Advance consumed the attempt. Never reacquire or change the restoration owner here.
+        if(!current()||!api.Live(npc)||!api.Live(p1)||!api.Live(p2)||
+           !api.PreferPlayer(npc,p2,window.component,p2.id))return "refused";
+        std::uintptr_t after{};Id selected{};
+        if(!current()||!api.Live(p2)||!api.ReadPreference(npc,after,selected))return "readback failed";
+        return after==window.component&&selected==p2.id?"verified":"replaced";
+    }
+}
 inline std::atomic<Id> samples{},sawGuest{},alerts{},requested{},confirmed{},restored{},raySubmitted{},rayAnswered{},rayClear{},
     sampledP1{},sampledP2{},sampledOther{},sampledNone{},heldAction{},externalPreference{},refused{},lockWait{};
 inline std::atomic<Id> closeAcquired{},closeReleased{},closeOccluded{};
