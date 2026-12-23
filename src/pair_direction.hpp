@@ -252,10 +252,13 @@ inline Coordinator coordinator;
 inline bool Directs(U scope,bool owner,Target t,U now,U generation=0,U handle=0,U book=0){
     return channel.Current(scope).Find(scope,owner,t,now,generation,handle,book)!=nullptr;
 }
-template<class Map> bool GuestRoot(const Map& m,U now){
-    if constexpr(requires{m.handle;})
-        return channel.MayOwn(m.id)&&m.generation&&m.handle&&Directs(m.scope,false,
-            {m.spawner,m.occurrence,m.id,m.peerId},now,m.generation,m.handle);
-    else return false;
+template<class Map> U GuestRoot(const Map& m,U now){
+    if constexpr(requires{m.handle;}){
+        if(!channel.MayOwn(m.id)||!m.generation||!m.handle)return 0;
+        const auto verdict=channel.Current(m.scope);
+        if(const auto* seat=verdict.Find(m.scope,false,{m.spawner,m.occurrence,m.id,m.peerId},now,m.generation,m.handle))
+            return seat->claim.number;
+    }
+    return 0;
 }
 }

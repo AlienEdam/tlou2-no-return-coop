@@ -370,7 +370,7 @@ class Channel {
     }
 public:
     static inline Blow (*captureBlow)(std::uint64_t){};
-    explicit Channel(Origin origin=Origin::Guest,ReceiptTrace* trace=nullptr):trace_(trace),slots_(96),receipts_(256),origin_(origin){}
+    explicit Channel(Origin origin=Origin::Guest,ReceiptTrace* trace=nullptr):trace_(trace),slots_(96),receipts_(encounter_join::GuestHitReceiptWindow),origin_(origin){}
     std::string MeleeJson()const{
         auto history=std::make_unique<Contacts>();Time total{};
         {std::lock_guard lock(mutex_);*history=*contacts_;total=contactCount_;}

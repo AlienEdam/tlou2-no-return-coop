@@ -924,7 +924,7 @@ inline std::atomic<std::uint64_t> visualRoots{},fallbackRoots{},rootWrites{},roo
 inline std::atomic<std::uint64_t> boundedRoots{},hostRelocations{},nativeHandoffs{},shortRootHolds{},maxCorrectionMm{},defenseRoots{};
 inline std::atomic<std::uint64_t> infectedPlacementCarries{},timedTargetRefusals{};
 // A physical two-character action may start between network or script polls.
-struct SharedAction { bool attached{}; std::uint64_t name{}; };
+struct SharedAction { bool attached{}; std::uint64_t name{},slot{}; std::uint32_t generation{}; };
 using PhysicalActionReader=SharedAction(*)(const enemy_animation::Map&);
 inline std::atomic<PhysicalActionReader> readPhysicalAction{};
 struct RootHistory {

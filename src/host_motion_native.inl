@@ -342,9 +342,10 @@ inline constexpr char VisualOwner[]="visual phase";
 inline constexpr char DefenseOwner[]="defense phase";
 inline constexpr char ParticipantOwner[]="native participant";
 inline constexpr char NativeSigned[]="native signed action";
-inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinaryTiming=nullptr,bool* terminal=nullptr,const char** signedBy=nullptr,bool* timingUnknown=nullptr){
-    const auto protect=[&](const char* reason){
-        if(signedBy)*signedBy=reason;
+using host_timing::PairSource;
+inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinaryTiming=nullptr,bool* terminal=nullptr,PairSource* source=nullptr,bool* timingUnknown=nullptr){
+    const auto protect=[&](const char* reason,Time action=0,Time generation=0){
+        if(source)*source={reason,action,generation};
         return Owner::Signed;
     };
     const auto route=channel.Raw();
@@ -366,27 +367,31 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
         const auto holds=[&](const carry::Guard& g){return g.Matches(b.scope,captiveLife,b.key.book,b.handle,b.generation,now);};
         if(holds(carry::own.load())||holds(carry::other.load())||holds(carry::returning.load()))return protect("verified captive");
     }
-    if(pair_direction::GuestRoot(m,now))return protect(Directing);
+    if(const auto claim=pair_direction::GuestRoot(m,now))return protect(Directing,claim);
     if(b.human&&!LegacyHuman(b)&&r97_melee::Owns(m.scope,m.id,now))return protect("human melee ownership");
-    if(bystander::Enemy(m.actor))return protect(ByEnemy);
+    if(const auto lease=bystander::Enemy(m.actor))return protect(ByEnemy,lease->action);
     if(playback_options::Holds(m.actor,now))return protect("playback hold");
-    if(paired_melee::channel.Protect(m,now))return protect(PairedProtection);
-    if(r97_melee::OwnsGrabRoot(m.scope,m.id,m.actor,m.generation,now))return protect(GrabRoot);
+    Time action{};
+    if(paired_melee::channel.Protect(m,now,&action))return protect(PairedProtection,action);
+    if(r97_melee::OwnsGrabRoot(m.scope,m.id,m.actor,m.generation,now,&action))return protect(GrabRoot,action);
     r97_melee::VisualPhase phase{};
     const auto owns=[&](auto& observer){
         return observer.MayOwn(m.actor)&&observer.Read(false,m.scope,now,phase)&&phase.enemyActor==m.actor&&
             phase.enemyGeneration==m.generation&&phase.hostId==m.peerId&&phase.guestId==m.id;
     };
-    if(owns(r97_melee::visual))return protect(VisualOwner);
-    if(owns(r97_melee::defense))return protect(DefenseOwner);
-    if(const auto physical=readPhysicalAction.load();physical&&physical(m).attached)return Owner::Attached;
+    if(owns(r97_melee::visual))return protect(VisualOwner,phase.episode);
+    if(owns(r97_melee::defense))return protect(DefenseOwner,phase.episode);
+    if(const auto physical=readPhysicalAction.load())if(const auto pair=physical(m);pair.attached){
+        if(source)*source={nullptr,pair.slot,pair.generation};
+        return Owner::Attached;
+    }
     if(!IndependentRootSpace(m.actor))return Owner::Space;
     if(b.dog&&(!enemy_animation::GuestControls(m)||r97_melee::Owns(m.scope,m.id,now)))return Owner::Attached;
     const auto reader=b.dog?dogController.load():controller.load();
     if(!reader)return Owner::Unknown;
     const auto native=reader(m.actor,m.id,m.generation);
-    if(native.reason==enemy_motion::RootAuthority::Participant)return protect(ParticipantOwner);
-    if(native.reason==enemy_motion::RootAuthority::Signed)return protect(NativeSigned);
+    if(native.reason==enemy_motion::RootAuthority::Participant)return protect(ParticipantOwner,native.slot,native.generation);
+    if(native.reason==enemy_motion::RootAuthority::Signed)return protect(NativeSigned,native.move);
     if(native.Unknown())return Owner::Unknown;
     if(b.dog&&native.reason!=enemy_motion::RootAuthority::AI)return Owner::Attached;
     if(thrown_stun::guest.Holds({m.scope,m.actor,m.id,m.generation},OrdinaryFrame()))return Owner::Reaction;
@@ -433,7 +438,7 @@ inline std::atomic<Stamp> presentation{};
 inline bool Acquired(Owner o){return o==Owner::Signed||o==Owner::Reaction||o==Owner::Attached||o==Owner::Physics;}
 // The first native writer or animation job selects the clock for this render.
 // An intervening owner change revokes that choice, including within a render.
-inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,Time us,bool terminal=false,const char* signedBy=nullptr,
+inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,Time us,bool terminal=false,PairSource source={},
                      unsigned dogCapture=0,Time arrived=0){
     if(s.body.dog){
         if(owner!=Owner::Ordinary||!ordinary||terminal){
@@ -441,6 +446,7 @@ inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,
         }
         return s.canine.Select(s.stream,frame,us,dogCapture,arrived);
     }
+    const auto signedBy=source.writer;
     s.render.signedBy=owner==Owner::Signed?signedBy:nullptr;
     s.timed.CheckChannel(pair_direction::channel.Epoch());
     const bool pair=owner==Owner::Signed&&signedBy&&(signedBy==Directing?
@@ -449,11 +455,12 @@ inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,
         signedBy==GrabRoot||signedBy==VisualOwner||
         signedBy==DefenseOwner||signedBy==ParticipantOwner||
         signedBy==NativeSigned));
-    if(pair||(!s.body.human&&owner==Owner::Attached))s.timed.PairFrame(frame);
+    if(pair||(!s.body.human&&owner==Owner::Attached))s.timed.PairFrame(frame,source);
+    else if(s.timed.pairReturn&&Acquired(owner))s.timed.DiscardPair();
     if(Acquired(owner)||terminal||owner==Owner::Dead)s.returnWriter=nullptr;
     if(terminal||owner==Owner::Dead)s.released={};
     if(terminal||owner==Owner::Dead||owner==Owner::Physics){
-        s.timed.pairReturn=s.timed.protectedOwner=false;s.timed.handback.Forget();
+        s.timed.DiscardPair();
     }
     if(terminal&&owner==Owner::Ordinary){
         s.timed.locomotion.Clear();
@@ -476,7 +483,7 @@ inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,
     }
     if(matched&&s.ordinaryTiming){
         if(s.render.frame!=frame||!s.timedFrame||s.render.owner!=owner){
-            if(s.timed.protectedOwner&&!s.returnWriter){
+            if(s.timed.protectedOwner&&!s.returnWriter&&s.timed.handback.drawFrame){
                 s.returnWriter=s.displayedWriter;s.returnFrame=s.timed.handback.drawFrame;
             }
             s.render.choice=s.body.human?s.timed.Select(s.stream,frame,present,us,LegacyHuman(s.body)):
@@ -531,7 +538,7 @@ inline Time ReplayClock(std::uintptr_t actor,Time id,unsigned gen,bool& projecte
     projected=false;
     Body b{};Map m{};
     if(!ForActor(actor,b,m)||!Matched(b)||!m.actor||m.id!=id||m.generation!=gen)return 0;
-    const char* signedBy=nullptr;
+    PairSource signedBy{};
     bool ordinary=false,terminal=false;const auto owner=Inspect(b,m,GetTickCount64(),&ordinary,&terminal,&signedBy);
     const auto frame=OrdinaryFrame(),us=enemy_animation::Micros();
     if(!frame)return 0;
@@ -545,7 +552,7 @@ inline Time ReplayClock(std::uintptr_t actor,Time id,unsigned gen,bool& projecte
 template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint64_t now,Write write){
     if(b.dog||!m.actor||b.slot>=slots.size()||!root_write::Current(root_write::Writer::EnemyWorld,native_join::native::Resolve({m.handle,m.generation,0})==m.actor,m.actor))return false;
     const auto frame=OrdinaryFrame(),us=enemy_animation::Micros();if(!frame)return false;
-    const char* signedBy=nullptr;
+    PairSource signedBy{};
     bool ordinary=false,terminal=false;const auto owner=Inspect(b,m,now,&ordinary,&terminal,&signedBy);auto& s=slots[b.slot];Choice selected{};
     unsigned generation{};Time birth{},selection{},spatialEpoch{};
     carry::Return before{};
@@ -569,7 +576,7 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
     if(!selected.Ready())return false;
     const auto current=[&]{
         if(OrdinaryFrame()!=frame||!root_write::Current(root_write::Writer::EnemyWorld,native_join::native::Resolve({m.handle,m.generation,0})==m.actor,m.actor))return false;
-        const char* liveSignedBy=nullptr;
+        PairSource liveSignedBy{};
         bool liveOrdinary=false,liveTerminal=false;const auto liveOwner=Inspect(b,m,GetTickCount64(),&liveOrdinary,&liveTerminal,&liveSignedBy);
         if(liveOwner!=Owner::Ordinary||liveTerminal!=terminal||(Matched(b)&&liveOrdinary!=ordinary)){
             std::lock_guard guard(s.mutex);

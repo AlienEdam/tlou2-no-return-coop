@@ -155,22 +155,37 @@ struct Retired {
     }
 };
 inline Retired retired;
+// Local to one bound body. The writer identifies the numbering source.
+// Different sources can have the same action number, even in one frame.
+struct PairSource {
+    const char* writer{};
+    Time action{},generation{};
+    PairSource(const char* name=nullptr,Time id=0,Time gen=0):writer(name),action(id),generation(gen){}
+    bool operator==(const PairSource&)const=default;
+};
 struct Playback {
     infected_locomotion::Stream locomotion;
     Clock clock;
     Handback handback;
     bool protectedOwner{},canConfirm{},pairReturn{};
     Time pairEpoch{},pairDrawFloor{};
+    PairSource pairSource{};
     // The first eligible rig belongs to the new owner, never its predecessor.
     // A missed render does not consume the one living return.
-    void PairFrame(Time frame){
-        if(!pairReturn){pairDrawFloor=frame;handback.Forget();}
+    void PairFrame(Time frame,PairSource source){
+        if(!pairReturn||source!=pairSource){
+            pairSource=source;pairDrawFloor=frame;handback.Forget();
+        }
         pairReturn=true;
+    }
+    void DiscardPair(){
+        pairReturn=protectedOwner=canConfirm=false;
+        handback.Forget();
     }
     void CheckChannel(Time epoch){
         if(pairEpoch==epoch)return;
         pairEpoch=epoch;
-        if(pairReturn)pairReturn=protectedOwner=false;
+        if(pairReturn)DiscardPair();
         if(handback.directed)handback.Stop();
         if(atSelection.directed){atSelection.Stop();canConfirm=false;}
     }
@@ -182,7 +197,7 @@ struct Playback {
     }
     Handback atSelection;
     Time selectionUs{};
-    void Reset(){locomotion.Clear();clock={};handback.Forget();pairReturn=protectedOwner=canConfirm=false;}
+    void Reset(){locomotion.Clear();clock={};DiscardPair();}
     void OwnerTookOver(bool returning){
         locomotion.Clear();
         handback.Stop();canConfirm=false;

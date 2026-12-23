@@ -115,7 +115,9 @@ inline void Run(){
     Scene s;
     s.NpcAction(s.PlayerAction());
     const auto match=[&]{return draw::PhysicalAction(s.map).attached;};
-    Require(match()&&draw::PhysicalAction(s.map).name==impact,"exact current physical move");
+    const auto pair=draw::PhysicalAction(s.map);
+    Require(pair.attached&&pair.name==impact&&pair.slot==s.PlayerAction().slot&&
+            pair.generation==s.PlayerAction().generation,"exact current physical move and action handle");
     s.Performer(1);Require(!match(),"partner-only animation stays on ordinary placement");s.Performer(0);
     s.f.Rows(true,false);Require(match(),"enrolled player and NPC controller agree without an NPC participant row");
     Put(Address(s.f.playerRow)+0xd0,s.f.replica.handle);

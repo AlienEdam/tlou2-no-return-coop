@@ -118,6 +118,15 @@ inline void R28GrabCases(){
         !m::OwnsGrabRoot(0xd823,pair.enemy,pair.enemyBody,pair.enemyGeneration,1001)&&
         !m::OwnsGrabRoot(0xd822,pair.enemy,pair.enemyBody,pair.enemyGeneration,1121),
         "a live native catch or escape protects only its real local enemy body and generation from the previous host root");
+    std::uint64_t original{},renewed{},next{};
+    Check(m::OwnsGrabRoot(0xd822,pair.enemy,pair.enemyBody,pair.enemyGeneration,1001,&original)&&original,
+        "confirmed grab has a local claim");
+    m::Hold(0,0xd822,pair.enemy,1160,pair.enemyBody,pair.enemyGeneration,1040);
+    Check(m::OwnsGrabRoot(0xd822,pair.enemy,pair.enemyBody,pair.enemyGeneration,1040,&renewed)&&renewed==original,
+        "renewing the same grab keeps the claim");
+    m::Hold(0,0xd822,pair.enemy,1281,pair.enemyBody,pair.enemyGeneration,1161);
+    Check(m::OwnsGrabRoot(0xd822,pair.enemy,pair.enemyBody,pair.enemyGeneration,1161,&next)&&next!=original,
+        "a new grab after expiry replaces the claim without an ordinary draw");
     m::Hold(0,0xd822,pair.enemy,1120);
     Check(!m::OwnsGrabRoot(0xd822,pair.enemy,pair.enemyBody,pair.enemyGeneration,1001)&&m::Owns(0xd822,pair.enemy,1001),
         "ordinary attack root placement immediately resumes for a newly admitted strike");

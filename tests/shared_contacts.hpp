@@ -66,7 +66,105 @@ inline void HostSequence(bool reverse){
           copy->MeleeJson().find("\"ownerHost\":true")!=std::string::npos,
           "host terminal contact leaves one death to roster and older ceilings never debit twice");
 }
+// The roster gate is shared with humans. Reuse the recorded human life and
+// inject two protected contacts with an independently verified hit between
+// their serials. Delivery order need not match the send order.
+inline void HumanRecovery(){
+    using namespace human_death_tests;
+    for(bool first:{false,true})for(bool ordinary:{false,true}){
+        auto book=std::make_unique<ej::EnemyBook>();
+        host_hit_fixture::Roster game;
+        book->Configure(ej::Role::Host,true,ej::EnemyFollow::Off);
+        book->HostAuthority(true,ej::GuestDeathAuthority::PlayerLethal);
+        book->Link(1,true);book->EnterStandaloneEncounter();
+        const auto birth=book->NaturalSpawn(Spawner).key;
+        Check(book->RecordSpawn(birth,77,Enemy,ej::WaveSpawnRecipe,false,500,false,0,true,Gen),"human registration");
+        const auto poll=[&](Id at){game.now=at;book->AfterStandaloneFrame(game,ej::VmCallSite,1);};
+        poll(600);
+        ej::EnemyPage page{};
+        Check(book->Build(610,true,Host,Guest,page)&&page.count==1,"human binding");
+        page.role=ej::Role::Join;page.sender=Guest;page.receiver=Host;
+        book->Receive(page,620);poll(850);
+        const auto row=book->TrialAt(0);
+        const auto reserve=[&](Id serial,Id at){return book->ProtectGuestMelee(row,Host,Guest,Enemy,Gen,serial,at);};
+        const auto loss=[&](Id serial,Id at){return book->NoteGuestDamage(row,Host,Guest,Enemy,Gen,6,1,at,serial);};
+        Check(loss(1,900)&&reserve(2,1000)&&reserve(4,1100),"older wound and two distinct protected contacts");
+        auto notice=page;
+        notice.entries[0].flags=ej::EnemyDead;notice.entries[0].deathTarget=Enemy;notice.guestDeaths=true;
+        const auto report=[&](Id at){
+            ++page.serial;page.entries[0].flags=ej::EnemyDead;book->Receive(page,at);book->Receive(notice,at);
+        };
+        if(first)report(1200);
+        Check(!loss(3,1099)&&!loss(2,1250)&&!loss(4,1250),"stale evidence and both protected readbacks excluded");
+        if(ordinary)Check(loss(3,1300),"a different verified debit inside the receipt window");
+        if(!first)report(1400);
+        game.reading.health=1;
+        for(Id now=1500;now<=3500;now+=200){
+            Check(!reserve(2,now)&&!reserve(4,now),"retries cannot erase the independent debit");
+            book->Receive(notice,now);poll(now);
+        }
+        ej::EnemyPage result{};
+        Check(book->Build(3510,true,Host,Guest,result)&&result.count==1&&
+              result.entries[0].flags==(ordinary?ej::EnemyDead:ej::EnemyAlive),
+              "human death requires separate damage in either order");
+    }
+}
+inline void RecoveryOrders(){
+    using namespace r194_tests;
+    // M047 helper serial 2 left 46 -> 6. Inject an ordinary guest 5 -> 0
+    // after release. Its five points leave the host alive, with no lethal proof.
+    constexpr Id helper=166764078,debit=helper+500;
+    unsigned orders{};
+    for(int delta:{-150,-16,-1,1,16,150})for(unsigned delay:{20u,96u,190u})for(unsigned step:{100u,200u,500u,1000u}){
+        r194_tests::Fixture f;
+        f.book->HostAuthority(true,ej::GuestDeathAuthority::PlayerLethal);
+        const auto row=f.book->TrialAt(0);
+        const auto protect=[&](Id serial,Id at){return f.book->ProtectGuestMelee(row,Host,Guest,row.peerId,Gen(0),serial,at);};
+        Check(protect(2,helper),"reserve M047 helper");
+        const auto notice=static_cast<Id>(static_cast<std::int64_t>(debit)+delta);
+        const auto report=[&]{f.PeerDead(0,notice);f.book->Receive(f.Proof(0),notice);};
+        if(delta<0)report();
+        const hit::Event ordinary{{Host,Guest,1,1},3,{row.key.spawner,row.key.occurrence,row.peerId,row.key.id},
+                                  5.f,hit::Cause::MeasuredMelee,0,{},{},{5,0}};
+        const float before=6.f,after=before-ordinary.amount;
+        Check(hit::Valid(ordinary)&&f.book->TrialAt(0).guestDeathReported==(delta<0)&&after==1&&
+              f.book->NoteGuestDamage(row,Host,Guest,row.peerId,Gen(0),before,after,debit,ordinary.serial),
+              "separately attributed ordinary loss survives either notice order");
+        if(delta>0)report();
+        f.scene.reading.health=after;
+        const auto first=(std::max)(notice,debit)+delay;
+        for(unsigned age=0;age<=2000;age+=step){
+            const auto now=first+age;
+            Check(!protect(2,now)&&!f.book->NoteGuestDamage(row,Host,Guest,row.peerId,Gen(0),46,6,now,2),
+                  "a helper retry cannot replace or restart later evidence");
+            f.Frame(now);
+            f.Counts(age<2000?9:8,age<2000?0:1,0);
+        }
+        f.Frame(first+2200);f.Frame(first+2400);f.Frame(first+4400);
+        Check(f.scene.calls[0]==1&&f.book->TrialAt(0).killed,"one death after two seconds of fresh low samples");
+        ++orders;
+    }
+    Check(orders==72,"all M047 orders");
+    // A later serial can be queued before the earlier one enters stock.
+    // Its verified lethal proof must survive that receipt order too.
+    for(bool first:{false,true}){
+        r194_tests::Fixture f;
+        f.book->HostAuthority(true,ej::GuestDeathAuthority::PlayerLethal);
+        const auto row=f.book->TrialAt(0);
+        const auto report=[&](Id now){f.PeerDead(0,now);f.book->Receive(f.Proof(0),now);};
+        Check(f.book->ProtectGuestMelee(row,Host,Guest,row.peerId,Gen(0),2,helper),"helper reserved after receipt");
+        if(first)report(helper+1);
+        Check(f.book->NotePlayerLethal(row,Host,Guest,row.peerId,{3,helper-1,Gen(0)},helper+2),
+              "separately verified lethal serial");
+        if(!first)report(helper+3);
+        f.Counts(8,1,0);
+    }
+    HumanRecovery();
+    std::puts("PASS r796 M047 72 ordinary recovery orders after protected melee, one host death each");
+    std::puts("PASS r796 human protected retries and an independent debit between two protected serials");
+}
 inline void Contacts(){
+    RecoveryOrders();
     HostSequence(false);HostSequence(true);
     namespace fp=standalone::finisher_presentation;
     namespace sc=standalone::scoreboard;

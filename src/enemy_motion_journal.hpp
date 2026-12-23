@@ -94,6 +94,8 @@ inline constexpr const char* RootReasons[]{"not inspected","ordinary AI","indepe
 struct RootAction {
     RootAuthority reason=RootAuthority::Unobserved;
     Id move{};
+    std::uintptr_t slot{};
+    std::uint32_t generation{};
     bool Allowed()const{return reason==RootAuthority::AI||reason==RootAuthority::Solo;}
     bool Unknown()const{return reason==RootAuthority::Unreadable||reason==RootAuthority::Unobserved;}
     bool operator==(const RootAction&)const=default;

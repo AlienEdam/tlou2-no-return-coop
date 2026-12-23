@@ -33,6 +33,14 @@ static void PairedMeleeUnits(){
     defenseWindow.Reset();
     auto local=guest;local.host=true;local.actor=0;local.generation=0;local.pair={};listener.Observe(local);
     Check(sender.Protect(guestActor,1010)&&!sender.Protect(hostActor,1010),"only the local native melee NPC gets the guest pose exception");
+    pm::Channel observed;
+    pm::Clock start{},same{},again{};
+    observed.Observe(guest);
+    Check(observed.Protect(guestActor,1010,&start)&&start,"paired draw belongs to the observed action");
+    observed.Observe(guest);
+    Check(observed.Protect(guestActor,1011,&same)&&same==start,"renewing an observation keeps its draw");
+    observed.Observe({});observed.Observe(guest);
+    Check(observed.Protect(guestActor,1012,&again)&&again!=start,"same move after release starts a new pair");
     auto different=guestActor;++different.generation;Check(!sender.Protect(different,1010),"guest PID with a recycled handle is refused");
     different=guestActor;++different.peerId;Check(!sender.Protect(different,1010),"both PCs' different enemy IDs must agree");
     different=guestActor;++different.scope;Check(!sender.Protect(different,1010),"another actor mapping epoch cannot use the pose exception");

@@ -1775,20 +1775,27 @@ inline bool NegotiatedRunnerStage(Id scope){return victimRoots.SupportsRunnerSta
 inline std::atomic<Id> observations{},starts{},confirmed{},conflicts{},unbound{},relativeStarts{};
 struct OwnedMove {
     std::atomic<Id> scope{},enemy{},until{};
+    std::atomic<Id> grabClaim{};
     std::atomic<std::uintptr_t> grabBody{};
     std::atomic<std::uint32_t> grabGeneration{};
 };
 inline std::array<OwnedMove,2> owned{};
-inline void Hold(unsigned slot,Id scope,Id id,Id until,std::uintptr_t grabBody=0,std::uint32_t grabGeneration=0){
+inline void Hold(unsigned slot,Id scope,Id id,Id until,std::uintptr_t grabBody=0,std::uint32_t grabGeneration=0,Id now=0){
     if(slot>=owned.size())return;
-    auto& row=owned[slot];row.until.store(0);row.scope.store(scope);row.enemy.store(id);
+    auto& row=owned[slot];
+    const auto prior=row.until.exchange(0);
+    if(grabBody&&(!prior||prior<now||row.scope!=scope||row.enemy!=id||
+                  row.grabBody!=grabBody||row.grabGeneration!=grabGeneration))++row.grabClaim;
+    row.scope.store(scope);row.enemy.store(id);
     row.grabBody.store(grabBody);row.grabGeneration.store(grabGeneration);row.until.store(until);
 }
-inline bool OwnsGrabRoot(Id scope,Id id,std::uintptr_t body,std::uint32_t generation,Id now){
+inline bool OwnsGrabRoot(Id scope,Id id,std::uintptr_t body,std::uint32_t generation,Id now,Id* claim=nullptr){
     if(!scope||!id||!body||!generation||!now)return false;
     const auto& row=owned[0];
-    return row.grabBody.load(std::memory_order_relaxed)==body&&row.grabGeneration.load()==generation&&
-        row.scope.load()==scope&&row.enemy.load()==id&&row.until.load()>=now;
+    if(row.grabBody.load(std::memory_order_relaxed)!=body||row.grabGeneration.load()!=generation||
+       row.scope.load()!=scope||row.enemy.load()!=id||row.until.load()<now)return false;
+    if(claim)*claim=row.grabClaim.load();
+    return true;
 }
 inline std::atomic<Id> dodgeEnemyScope{},dodgeEnemy{},dodgeEnemyUntil{};
 inline bool Owns(Id scope,Id id,Id now){

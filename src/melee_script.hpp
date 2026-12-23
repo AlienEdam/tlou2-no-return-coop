@@ -161,7 +161,7 @@ inline void ObserveLocalGrab(void* context,const nr_enemy::Link& link,Id version
     enemies::Game game{context};
     const auto npc=melee_query::Read(game,pair.enemy.id);
     if(r28_grab::LocalPair(GrabActors(pair),player,npc)==r28_grab::Phase::None||!pair.Live(0)||!SameRoute(link,version,now))return;
-    if(!link.host)Hold(0,version,pair.enemy.id,now+120,pair.enemyBody,pair.enemy.handle.generation);
+    if(!link.host)Hold(0,version,pair.enemy.id,now+120,pair.enemyBody,pair.enemy.handle.generation,now);
     if(standingGrabObserved&&StandingGrab(player.move))standingGrabObserved(link,version,now,view,pair,player.move);
 }
 inline void ObservePlayer(void* context,const nr_enemy::Link& link,Id version,Id now,Published& sent){
@@ -379,7 +379,7 @@ inline void Replay(void* context,const nr_enemy::Link& link,Id version,Id now,Pe
         const bool localPair=r28_grab::LocalPair(actors,playerMove,npcMove)!=Grab::None;
         if(admission==Decision::NativePair)defense.Observe(currentActors,now);
         else defense.End(version,m.episode);
-        if(localPair)Hold(seat,version,pair.enemy.id,now+120,pair.enemyBody,pair.enemy.handle.generation);
+        if(localPair)Hold(seat,version,pair.enemy.id,now+120,pair.enemyBody,pair.enemy.handle.generation,now);
         else if(owned[seat].scope==version&&owned[seat].enemy==pair.enemy.id)Hold(seat,version,pair.enemy.id,0);
         if(admission==Decision::NativePair){
             trace(Stage::Matched);

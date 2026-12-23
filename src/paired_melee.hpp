@@ -104,7 +104,13 @@ public:
     Local Current(){std::lock_guard guard(lock_);return local_;}
     bool MayCapture(std::uintptr_t actor)const{return actor&&guestActor_.load(std::memory_order_relaxed)==actor;}
     bool MayShow(std::uintptr_t actor)const{return actor&&hostActor_.load(std::memory_order_relaxed)==actor;}
-    template<class Map> bool Protect(const Map& m,Clock now){if(!MayCapture(m.actor))return false;std::lock_guard guard(lock_);return Protects(local_,m,now);}
+    template<class Map> bool Protect(const Map& m,Clock now,Clock* revision=nullptr){
+        if(!MayCapture(m.actor))return false;
+        std::lock_guard guard(lock_);
+        if(!Protects(local_,m,now))return false;
+        if(revision)*revision=revision_;
+        return true;
+    }
     template<class Map> void Capture(const Local& local,const Map& m,const Sample& sample,Clock now){
         if(!sample.count)return;std::lock_guard guard(lock_);
         if(!SameVictim(local_,local)||!Protects(local_,m,now))return;

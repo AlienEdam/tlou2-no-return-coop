@@ -14,6 +14,7 @@
 //   default only on every other start, so one test session shows the difference.
 //   The AI on P2 still runs: it's corrected, not driven.
 // The script thread reads and calls the game; the network thread only ever touches this book.
+#include <bitset>
 #include <cmath>
 #include <mutex>
 #include <memory>
@@ -37,6 +38,7 @@ inline constexpr std::uint16_t EnemyVersion=3;
 inline constexpr std::uint16_t GuestDeathsVersion=4;
 inline constexpr std::uint16_t GuestBulletDeathsVersion=5;
 inline constexpr std::uint64_t GuestBulletWaitMs=3000;
+inline constexpr std::size_t GuestHitReceiptWindow=256;
 enum class BulletPhase {Begin,Survived,Lethal,HostApplied};
 // Only the retail wave manager's observed c-spawn-npc(spawner,location,0,0,1)
 // form can be recreated. Other script calls can still pair and follow normally.
@@ -227,6 +229,21 @@ private:
         struct ProtectedContact {
             std::uint64_t serial{},attackerBoot{},at{};
             std::uint32_t generation{};
+            // The hit channel accepts out-of-order requests inside its receipt
+            // window. A gap between protected serials can be an ordinary hit.
+            std::bitset<GuestHitReceiptWindow> contacts{};
+            bool Excludes(std::uint64_t hit)const{
+                if(!hit||hit>serial)return false;
+                const auto age=serial-hit;
+                return age>=contacts.size()||contacts[age];
+            }
+            bool Reserve(std::uint64_t guest,std::uint32_t gen,std::uint64_t hit,std::uint64_t now){
+                if(Excludes(hit)||now<at)return false;
+                if(hit>serial){contacts<<=hit-serial;serial=hit;}
+                contacts.set(serial-hit);
+                attackerBoot=guest;generation=gen;at=now;
+                return true;
+            }
         } protectedMelee{};
         std::uint64_t guestDamageAt{},tinySince{};
         std::uint32_t recoveryGeneration{};
@@ -591,7 +608,8 @@ private:
             record("host body generation changed");return;
         }
         if(!t.bulletSerial&&m.protectedMelee.serial&&!m.terminalFinisher&&!tinyRecovery&&
-           !m.playerLethal.bullet&&m.playerLethal.serial<=m.protectedMelee.serial){
+           !m.playerLethal.bullet&&m.playerLethal.serial<=m.protectedMelee.serial&&
+           (m.playerLethal.received<m.protectedMelee.at||m.protectedMelee.Excludes(m.playerLethal.serial))){
             record("protected guest melee cannot prove death");return;
         }
         if(deathAuthority_==GuestDeathAuthority::PlayerLethal&&!tinyRecovery&&
@@ -1411,7 +1429,7 @@ public:
         if(!expected.key||row.key!=expected.key||row.friendly||!row.paired||!row.peerId||row.peerId!=expected.peerId||
            m.boundHostBoot!=host||m.boundGuestBoot!=guest||m.boundPeer!=row.peerId)return R::Unavailable;
         if(m.terminalGeneration!=generation||m.observedHostGeneration!=generation)return R::Conflict;
-        if(!numberedShot&&m.protectedMelee.serial&&serial<=m.protectedMelee.serial)return R::Conflict;
+        if(!numberedShot&&m.protectedMelee.Excludes(serial))return R::Conflict;
         if(m.terminalFinisher)return m.terminalFinisher==serial?R::Duplicate:R::Conflict;
         auto* t=const_cast<Theirs*>(Find(m.spawner,m.occurrence));
         if(!t||(t->deathTarget&&(t->deathTarget!=m.id||(t->bulletSerial&&(!numberedShot||t->bulletSerial!=serial)))))return R::Conflict;
@@ -1506,8 +1524,7 @@ public:
         const auto row=ViewLocked(view.slot);
         if(row.key!=view.key||!row.alive||row.friendly||!row.paired||m.boundPeer!=peer||m.guestRosterCredit||
            m.boundHostBoot!=host||m.boundGuestBoot!=guest||m.terminalGeneration!=generation||
-           m.observedHostGeneration!=generation||m.protectedMelee.serial==serial)return false;
-        m.protectedMelee={(std::max)(serial,m.protectedMelee.serial),guest,now,generation};
+           m.observedHostGeneration!=generation||!m.protectedMelee.Reserve(guest,generation,serial,now))return false;
         m.guestDamageAt=m.tinySince=0;
         return true;
     }
@@ -1523,8 +1540,10 @@ public:
            m.boundHostBoot!=host||m.boundGuestBoot!=guest||m.terminalGeneration!=generation||
            m.observedHostGeneration!=generation||m.guestRosterCredit||now<m.guestDamageAt)return false;
         const auto& held=m.protectedMelee;
+        // A death notice identifies this life, not a melee contact. An
+        // independently read back loss can arrive on either side of it.
         if(held.serial&&held.attackerBoot==guest&&held.generation==generation&&
-           ((serial&&serial<=held.serial)||now<held.at||row.guestDeathReported))return false;
+           (held.Excludes(serial)||now<held.at))return false;
         if(before>1)m.tinySince=0;
         m.guestDamageAt=now;
         return true;
@@ -1544,7 +1563,7 @@ public:
         if(m.guestRosterCredit)return m.playerLethal.serial==cause.serial;
         // A relocated binding can authorize only its already received, numbered notice.
         if(cause.relocated&&(row.reportedShot!=cause.serial||m.dead||m.gone||!m.alive))return false;
-        if(!cause.bullet&&m.protectedMelee.serial&&cause.serial<=m.protectedMelee.serial)return false;
+        if(!cause.bullet&&m.protectedMelee.Excludes(cause.serial))return false;
         if(m.playerLethal.serial>cause.serial)return false;
         if(m.playerLethal.serial!=cause.serial||cause.relocated){
             if(cause.pairedBullet)++pairedLethalShots_;

@@ -1637,6 +1637,9 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="stage-priority"){stage_priority_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="pair-direction"){pair_direction_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-contact-checks"){engaged_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="shared-melee-checks"){
+            shared_melee_tests::RecoveryOrders();shared_melee_tests::Roots();return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="paired-melee-hit-checks"){
             R17ContactUnits();
             std::puts("PASS r609 38 ms stomp requires direct owner evidence");

@@ -14,15 +14,57 @@ inline void Roots(){
     namespace by=standalone::bystander;
     using U=std::uint64_t;
     // M001, M013 and M263. The after rig is a stress target, not proof of the writer.
-    struct Step {U frame,before,after;std::array<float,3> shown,goal;};
+    struct Step {U frame,before,after;unsigned generation;std::array<float,3> shown,goal;};
     const Step steps[]={
-        {29396,260681433784ULL,260681449810ULL,{-73.1024933f,0.0435575284f,136.962341f},{-73.7689896f,0.0490241572f,136.505249f}},
-        {37190,522271506274ULL,522271530993ULL,{14.2248526f,2.29701924f,-249.302246f},{13.5296049f,2.27962565f,-246.435074f}},
-        {11131,893161760351ULL,893161775335ULL,{402.345398f,1.74519384f,232.781464f},{399.8172f,1.74608254f,234.664154f}}
+        {29396,260681433784ULL,260681449810ULL,41282,{-73.1024933f,0.0435575284f,136.962341f},{-73.7689896f,0.0490241572f,136.505249f}},
+        {37190,522271506274ULL,522271530993ULL,204577,{14.2248526f,2.29701924f,-249.302246f},{13.5296049f,2.27962565f,-246.435074f}},
+        {11131,893161760351ULL,893161775335ULL,22624,{402.345398f,1.74519384f,232.781464f},{399.8172f,1.74608254f,234.664154f}}
     };
+    namespace root=standalone::enemies::host_root;
+    namespace motion=standalone::host_motion;
+    using O=motion::Owner;
+    const bool wasMatched=standalone::enemies::matchedTiming.exchange(true);
+    unsigned trials{};
+    for(const auto& step:steps)for(unsigned frames=2;frames<=6;++frames)for(U interval:{8000u,16000u,20000u}){
+        const ht::Pose a{step.shown},goal{step.goal},b=motion::Blend(a,goal,.5);
+        enum class Case {Unseen,Visible,Same,Death,Recycled};
+        for(auto kind:{Case::Unseen,Case::Visible,Case::Same,Case::Death,Case::Recycled}){
+            root::State s;
+            s.body.generation=step.generation;
+            for(unsigned i=0;i<frames;++i){
+                const auto frame=step.frame+i,at=step.before+i*interval;
+                const bool first=!i||kind==Case::Same;
+                const auto owner=first?O::Signed:O::Attached;
+                const ht::PairSource source=first?ht::PairSource{root::ByEnemy,43}:ht::PairSource{nullptr,43,1};
+                Check(!root::Select(s,frame,owner,false,at,at,false,source).Ready(),
+                      "ordinary writer yields to each pair");
+                if(!i)s.timed.handback.Draw(frame,at,a);
+                if(i+1==frames&&!first&&kind!=Case::Unseen)s.timed.handback.Draw(frame,at,b);
+            }
+            const auto frame=step.frame+frames,now=step.before+frames*interval;
+            if(kind==Case::Death){
+                Check(!root::Select(s,frame,O::Dead,false,now,now).Ready()&&!s.timed.handback.drawFrame&&
+                      !s.timed.pairReturn,"death retires the draw without a living return");
+                continue;
+            }
+            if(kind==Case::Recycled){
+                auto next=s.body;++next.generation;s.NewBody(next,now,root::State::Generation);
+            }
+            Check(s.stream.Push({goal,1,now,0,static_cast<std::uint32_t>(now)}),"fresh ordinary target");
+            const auto chosen=root::Select(s,frame,O::Ordinary,true,now,now);
+            const auto expected=kind==Case::Same?a:kind==Case::Visible?b:goal;
+            Check(chosen.Ready()&&chosen.pose==expected&&s.timed.handback.started==unsigned(expected!=goal)&&
+                  bool(s.returnWriter)==(expected!=goal),
+                  "only the final pair can return its own visible draw");
+        }
+        ++trials;
+    }
+    standalone::enemies::matchedTiming=wasMatched;
+    Check(trials==45,"all direct switches");
+    std::puts("PASS r796 45 direct pair switches each unseen, visible, same pair, death and recycled body");
     for(auto step:steps)for(unsigned gap:{1u,2u,4u}){
         ht::Playback p;
-        p.PairFrame(step.frame);p.OwnerTookOver(true);
+        p.PairFrame(step.frame,{root::ByEnemy,43});p.OwnerTookOver(true);
         ht::Pose from{step.shown},to{step.goal},out{};
         p.handback.Draw(step.frame,step.before,from);
         p.Resume();p.Resume();
@@ -31,7 +73,7 @@ inline void Roots(){
         p.handback.Draw(step.frame+gap,step.after,out);
         Check(p.handback.Apply(step.frame+gap+1,step.after+16000,to,out)&&ht::Distance(out,from)<=.097,
               "return retains speed bound");
-        p.PairFrame(step.frame+gap+2);p.OwnerTookOver(true);p.Resume();
+        p.PairFrame(step.frame+gap+2,{root::ByEnemy,44});p.OwnerTookOver(true);p.Resume();
         Check(!p.handback.Apply(step.frame+gap+3,step.after+32000,to,out),"new owner requires its own draw");
         p.Reset();Check(!p.handback.drawFrame&&!p.handback.active,"death or generation clears handback");
     }
@@ -52,6 +94,23 @@ inline void Roots(){
     end.move.action=43;Check(by::StaleRelease(&live,7,end),"earlier owner returned after a new start");
     end.move=live.stage;end.move.stage=2;Check(by::StaleRelease(&live,7,end),"reversed stages");
     end.move=live.stage;end.sequence=19;Check(by::StaleRelease(&live,7,end),"late END");
+    // Reuse the same writer twice, even within a render. Action 43's END
+    // must neither resurrect its draw nor cancel action 44's return.
+    for(bool attached:{false,true})for(bool visible:{false,true}){
+        ht::Playback p;
+        const auto source=[&](U id){return attached?ht::PairSource{nullptr,98,id}:ht::PairSource{root::ByEnemy,id};};
+        const ht::Pose old{steps[0].shown},fresh{steps[1].shown},goal{steps[1].goal};
+        p.PairFrame(10,source(43));p.OwnerTookOver(true);p.handback.Draw(10,10000,old);
+        p.PairFrame(10,source(44));p.OwnerTookOver(true);
+        Check(!p.handback.drawFrame,"same-frame start retires the previous saved pose");
+        if(visible)p.handback.Draw(11,26000,fresh);
+        end.move.action=43;end.sequence=22;
+        Check(by::StaleRelease(&live,7,end),"late END cannot end the newer pair");
+        p.PairFrame(12,source(44));p.OwnerTookOver(true);p.Resume();
+        ht::Pose out{};
+        Check(p.handback.Apply(13,58000,goal,out)==visible&&(!visible||out==fresh),
+              "new action and recycled physical action require their own draw");
+    }
     auto paths=std::make_unique<by::Handbacks>();
     by::ReturnLocator prior{7,43,1,72,99,{9,12},by::Destination::RunnerAI};
     prior.wire=19;prior.before="authored pair";paths->Arm(prior);
