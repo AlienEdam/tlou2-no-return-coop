@@ -210,7 +210,23 @@ private:
     native_join::ingress::SourceRate rates_;
     sockaddr_in admitted_{};
     bool gated_{};
+    std::uint64_t OldestPendingRead()const{
+        auto oldest=kept_.empty()?0ull:kept_.front().readAt;
+        if(nr_netsim::On()){
+            const auto delayed=nr_netsim::queue.OldestRead();
+            if(delayed&&(!oldest||delayed<oldest))oldest=delayed;
+        }
+        return oldest;
+    }
 public:
+    // Only the network worker calls this, after Pump returns. Another read
+    // can still share this tick. A bounded pass may also leave older reads
+    // in either queue, including several with the same timestamp.
+    std::uint64_t ProcessedThrough()const{
+        const auto now=readClock_(),pending=OldestPendingRead();
+        const auto firstOpen=pending&&pending<now?pending:now;
+        return firstOpen?firstOpen-1:0;
+    }
     // Cover the read itself, the idle queue and the entire authentication
     // pass. A subsequent pass cannot move an older queued read past expiry.
     struct ReceivePass {
@@ -221,12 +237,7 @@ public:
         }
         ~ReceivePass(){
             if(!book)return;
-            auto oldest=udp.kept_.empty()?0ull:udp.kept_.front().readAt;
-            if(nr_netsim::On()){
-                const auto delayed=nr_netsim::queue.OldestRead();
-                if(delayed&&(!oldest||delayed<oldest))oldest=delayed;
-            }
-            book->pendingReceive=oldest;
+            book->pendingReceive=udp.OldestPendingRead();
         }
     };
     RunSocketTrace trace;
@@ -410,7 +421,7 @@ public:
     }
 };
 struct IgnoreRules {void operator()(const HostRules&) const {}};
-struct IgnoreExtra {bool operator()(std::span<const std::uint8_t>,const sockaddr_in&) const {return false;}};
+struct IgnoreExtra {bool operator()(std::span<const std::uint8_t>,const sockaddr_in&,std::uint64_t) const {return false;}};
 // One pass of the network loop. Reads are bounded so a flood can't hold the thread.
 template<class Fresh,class Transmit,class OnRules=IgnoreRules,class OnExtra=IgnoreExtra,class Peer=const Address&> void Pump(Udp& udp,const Signer& signer,Peer&& peer,Session& session,JoinLatch* latch,NetCounters& net,
     std::uint64_t now,bool active,const BoardState& board,Fresh&& fresh,Transmit&& transmit,const Progress& progress={},const HostRules* offer=nullptr,OnRules&& onRules=OnRules{},EnemyBook* enemies=nullptr,FriendBook* friends=nullptr,OnExtra&& onExtra=OnExtra{}) {
@@ -441,7 +452,7 @@ template<class Fresh,class Transmit,class OnRules=IgnoreRules,class OnExtra=Igno
         const bool learning=!peer.value.sin_port;
         if(!peer.Accept(from,wire,signer,session,&row)){net.wrongPeer.fetch_add(1);continue;}
         if(learning&&peer.value.sin_port)++udp.trace.Current().learnedPort;
-        if(onExtra(wire,from)){++row.routed;continue;}
+        if(onExtra(wire,from,readAt)){++row.routed;continue;}
         if(bytes!=WireBytes && bytes!=RulesWireBytes && bytes!=EnemyWireBytes && bytes!=FriendWireBytes){row.Reject(T::Size);net.badSize.fetch_add(1);continue;}
         if(!signer.Authentic(wire)){row.Reject(T::Mac);net.badMac.fetch_add(1);continue;}
         if(bytes==RulesWireBytes) {

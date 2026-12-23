@@ -7,7 +7,9 @@ from pathlib import Path
 
 def main(exe, output):
     output.mkdir(exist_ok=True, parents=True)
+    subprocess.run([exe, "startup-defaults", Path(__file__).resolve().parents[1]], check=True)
     matrix = {}
+    # Isolate timing and lookup. Either human motion path can change the human playback clock.
     for timing in ("newest", "matched"):
         for lookup in ("strict", "stock"):
             ini = output / f"{timing}-{lookup}.ini"

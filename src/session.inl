@@ -628,7 +628,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 return bound||scoreLease.Allows(kept,now)?kept:scoreboard::Room{};
             };
             auto scoring=scoreRoom();
-            auto extra=[&](std::span<const std::uint8_t> wire,const sockaddr_in& from){
+            auto extra=[&](std::span<const std::uint8_t> wire,const sockaddr_in& from,std::uint64_t readAt){
                 if(scoreboard::Marker(wire)){
                     scoreboard::Packet packet;
                     if(scoring&&scoreboard::Decode(*signer,wire,packet)&&scoring==packet.room)scoreboard::ledger.Receive(packet);
@@ -636,9 +636,11 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 }
                 if(world_resources::Receive(*signer,wire))return true;
                 if(world_resources::loot::Receive(*signer,wire))return true;
-                return arcade::arrivals.Receive(*signer,wire,now)||theater::arrivals.Receive(*signer,wire,now)||scaling.Receive(*signer,wire,now)||guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
+                if(arcade::arrivals.Receive(*signer,wire,now,readAt,enemies::scopeVersion.load()))return true;
+                return theater::arrivals.Receive(*signer,wire,now)||scaling.Receive(*signer,wire,now)||guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
             };
             Pump(udp,*signer,peer,*session,role==Role::Join?&hooks.latch:nullptr,counters,now,run.live,cache.Now(),fresh,send,progress,offer.get(),rules,&enemies::book,nullptr,extra);
+            arcade::arrivals.ProcessedThrough(udp.ProcessedThrough());
             enemies::Link(*session,now,run.live);guest_combat::Link(now);
             linkScaling();scaling.SendDue(*signer,now,send);
             const auto link=enemies::channel.Raw();
@@ -655,12 +657,14 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                     theater::arrivals.SendDue(*signer,now,send);
                 }
             }else theater::arrivals.Link({},0,false,1,0,true);
-            if(bossSession&&boss_rooms::Uses(bossMap,boss_rooms::Arrivals::Original)&&link.Fresh(now)&&
-               arcade::installed&&expiry&&attempt){
-                const bool open=!actors::departing&&encounter_outcome::journal.OpenForBirths(link.run,bossMap,attempt);
+            if(bossSession&&boss_rooms::Uses(bossMap,boss_rooms::Arrivals::Original)&&arcade::installed&&attempt){
+                // Keep the attempt identifiable during a gap. A zero lease
+                // allows local list selection but no traffic or pairing.
+                const bool current=link.Fresh(now)&&expiry;
+                const bool open=current&&!actors::departing&&encounter_outcome::journal.OpenForBirths(link.run,bossMap,attempt);
                 arcade::arrivals.Link({link.hostBoot,link.joinBoot,link.run,link.encounter},enemies::scopeVersion.load(),
-                    attempt,link.host,open?expiry:0,!open&&encounter_outcome::journal.ScoreToken(link.run)!=0);
-                arcade::arrivals.SendDue(*signer,now,send);
+                    attempt,link.host,open?expiry:0,current&&!open&&encounter_outcome::journal.ScoreToken(link.run)!=0);
+                if(open)arcade::arrivals.SendDue(*signer,now,send);
             }else arcade::arrivals.Link();
             scoring=scoreRoom();
             if(scoring&&peer.Ready()&&scoreboard::ledger.View().capable&&session->PeerPresent(now)){

@@ -96,7 +96,7 @@ inline void Run(){
     auto ini=std::filesystem::absolute("build/human-clip-lookup-test.ini");
     const auto option=[&](const wchar_t* v,bool expected){
         Require(WritePrivateProfileStringW(L"NoReturnCoop",L"HumanClipLookup",v,ini.c_str())!=0,"write offline lookup option");
-        hc::ReadLookupOption(ini.c_str());Require(hc::stockMode.load()==expected,"lookup defaults to stock and respects explicit modes");
+        hc::ReadLookupOption(ini.c_str());Require(hc::stockMode.load()==expected,"missing lookup selects stock and explicit non-stock values select strict");
     };
     option(L"stock",true);option(nullptr,true);option(L"strict",false);option(L"stock-extra",false);
     const auto path=std::filesystem::path(__FILE__).parent_path()/"fixtures/human-clip-operands.tsv";

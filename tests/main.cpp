@@ -816,7 +816,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
             // The two real processes finish their local checks on different ticks.
             // Publish the host fixture NPC ID only after its own assertions pass.
             if(!guest&&sawPeerInFight&&entryWaitVerified&&enemy.Complete()&&npcPose.Complete()&&victimCommands.Complete()&&meleeSelector->Complete()&&hubItems&&encounterItems)pr.spawn=enemy.Id();
-            auto hit=[&](std::span<const std::uint8_t> b,const sockaddr_in& from){return meleeSelector->Receive(b,from,peer,now)||victimCommands.Receive(b,from,peer,now)||enemy.ReceiveHits(b,now)||npcPose.Receive(b,from,peer,now);};
+            auto hit=[&](std::span<const std::uint8_t> b,const sockaddr_in& from,std::uint64_t){return meleeSelector->Receive(b,from,peer,now)||victimCommands.Receive(b,from,peer,now)||enemy.ReceiveHits(b,now)||npcPose.Receive(b,from,peer,now);};
             ej::Pump(udp,*signer,peer,session,guest?&hooks.latch:nullptr,net,now,live,live?run.state:ej::BoardState{},
                      fresh,tx,pr,offer?&*offer:nullptr,rules,&enemy.book,nullptr,hit);
             enemy.TransmitHits(now,tx);npcPose.Send(now,tx);victimCommands.Send(now,tx);meleeSelector->Send(now,tx);
@@ -1340,6 +1340,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "physical_participant_fixture.hpp"
 #include "crash_reports.hpp"
 #include "coop_profile.hpp"
+#include "startup_defaults.hpp"
 #include "exit_reasons.hpp"
 #include "victim_camera_checks.hpp"
 
@@ -1751,6 +1752,7 @@ int main(int argc,char** argv){
         if(argc==5&&std::string_view(argv[1])=="limb-replay"){limb_loss_tests::Replay(argv[2],argv[3],argv[4]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="combined-writer"){combined_writer_tests::Run(std::string_view(argv[2])=="human",argv[3]);return 0;}
+        if(argc==3&&std::string_view(argv[1])=="startup-defaults"){startup_defaults_tests::Run(argv[2]);return 0;}
         if(argc==3&&std::string_view(argv[1])=="combined-replay"){CombinedReplay(std::filesystem::absolute(argv[2]));return 0;}
         if(argc==3&&std::string_view(argv[1])=="rescue-status-size"){rescue_status_size_tests::Run(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="human-grab-death"){r44_death_tests::Units();r44_death_tests::HumanGrabArchive();return 0;}

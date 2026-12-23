@@ -837,3 +837,4 @@ PASS r608 late backpack read pauses placement, resumes without cycling for 100 m
 PASS r608 confirmed second backpack open survives a missed read and resumes placement without cycling
 PASS r608 ordinary leave after a missed read keeps the same backpack open until the next display
 PASS r608 failed loose-only second open waits 100 ms of signed time after a missed read
+PASS startup defaults agree for absent and shipped profiles and respect individual overrides
