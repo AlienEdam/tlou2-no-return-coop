@@ -6,6 +6,10 @@ inline void ArcadeBranch(Code c,unsigned pc,unsigned reg){
     c.Event(arcade::Select,31,{30,reg});
     const auto stock=c.JumpTo(IfNot,31);
     c.Op(U16,32,arcade::Unlocked);c.Op(Equal,reg,31,32);
+    // Both replies choose the same array. Keep the original reply in r31 for Begin.
+    const auto unlocked=c.JumpTo(If,reg);
+    c.Op(U16,32,arcade::LocalOnly|arcade::Unlocked);c.Op(Equal,reg,31,32);
+    c.Here(unlocked);
     c.Here(stock);c.Resume(pc,branch);
 }
 inline bool ArcadeScript(Code c,Edit edit){

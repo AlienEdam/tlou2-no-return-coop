@@ -12,6 +12,8 @@ constexpr Id Select=Sid("nr-arcade-select"),Gate=Sid("nr-arcade-gate"),Begin=Sid
              Before=Sid("nr-arcade-before"),Append=Sid("nr-arcade-append");
 inline std::atomic<bool> installed{};
 enum Branch : unsigned {Unknown,Locked,Unlocked};
+// Only the script reply carries this flag. Begin requires an unflagged choice.
+constexpr unsigned LocalOnly=4;
 enum Action : unsigned {Stock,Track,Wait,Skip};
 constexpr unsigned Max=6;
 struct Member {
@@ -144,14 +146,16 @@ struct State {
         const unsigned i=Source(source);
         if(i&&!refused[i])refused[i]=why;
     }
+    // The signed branch belongs to the attempt. Losing permission to pair
+    // does not undo it. Before the peer echo a host choice is only a proposal.
+    Branch Agreed()const{return !closed&&peerAt?plan.branch:Unknown;}
     Branch Choose(bool unlocked,Id now){
-        if(!Active(now)||fallback)return Unknown;
-        if(host){
+        if(host&&Active(now)&&!fallback){
             const auto selected=unlocked?Unlocked:Locked;
-            if(plan.branch&&plan.branch!=selected){Stop("host branch changed");return Unknown;}
-            plan.branch=selected;
+            if(Agreed()&&plan.branch!=selected)Stop("host branch changed");
+            else if(!peerAt||Ready(now))plan.branch=selected;
         }
-        return Ready(now)?plan.branch:Unknown;
+        return Agreed();
     }
     // A guest can have different HP, timer and save data. Its transition
     // follows the host's first result for this wave, never its own threshold.
@@ -162,6 +166,13 @@ struct State {
         return here.scope&&scope==here.scope&&attempt==here.attempt&&host==here.hosting&&
                here.node==boss_rooms::Boss&&here.sub==boss_rooms::Arcade&&
                room==Room{here.host,here.guest,here.run,here.encounter};
+    }
+    Id SelectList(const boss_infected::Room& here,bool current,bool unlocked,Id now){
+        if(!Matches(here))return Unknown;
+        const auto branch=current?Choose(unlocked,now):Agreed();
+        if(!branch)return Unknown;
+        // Recovery before Begin must not promote a local-only selection.
+        return current&&Ready(now)?unsigned(branch):(LocalOnly|branch);
     }
     Id BeginWave(const boss_infected::Room& here,bool current,Id wave,Id mode,Id selected,Id now){
         if(!Matches(here))return 0;

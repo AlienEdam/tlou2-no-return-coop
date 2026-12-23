@@ -229,6 +229,122 @@ inline void Timing(std::ostream* out=nullptr){
         }
     }
     std::puts("PASS r793 Arcade 16 save and receipt orders at 0/1/16/32 ms, bound list and Begin, short list and expiry");
+
+    // Host Select sees the old link. Refresh that same link either immediately
+    // before Begin or after it. Even a local wave uses the signed list.
+    for(unsigned age:{499u,500u,501u,516u,550u,575u})for(bool renew:{false,true})
+    for(auto branch:{ar::Locked,ar::Unlocked})for(bool local:{false,true})for(unsigned wave=0;wave<3;++wave){
+        const bool unlockedHost=branch==ar::Unlocked;
+        ar::Channel h,g;
+        h.Link(room,19,12,true,30000);g.Link(room,39,42,false,30000);
+        h.SendDue(signer,9800,[&](const auto& wire){g.Receive(signer,wire,9800);});
+        Check(g.With([&](auto& s){return !s.SelectList(guest,true,local,9800);}),"beacon leaves the local save");
+        g.SendDue(signer,9900,[&](const auto& wire){h.Receive(signer,wire,9900);});
+        ar::Plan prior{branch};
+        for(unsigned w=0;w<wave;++w)for(unsigned i=0;i<ar::Width(branch,w);++i)
+            Check(prior.Push(prior.Next()),"prior waves");
+        const Id hostThreshold=h.With([&](auto& s){
+            const auto choice=s.SelectList(host,true,unlockedHost,9900);
+            if(wave)s.local=s.plan=prior;
+            return choice;
+        });
+        if(wave)g.With([&](auto& s){s.local=prior;});
+        auto publish=[&](Id now){
+            g.SendDue(signer,now,[&](const auto& wire){h.Receive(signer,wire,now);});
+            h.SendDue(signer,now,[&](const auto& wire){g.Receive(signer,wire,now);});
+            Check(g.With([&](const auto& s){return s.peerAt==now&&s.plan.branch==branch;}),"signed host branch");
+        };
+        publish(10000);
+        const Id guestThreshold=g.With([&](auto& s){return s.SelectList(guest,true,local,10000);});
+        Check(hostThreshold==branch&&guestThreshold==branch,"agreed threshold");
+        nr_enemy::Link link{room.host,room.guest,6,1,10000,true,true,true};
+        const Id tick=10000+age;
+        Check(!g.With([&](const auto& s){return s.Trigger(wave,true,tick);}),"guest waits for result or fallback");
+        const Id hs=h.With([&](auto& s)->Id{
+            Check(s.Trigger(wave,true,tick)&&!s.fallback,"host passes original trigger");
+            return wave<2?s.SelectList(host,link.Fresh(tick),unlockedHost,tick):0;
+        });
+        if(renew)link.at=tick;
+        const Id ht=h.With([&](auto& s){return s.BeginWave(host,link.Fresh(tick),wave,4,hs,tick);});
+        const bool fallback=age>500&&(!renew||wave<2);
+        Check(ht==(fallback?0u:host.scope),"stale list cannot become tracked on recovery");
+        Id first{},second{};
+        if(ht)first=h.With([&](auto& s){return commit(s,ht,tick);});
+        publish(10600);
+        const bool go=g.With([&](const auto& s){
+            Check(s.fallback==fallback&&s.plan.count==prior.count+unsigned(!fallback),"same prefix or first result");
+            return s.Trigger(wave,true,10600);
+        });
+        const Id gs=g.With([&](auto& s)->Id{return wave<2?s.SelectList(guest,true,local,10600):0;});
+        const Id gt=g.With([&](auto& s){return s.BeginWave(guest,true,wave,4,gs,10600);});
+        const Id expected=wave==2?0u:(unsigned(branch)|(fallback?ar::LocalOnly:0u));
+        Check(go&&gs==expected&&hs==expected&&gt==(fallback?0u:guest.scope),"first recovered packet preserves both lists");
+        if(gt)Check(g.With([&](auto& s){return commit(s,gt,10600);})==first,"first result");
+        if(ht&&ar::Width(branch,wave)==2)second=h.With([&](auto& s){return commit(s,ht,tick+1500);});
+        publish(12100);
+        if(second)Check(g.With([&](auto& s){return commit(s,gt,12100);})==second,"second result");
+        const Id hostTimer=h.With([&](auto& s){return s.SelectList(host,true,unlockedHost,13575);});
+        const Id guestTimer=g.With([&](auto& s){return s.SelectList(guest,true,local,13600);});
+        Check(hostTimer==guestTimer&&guestTimer==(unsigned(branch)|(fallback?ar::LocalOnly:0u)),"cooldown after repeat");
+        for(auto* seat:{&h,&g})seat->With([&](auto& s){
+            Check(s.fallback==fallback&&!s.armed.source&&s.local.count==prior.count+(fallback?0:ar::Width(branch,wave)),
+                  "no pairing on fallback");
+        });
+        if(out)*out<<"B3 "<<age<<' '<<renew<<' '<<unlockedHost<<' '<<local<<' '<<wave<<' '<<go<<' '
+                   <<hostThreshold<<' '<<hs<<' '<<ht<<' '<<hostTimer<<' '<<guestThreshold<<' '<<gs<<' '<<gt<<' '
+                   <<guestTimer<<' '<<first<<' '<<second<<'\n';
+    }
+    std::puts("PASS r793 Arcade 144 recovery schedules at 499/500/501/516/550/575 ms, both orders, all saves and waves");
+
+    for(auto branch:{ar::Locked,ar::Unlocked}){
+        const bool local=branch==ar::Locked;
+        auto h=Seat(true);
+        Check(!h.SelectList(host,true,!local,100)&&!h.SelectList(host,false,local,101),"no echo, no override");
+        Check(h.Receive({room,1,false,false,{},guestEpoch,hostEpoch},102)&&
+              h.Choose(local,103)==branch&&h.fallback&&!h.Start(0,103),"changed save cannot replace agreed branch");
+        ar::Channel g;
+        g.Link(room,39,42,false,30000);
+        auto update=[&](Id serial,Id now){
+            g.Receive(signer,ar::Encode(signer,{room,serial,true,false,{branch},hostEpoch,guestEpoch}),now);
+        };
+        update(1,100);
+        const Id choice=unsigned(branch)|ar::LocalOnly;
+        g.With([&](auto& s){
+            Check(s.SelectList(guest,true,local,1899)==branch&&s.SelectList(guest,true,local,1900)==choice&&
+                  !s.fallback,"expiry keeps the list without granting a token or stopping a timer");
+        });
+        update(2,1901);
+        g.With([&](auto& s){
+            Check(!s.BeginWave(guest,true,0,4,choice,1901)&&s.fallback,"late receipt cannot promote a local list");
+        });
+        g.Link();
+        g.With([&](auto& s){
+            Check(s.SelectList(guest,false,local,4000)==choice,"temporary room gap keeps the list");
+            for(unsigned change=0;change<9;++change){
+                auto here=guest;
+                switch(change){
+                case 0:++here.scope;break;case 1:++here.attempt;break;case 2:++here.host;break;case 3:++here.guest;break;
+                case 4:++here.run;break;case 5:++here.encounter;break;case 6:here.hosting=true;break;
+                case 7:here.node=br::Assault;break;default:here.sub=br::Theater;
+                }
+                Check(!s.SelectList(here,false,local,4000),"wrong identity cannot inherit the agreed list");
+            }
+        });
+        g.Link(room,39,42,false,30000);update(3,4001);
+        g.With([&](auto& s){
+            for(unsigned wave=0;wave<3;++wave){
+                const auto selected=wave<2?s.SelectList(guest,true,local,4001):0;
+                Check(selected==(wave<2?choice:0)&&!s.BeginWave(guest,true,wave,4,selected,4001)&&
+                      !s.local.count&&!s.armed.source,"later waves retain the list without restarting pairing");
+            }
+        });
+        g.Link(room,39,42,false,30000,true);
+        Check(g.With([&](auto& s){return !s.SelectList(guest,false,local,4002);}),"closed attempt");
+        g.Link(room,39,43,false,30000);update(4,4003);
+        auto next=guest;++next.attempt;
+        Check(g.With([&](auto& s){return !s.SelectList(next,true,local,4003);}),"new attempt uses its local save");
+    }
+    std::puts("PASS r793 Arcade agreed list survives fallback and expiry, no early override, pairing or attempt leak");
 }
 
 inline void Refusals(){

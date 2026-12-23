@@ -138,11 +138,13 @@ class TimedArcade(Arcade):
         self.fields[WAVE] = wave
         self.go, self.selected, self.token = go, selected, token
         self.results = [entity for entity in (first, second) if entity]
-        self.events = []
+        self.events, self.cooldowns = [], []
         if wave == 2:
             self.ordinals[sid(R1)] = 1
 
     def call(self, name, args):
+        if name == sid("start-timer"):
+            self.cooldowns.append(args[1])
         if name == sid("send-event"):
             cmd, *a = args
             wave = self.fields[WAVE]
@@ -151,7 +153,7 @@ class TimedArcade(Arcade):
                 return self.go if self.guest else a[1]
             self.events.append(cmd)
             if cmd == sid("nr-arcade-select"):
-                assert wave == 0 and a == [4, self.local]
+                assert a == [4, self.local]
                 return self.selected
             if cmd == sid("nr-arcade-begin"):
                 assert a == [wave, 4, self.selected]
@@ -167,34 +169,72 @@ class TimedArcade(Arcade):
             return 1
         return super().call(name, args)
 
-    def replay(self, trigger, loop):
+    def replay(self, trigger, loop, recovery=None):
         wave = self.fields[WAVE]
-        self.floats[THRESHOLD] = self.percent = .4 if wave == 2 else .95
+        if recovery:
+            select, threshold_choice, timer, timer_choice = recovery
+            self.selected, member_choice = threshold_choice, self.selected
+            self.run(select, 0)
+            assert self.floats[THRESHOLD] == ((.85, .625, .4), (.95, .75, .4))[self.host][wave]
+            assert self.events == ([sid("nr-arcade-select")] if wave < 2 else [])
+            self.events.clear()
+            self.selected = member_choice
+            self.percent = (.80, .60, .40)[wave]
+            if self.guest:
+                # Both timers are off. The first result or fallback arrives at 10600.
+                recovered = self.go
+                self.timer, self.go = False, False
+                self.run(trigger, 0)
+                assert not self.transitions
+                self.go = recovered
+        else:
+            self.floats[THRESHOLD] = self.percent = .4 if wave == 2 else .95
         if not self.guest:
             self.timer = True
             self.run(trigger, 0)
             assert not self.transitions
-        self.timer = self.guest and wave == 0
+        self.timer = not recovery and self.guest and wave == 0
         self.run(trigger, 0)
         assert self.transitions == 1
         self.reg[31] = 99  # No save lookup in wave three.
         self.run(loop, 0)
         expected = []
-        events = ["select", "begin"] if wave == 0 else ["begin"]
+        events = ["select", "begin"] if wave < 2 else ["begin"]
         for source in LISTS[self.host][wave]:
             entity = sid(f"{source}-{int(wave == 2 and source == R1)}")
             expected.extend([("spawn", sid(source), entity), ("drop", entity),
                              ("zone", entity), ("append", entity), ("wait", 1.5)])
             if self.token:
                 events.extend(["before", "append"])
+        if recovery:
+            self.selected = timer_choice
+            self.run(timer, 0)
+            assert self.cooldowns == [12. if self.host else 22.]
+            assert not self.frames and self.fields[COUNT] == len(LISTS[self.host][wave])
+            events.append("select")
         assert self.events == [sid("nr-arcade-" + event) for event in events]
         assert self.calls == expected and self.recorded == self.results
         assert self.arrays[LIVE] == [row[2] for row in expected if row[0] == "spawn"]
 
 
-def timing(executable, trigger, loop):
+def recovery_pair(row, select, trigger, loop, timer):
+    age, renew, host, local, wave, go, hp, hs, ht, hc, gp, gs, gt, gc, first, second = row
+    fallback = age > 500 and (not renew or wave < 2)
+    assert go and (ht, gt) == ((0, 0) if fallback else (19, 39))
+    seats = []
+    for guest, save, threshold, choice, token, cooldown in (
+            (False, host, hp, hs, ht, hc), (True, local, gp, gs, gt, gc)):
+        vm = TimedArcade(wave, host, save, guest, go, choice, token, first, second)
+        vm.replay(trigger, loop, (select, threshold, timer, cooldown))
+        assert len(vm.recorded) == (0 if fallback else len(LISTS[host][wave]))
+        seats.append(vm)
+    assert seats[0].calls == seats[1].calls
+    return seats
+
+
+def timing(executable, select, trigger, loop, timer):
     output = subprocess.check_output([executable, "arcade-timing"], text=True)
-    ages, orders = [], []
+    ages, orders, recovery = [], [], []
     for line in output.splitlines():
         if line.startswith("B1 "):
             age, host_token, go, guest_token, first, second = map(int, line.split()[1:])
@@ -205,9 +245,16 @@ def timing(executable, trigger, loop):
             host, local, delta, go, choice, token, first, second = map(int, line.split()[1:])
             orders.append((host, local, delta))
             TimedArcade(0, host, local, True, go, choice, token, first, second).replay(trigger, loop)
+        elif line.startswith("B3 "):
+            row = tuple(map(int, line.split()[1:]))
+            recovery.append(row[:5])
+            recovery_pair(row, select, trigger, loop, timer)
     assert ages == [499, 500, 501, 550, 575]
     assert orders == [(h, g, d) for h in (0, 1) for g in (0, 1) for d in (0, 1, 16, 32)]
     print("PASS r793 Arcade 10 final-wave and 16 first-wave VM replays with C++ replies and exact side effects")
+    assert recovery == [(a, r, h, g, w) for a in (499, 500, 501, 516, 550, 575) for r in (0, 1)
+                        for h in (0, 1) for g in (0, 1) for w in range(3)]
+    print("PASS r793 Arcade 144 recovery pairs, exact spawn IDs, drops, zones, appends, waits and cooldowns")
 
 
 def check(directory, executable=None):
@@ -260,7 +307,7 @@ def check(directory, executable=None):
                     assert v.frames == (sum(counts.values()) if guest else 0)
                     cases += 1
     print(f"PASS r793 Arcade {cases} compiled VM cases, thresholds, timers, opposite saves, death during wait and stock calls")
-    timing(executable or Path(__file__).resolve().parents[1] / "build/standalone-tests.exe", trigger, loop)
+    timing(executable or Path(__file__).resolve().parents[1] / "build/standalone-tests.exe", select, trigger, loop, timer)
 
 
 if __name__ == "__main__":

@@ -36,15 +36,22 @@ inline std::uint64_t ArcadeEvent(std::span<const std::uint64_t> a,std::uint64_t 
     const auto cmd=a[0];
     const auto link=channel.Raw();
     const auto room=ArcadeRoom(link,now);
-    if(cmd==Begin&&a.size()==4){
+    const bool selecting=cmd==Select&&a.size()==3&&a[1]==4&&a[2]<=1;
+    if(selecting||(cmd==Begin&&a.size()==4)){
         auto origin=room;
-        if(!room.scope&&link.host){
-            // Identity alone may retire this host attempt, never authorize a birth.
+        if(!room.scope&&(selecting||link.host)){
+            // Identity alone can recall a list or retire a host attempt, never authorize a birth.
             const auto scope=scopeVersion.load();
             std::lock_guard guard(native_join::shared.mutex);
-            origin={scope,link.hostBoot,link.joinBoot,boss_rooms::Arcade,link.run,link.encounter,true,
+            origin={scope,link.hostBoot,link.joinBoot,boss_rooms::Arcade,link.run,link.encounter,link.host,
                     boss_rooms::Boss,native_join::shared.flow.Attempt()};
+            if(selecting){
+                const auto place=boss_infected::current.load();
+                if(native_join::practiceProfile||!arcade::installed||
+                   (place.start&&place!=boss_infected::Encounter{origin.node,origin.sub,origin.attempt,origin.run}))return 0;
+            }
         }
+        if(selecting)return arrivals.With([&](State& s){return s.SelectList(origin,room.scope!=0,a[2]!=0,now);});
         return arrivals.With([&](State& s){return s.BeginWave(origin,room.scope!=0,a[1],a[2],a[3],now);});
     }
     const bool current=arrivals.With([&](const State& s){return s.Matches(room);});
@@ -59,7 +66,6 @@ inline std::uint64_t ArcadeEvent(std::span<const std::uint64_t> a,std::uint64_t 
         return arrivals.With([&](State& s)->std::uint64_t{
             if(!s.Matches(room))return cmd==Gate&&a[2];
             if(cmd==Gate)return a[1]>2?a[2]!=0:s.Trigger(unsigned(a[1]),a[2]!=0,now);
-            if(cmd==Select&&a[1]==4&&a[2]<=1)return s.Choose(a[2]!=0,now);
             s.Stop("invalid mode or branch");return 0;
         });
     }
