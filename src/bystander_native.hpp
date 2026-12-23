@@ -798,10 +798,18 @@ inline std::string Status(){
        <<"}"<<VictimHoldStatus()<<",\"finisherRelease\":"<<finisher_release::measurements.Status()
        <<",\"handbacks\":"<<handbacks.Status()<<",\"phaseEvidence\":"<<phases<<'}';return out.str();
 }
+inline bool LosingCopy(Id scope,const Stage& stage,mem::Handle handle){
+    if(stage.victim!=1||!pair_direction::channel.Active(scope))return false;
+    const auto& t=stage.target;
+    const bool host=guest_combat::activeHost.load();
+    return pair_direction::channel.Current(scope).Find(scope,host,{t.spawner,t.occurrence,t.guest,t.host},
+        GetTickCount64(),handle.generation,handle.slot)!=nullptr;
+}
 inline bool ReturnBodyAlive(const ReturnLocator& slot){
     const bool copy=slot.destination==Destination::PlayerStream;
     const guest_combat::Actor actor{slot.handle,slot.entity};
     if(!combat::Bound(actor,slot.body,copy))return false;
+    if(!copy&&LosingCopy(slot.scope,slot.provenance,slot.handle))return false;
     if(copy){
         tw_player_root_owner::Health life{};
         return tw_player_root_owner::HasLife(slot.body,life);
@@ -814,6 +822,8 @@ inline bool ReturnBodyAlive(const ReturnLocator& slot){
 inline void ArmReturn(Id scope,const Stage& stage,Id wire,const guest_combat::Actor& actor,std::uintptr_t body,Destination to,const std::optional<Pose>& committed={},float phase=-1.f,Id clip=0,bool clickerEscape=false,Id fendOffThrough=0,const std::optional<finisher_release::End>& finisher={}){
     ReturnLocator slot{scope,stage.action,stage.stage,actor.id,body,actor.handle,to};
     slot.wire=wire;slot.provenance=stage;slot.finisher=finisher;
+    if(const auto prior=drawing.load();prior&&prior->scope==scope&&prior->action==stage.action&&
+       prior->stage.target==stage.target)slot.before=WriterName(prior->writer);
     if(clickerEscape&&to==Destination::RunnerAI&&stage.victim==0&&!StandingVictimPair(stage)&&infected_archetype::Clicker(stage.target.spawner))
         slot.escape.emplace();
     if(!ReturnBodyAlive(slot))return;
@@ -1221,12 +1231,32 @@ inline bool ObserveGrabSuccessor(const clips::Script& game,const nr_enemy::Link&
 #include "grab_observer.inl"
 inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scope,Id now,Received row){
     auto& f=row.frame;auto& s=f.move;
+    const auto liveLease=drawing.load();
+    if(StaleRelease(liveLease.get(),scope,f)){current.reset();return;}
     auto& observedGrab=pd::grabPlayback;
     if(observedGrab.pending.scope==scope&&!observedGrab.pending.closed&&observedGrab.pending.Superseded(f))
         EndGrabLayer(game,observedGrab,"paired frame ended or changed");
     if(f.measurementOnly){
         if(f.released)current.reset();
         return;
+    }
+    if(!f.released&&s.victim==1&&pair_direction::channel.Active(scope)){
+        const auto view=enemies::book.TrialView(s.target.spawner,s.target.occurrence);
+        const auto local=link.host?s.target.host:s.target.guest;
+        if(view.key.id==local&&view.peerId==(link.host?s.target.guest:s.target.host)){
+            const auto binding=enemies::Resolve(game.context,view.key);
+            const auto actor=guest_combat::Identify(binding.actor);
+            if(actor.id==local&&actor.handle.generation==binding.generation&&actor.Matches(binding.actor)&&
+               pair_direction::channel.Current(scope).BlocksCopy(scope,link.host,
+                   {s.target.spawner,s.target.occurrence,s.target.guest,s.target.host},now,
+                   binding.generation,actor.handle.slot,view.key.book)){
+                handbacks.Cancel(binding.actor);
+                if(active.scope==scope&&active.stage.target==s.target)Drop(game,true);
+                if(liveLease&&liveLease->scope==scope&&liveLease->stage.target==s.target)Unpublish();
+                Journal(now,f,"local pair owns shared root",Clock(row,now),0,{},"local physical selection committed");
+                return;
+            }
+        }
     }
     if(watchRunnerFinish)watchRunnerFinish(game.context,link,scope,now,f,false);
     ObserveClickerStrike(game,link,scope,now,f);
@@ -1503,8 +1533,12 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                 if(living&&standingExit&&(prior->roles&2)){
                     const auto endRoot=escapeEnd(1);
                     if(endRoot)++escapeEndAnchors;
+                    // On release prefer the rig that was actually displayed to
+                    // either the incoming END root or an earlier placement request.
+                    Pose visible{};
+                    const auto origin=Displayed(pair.defender,prior->infected,visible)?std::optional{visible}:endRoot;
                     ArmReturn(scope,s,f.sequence,pair.defender,prior->infected,Destination::RunnerAI,
-                        endRoot?endRoot:standing?std::nullopt:placed.locator[1],layers[1]>=0?layers[1]:placed.phase[1],placed.clip[1],placedSignedExit);
+                        origin,layers[1]>=0?layers[1]:placed.phase[1],placed.clip[1],placedSignedExit);
                 }
                 else if(!living)handbacks.Cancel(prior->infected);
             }else FadeActive(game,false);

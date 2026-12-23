@@ -78,7 +78,9 @@ inline Owner Registered(Id body,bool host,rows::Process* action=nullptr,bool* gr
                !native::Read(definition,name)||!native::Read(definition+0x10,type))return {};
             if(type==r28_grab::GrabType||r28_grab::Holds(r28_grab::Classify(name))){
                 if(grabbed)*grabbed=true;
-                if(patient&&deadly_bite::SupportedHold(enemies::scopeVersion.load(),name))
+                if(action)*action=seen.action;
+                if(patient&&(deadly_bite::SupportedHold(enemies::scopeVersion.load(),name)||
+                   (InfectedHealthTarget(native::game,body)&&r28_grab::Holds(r28_grab::Classify(name)))))
                     *patient=host==(i==0)?Owner::Host:Owner::Guest;
                 return Owner::Unknown;
             }
@@ -118,7 +120,7 @@ inline Decision PairedFloor(Id body,Owner cause){
     return {owner,cause,outside,grabbed};
 }
 inline bool OutsideGrab(Id body,bool attackerHost){
-    if(!body||!grab_replay::StandingShared(enemies::scopeVersion.load()))return false;
+    if(!body)return false;
     const auto d=PairedFloor(body,attackerHost?Owner::Host:Owner::Guest);
     return d.grabbed&&d.outside;
 }
@@ -138,6 +140,9 @@ inline bool OtherPlayer(Id body,native::Handle source,const char* path){
         const auto actor=Identify(body);
         if(!actor.id||enemies::applyingHostHealth==actor.id)return false;
         if(!Admitted(actor))return false;
+        if(Paired(d.owner)&&d.owner!=cause&&InfectedHealthTarget(native::game,body)){
+            Trace(actor.id,d,path,"registered partner reaction");return true;
+        }
         const auto owner=enemies::book.HostPartner(actor.id,GetTickCount64());
         d={owner,cause,Paired(owner)&&owner!=cause&&d.owner!=cause};
     }
@@ -249,8 +254,14 @@ struct DeathSlot {
     MeleeDeath value{};
 };
 inline std::array<DeathSlot,encounter_join::MaxEnemies> deaths;
+// A registered patient identifies whose fight is protected, never an attacker.
+inline Owner ProtectedPartner(Id body,bool host,rows::Process* action=nullptr){
+    Owner patient{};
+    const auto owner=Registered(body,host,action,nullptr,&patient);
+    return Paired(patient)?patient:owner;
+}
 inline Owner Partner(Id body,Id id,Id now,rows::Process& action){
-    const auto local=Registered(body,false,&action);
+    const auto local=ProtectedPartner(body,false,&action);
     return Paired(local)&&local==enemies::book.HostPartner(id,now)?local:Owner::Unknown;
 }
 inline bool SameLife(const MeleeDeath& d,const Actor& actor,encounter_join::EnemyBook::GuestLife life){
@@ -324,9 +335,7 @@ struct GuestStrike {
 // Only an active matching pair can start a hold. Once lost, neither a
 // reconnect nor a second action can extend the original 1.5 second wait.
 inline bool Waiting(MeleeDeath& d,encounter_join::EnemyBook::GuestLife life,Id body,Owner owner,Id expiry,Id now){
-    bool grabbed{};
-    const auto local=Registered(body,false,nullptr,&grabbed);
-    if(grabbed)return false;
+    const auto local=ProtectedPartner(body,false);
     if(!d.waitAt&&life==d.life&&local==d.owner){
         if(owner==d.owner){
             d.expiry=expiry;

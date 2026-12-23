@@ -73,6 +73,7 @@ struct NativeRootEdge {
     bool Take(std::uintptr_t body){const bool edge=held&&held==body;held=0;return edge;}
 };
 inline bool (*scopeLive)(Id){};
+inline bool (*losingCopy)(Id,const Stage&,mem::Handle){};
 enum class Destination { RunnerStream, RunnerAI, PlayerStream };
 struct FendOffDraw {
     Pose pose{};
@@ -95,6 +96,15 @@ struct GrabReturnView {
     Pose pose{};
     bool operator==(const GrabReturnView&)const=default;
 };
+inline const char* WriterName(Writer w){
+    return w==Writer::Authored?"authored pair":w==Writer::OwnerStream?"signed root":"native action";
+}
+// Refuse late ENDs before they can drop a newer stage or fade its layers.
+inline bool StaleRelease(const Lease* live,Id scope,const Frame& end){
+    if(!live||!end.released||live->scope!=scope)return false;
+    return live->action!=end.move.action||live->stage.target!=end.move.target||
+        live->stage.stage>end.move.stage||live->wire>=end.sequence;
+}
 struct ReturnLocator {
     Id scope{},action{},stage{},entity{};
     std::uintptr_t body{};
@@ -110,6 +120,8 @@ struct ReturnLocator {
     std::optional<ClickerEscapeOffset> escape{};
     std::optional<FendOffDraw> fendOff{};
     std::optional<finisher_release::End> finisher{};
+    const char* before{"native action"};
+    const char* after{"unobserved"};
 };
 inline double UptimeMs(){return static_cast<double>(GetTickCount64());}
 inline void WriteStage(std::ostream& out,const Stage& s,Id wire){
@@ -146,6 +158,8 @@ class Handbacks {
         mem::Handle handle{};
         Pose from{},shown{};
         float exitPhase{-1.f};Id clip{};
+        const char* before{};
+        const char* after{};
     };
     std::mutex lock_;
     std::vector<ReturnLocator> slots_;
@@ -158,7 +172,7 @@ class Handbacks {
         journal_[records_++%journal_.size()]={static_cast<Id>(now),s.scope,s.finisher?provenance.action:s.action,
             s.finisher?provenance.stage:s.stage,s.entity,s.destination,
             s.glide.metres,s.glide.degrees,s.glide.seconds,elapsed,static_cast<float>((std::max)(0.,now-s.armedMs)*.001),s.frames,event,
-            s.finisher?s.finisher->wire:s.wire,provenance,{},s.handle,s.glide.from,{},s.exitPhase,s.clip};
+            s.finisher?s.finisher->wire:s.wire,provenance,{},s.handle,s.glide.from,{},s.exitPhase,s.clip,s.before,s.after};
     }
 public:
     bool Armed()const{return armed_.load();}
@@ -204,8 +218,24 @@ public:
         });
         armed_.store(!slots_.empty());
     }
+    void Take(const Lease& lease){
+        if(!(lease.roles&2)||!Armed())return;
+        std::lock_guard guard(lock_);
+        std::erase_if(slots_,[&](auto& s){
+            if(s.body!=lease.infected||s.destination==Destination::PlayerStream)return false;
+            if(s.destination==Destination::RunnerStream&&s.scope==lease.scope&&s.action==lease.action&&
+               s.provenance.target==lease.stage.target&&s.handle==lease.infectedHandle&&s.entity==lease.enemyId)return false;
+            s.after=WriterName(lease.writer);Note(s,UptimeMs(),"new pair took body");return true;
+        });
+        armed_.store(!slots_.empty());
+    }
     void Arm(ReturnLocator slot,double now=UptimeMs()){
         std::lock_guard guard(lock_);
+        if(slot.wire&&slot.destination==Destination::RunnerAI)for(const auto& s:slots_){
+            if(s.scope==slot.scope&&s.entity==slot.entity&&s.handle==slot.handle&&s.wire>=slot.wire){
+                Note(slot,now,"stale return");return;
+            }
+        }
         // A released runner can still be gliding while another runner takes the copy.
         std::erase_if(slots_,[&](const auto& s){
             if(s.body!=slot.body&&s.scope==slot.scope&&mem::Resolve(s.handle)==s.body)return false;
@@ -239,6 +269,8 @@ public:
                 if(!s->waiting){Note(*s,now,"waiting for valid ordinary locator");s->waiting=true;}
                 return false;
             }
+            s->after=destination==Destination::RunnerAI?"ordinary navigation":
+                destination==Destination::RunnerStream?"signed root":"player stream";
             const bool first=!s->glide.sampled;
             if(s->fendOff&&s->fendOff->Follow(s->glide.from,target)){
                 if(now<=s->fendOff->through){
@@ -314,6 +346,7 @@ public:
                <<"\",\"destination\":\""<<dest<<"\",\"glideDistanceM\":"<<r.metres<<",\"angleDeg\":"<<r.degrees
                <<",\"glideWindowSeconds\":"<<r.seconds<<",\"glideDurationSeconds\":"<<r.elapsed
                <<",\"secondsSinceArm\":"<<r.sinceArm<<",\"frames\":"<<r.frames<<",\"event\":\""<<r.event<<'"';
+            out<<",\"writerBefore\":\""<<r.before<<"\",\"writerAfter\":\""<<r.after<<"\"";
             out<<",\"handbackClip\":"<<r.clip<<",\"handbackExitPhase\":";
             if(r.exitPhase>=0)out<<r.exitPhase;else out<<"null";
             WriteStage(out,r.provenance,r.wire);
@@ -366,6 +399,7 @@ inline void Unpublish(){
     if(observeLease)observeLease(nullptr);
 }
 inline void PublishLease(const Lease& l){
+    handbacks.Take(l);
     auto draw=std::make_shared<const Lease>(l);
     const auto enemy=(l.roles&2)?l.infected:0;
     const auto copy=l.writer==Writer::Authored&&(l.roles&1)?l.copy:0;
@@ -380,6 +414,7 @@ inline void PublishLease(const Lease& l){
 inline bool EnemyValid(const Lease& l){
     Id id{};
     return scopeLive&&scopeLive(l.scope)&&l.action!=localConflict.load()&&l.infected&&
+        (!losingCopy||!losingCopy(l.scope,l.stage,l.infectedHandle))&&
         mem::Resolve(l.infectedHandle)==l.infected&&mem::Read(l.infected+0xc0,id)&&
         l.enemyId==id&&l.infected!=mem::Player(0)&&l.infected!=mem::Player(1);
 }

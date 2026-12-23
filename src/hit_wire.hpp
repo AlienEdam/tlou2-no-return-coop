@@ -206,11 +206,52 @@ inline bool Decode(const Digest& key,Bytes w,Kind& kind,Event& e,unsigned& age){
 enum class Origin {Guest,Host};
 class Channel {
     struct Slot {Event event{};Time at{},sent{},due{};Kind kind{Kind::Request};bool busy{};Progress progress{};unsigned originAge{};
-        BulletOrigin origin{};bool dispatched{},healthSeen{};HealthChange pendingBulletHealth{};unsigned trace{};};
+        BulletOrigin origin{};bool dispatched{},healthSeen{};HealthChange pendingBulletHealth{};unsigned trace{};Time meleeIndex{};};
     struct Receipt {Event event{};Kind kind{Kind::Refused};unsigned trace{};};
     ReceiptTrace* trace_{};
     ReceiptTrace::Row* Trace(const Slot& s)const{return s.trace?trace_->Get(s.trace):nullptr;}
+    // Both channels retain the same join key even when verbose hit tracing is off.
+    // The two seats have independent serial counters. Only the receiver can
+    // report a native issue, readback or reaction decision.
+    struct Contact {
+        ReceiptTrace::Identity id{};
+        Time index{},at{},issuedAt{},readAt{},finished{};
+        unsigned book{},generation{};
+        bool receiver{},protectedHit{};
+        float before{-1},after{-1};
+        Reaction reaction{};
+        const char* result{"pending"};
+        const char* refusal{};
+    };
+    using Contacts=std::array<Contact,128>;
+    std::unique_ptr<Contacts> contacts_=std::make_unique<Contacts>();
+    Time contactCount_{};
+    void ContactState(const Slot& s,Time now,const char* result=nullptr){
+        if(!s.meleeIndex)return;
+        auto& row=(*contacts_)[s.meleeIndex%contacts_->size()];
+        if(row.index!=s.meleeIndex||row.finished)return;
+        const auto& p=s.progress;
+        if(result){row.finished=now;row.result=result;}
+        if(!row.receiver)return;
+        row.book=p.victim.book;row.generation=p.victim.generation;
+        row.protectedHit=p.pairedDebit;row.reaction=p.melee.reaction;
+        if(p.issued&&!row.issuedAt)row.issuedAt=p.service.lastCheck;
+        if(p.issued||p.pairedDebit)row.before=p.before;
+        if(p.wound.observed)row.before=p.wound.before;
+        if(p.receipt.hasAfterIssueHp){row.after=p.receipt.afterIssueHp;row.readAt=p.receipt.afterIssueAt;}
+        else if(p.melee.readHealth){row.after=p.melee.after;row.readAt=p.service.lastCheck;}
+        else if(p.wound.observed){row.after=p.wound.after;row.readAt=p.service.lastCheck;}
+        row.refusal=p.firstRefusal?p.firstRefusal:p.receipt.attempt.fault;
+    }
     void BeginTrace(Slot& s){
+        const auto& e=s.event;
+        if(s.kind==Kind::Request&&(IsMelee(e.cause)||e.cause==Cause::MeasuredMelee||
+           e.cause==Cause::HealthOnly||e.cause==Cause::SwitchbladeFinishHealth)){
+            s.meleeIndex=++contactCount_;
+            auto& row=(*contacts_)[s.meleeIndex%contacts_->size()];
+            row={{e.scope,e.target,e.serial},s.meleeIndex,s.at};row.receiver=receiver_;
+            if(!receiver_&&e.health.Valid()){row.before=e.health.before;row.after=e.health.after;}
+        }
         if(trace_)s.trace=trace_->Begin(s.event,generation_,s.at,receiver_);
         if(auto r=Trace(s))r->service=s.progress.service;
     }
@@ -270,9 +311,10 @@ class Channel {
     void RecordHealthReceipt(const Event& e,Kind kind,Time now,const Progress& progress={},bool timedOut=false){
         if(kind==Kind::Request)TraceImpact(e,true);
         const bool hostOrigin=origin_==Origin::Host;
-        if(receiver_&&kind==Kind::Applied&&progress.victim)
+        const bool mayReact=!progress.pairedDebit&&(!progress.melee.reaction.checked||progress.melee.reaction.allowed);
+        if(receiver_&&mayReact&&kind==Kind::Applied&&progress.victim)
             clicker_reaction::ledger.AppliedHit({e.scope,e.target,e.serial,hostOrigin},progress.victim);
-        if(receiver_&&kind==Kind::Applied&&e.health.Valid()&&e.health.after>0&&
+        if(receiver_&&mayReact&&kind==Kind::Applied&&e.health.Valid()&&e.health.after>0&&
            (!hostOrigin||(hostReactions_&&progress.wound.observed&&!progress.wound.rosterOnly&&progress.wound.after==e.health.after))&&
            clicker_reaction::Eligible(e.target.spawner,clicker_reaction::Bullet(e.cause))){
             const bool bullet=clicker_reaction::Bullet(e.cause);
@@ -286,6 +328,7 @@ class Channel {
         if(e.cause==Cause::WeaponMelee)meleeHistory_[meleeHistoryCount_++%meleeHistory_.size()]={e,now,kind,LocalHost(),{},progress.melee,timedOut};
     }
     void Reset(const char* reason,Time now=0) {
+        for(const auto& s:slots_)ContactState(s,now,reason);
         if(trace_)for(auto& s:slots_)if(auto r=Trace(s);r&&!r->closed){r->end=reason;r->closed=now;}
         std::fill(slots_.begin(),slots_.end(),Slot{});std::fill(receipts_.begin(),receipts_.end(),Receipt{});highest_=next_=lastReady_=0;++generation_;}
     bool Fresh(Time now) const {return paired_&&ready_&&scope_&&now>=linkedAt_&&now-linkedAt_<=500;}
@@ -328,6 +371,26 @@ class Channel {
 public:
     static inline Blow (*captureBlow)(std::uint64_t){};
     explicit Channel(Origin origin=Origin::Guest,ReceiptTrace* trace=nullptr):trace_(trace),slots_(96),receipts_(256),origin_(origin){}
+    std::string MeleeJson()const{
+        auto history=std::make_unique<Contacts>();Time total{};
+        {std::lock_guard lock(mutex_);*history=*contacts_;total=contactCount_;}
+        std::ostringstream out;out<<std::boolalpha<<"{\"total\":"<<total<<",\"rows\":[";
+        const auto count=(std::min<Time>)(total,history->size());
+        for(Time i=0;i<count;++i){
+            const auto& r=(*history)[(total-count+i+1)%history->size()];
+            out<<(i?",{":"{");r.id.Write(out);
+            out<<",\"ownerHost\":"<<(origin_==Origin::Host)<<",\"receiver\":"<<r.receiver
+               <<",\"book\":"<<r.book<<",\"generation\":"<<r.generation
+               <<(r.receiver?",\"received\":" : ",\"queued\":")<<r.at
+               <<",\"issuedAt\":"<<r.issuedAt<<",\"readAt\":"<<r.readAt<<",\"protected\":"<<r.protectedHit
+               <<",\"beforeHp\":"<<(r.before>=0?std::to_string(r.before):"null")
+               <<",\"afterHp\":"<<(r.after>=0?std::to_string(r.after):"null")
+               <<",\"reaction\":"<<std::quoted(!r.reaction.checked?"unobserved":r.reaction.allowed?"allowed":"blocked")
+               <<",\"finalAt\":"<<r.finished<<",\"result\":"<<std::quoted(r.result)
+               <<",\"reason\":"<<std::quoted(r.refusal?r.refusal:"")<<'}';
+        }
+        out<<"]}";return out.str();
+    }
     std::string ReceiptJson()const{return trace_?trace_->Json(mutex_):"null";}
     std::atomic<std::uint64_t> queued{},applied{},refused{},acknowledged{},expired{},overflow{},duplicates{},retried{};
     std::string ReceiptsJson(Cause cause)const{
@@ -352,6 +415,8 @@ public:
                 ",\"spawner\":"+std::to_string(e.target.spawner)+",\"occurrence\":"+std::to_string(e.target.occurrence)+
                 ",\"hostId\":"+std::to_string(e.target.hostId)+",\"guestId\":"+std::to_string(e.target.guestId)+",\"amount\":"+std::to_string(e.amount)+
                 ",\"result\":\""+(r.expired?"expired":r.kind==Kind::Applied?"applied":"refused")+"\"";
+            if(r.melee.protectedGeneration)out+=",\"protectedGeneration\":"+std::to_string(r.melee.protectedGeneration)+
+                ",\"protectedAttackerBoot\":"+std::to_string(e.scope.guestBoot);
             if(e.hostContact){
                 const char* state="waiting";
                 switch(r.wound.state){
@@ -592,6 +657,7 @@ public:
                 r->lastReceive=r->closed=now;r->end="acknowledged";
                 r->outcome=kind==Kind::Applied?"applied":"refused";
             }
+            ContactState(*slot,now,kind==Kind::Applied?"applied":"refused");
             RecordHealthReceipt(e,kind,now);if(kind==Kind::Refused)++refused;++acknowledged;*slot={};
             return true;
         }
@@ -690,6 +756,7 @@ public:
                 }
                 s->busy=false;s->progress=progress;
                 const Time completed=(std::max)(now,static_cast<Time>(uptime()));
+                ContactState(*s,completed,result==Result::Retry?nullptr:result==Result::Applied?"applied":"refused");
                 if(auto r=Trace(*s))r->ResultAt(progress,result,completed);
                 if(result==Result::Retry){s->due=completed+ObserveMs;++retried;continue;}
                 s->kind=result==Result::Applied?Kind::Applied:Kind::Refused;Mark(work,s->kind,s->trace);
@@ -722,6 +789,7 @@ public:
                 if(!s.event.serial||s.busy||now<s.at)continue;
                 const auto age=Age(s,now);
                 if(age>=ReceiptLife(s.event)){
+                    ContactState(s,now,"expired");
                     if((Measured(s.event.cause)||s.event.cause==Cause::WeaponMelee||s.event.bullet.world)&&s.kind==Kind::Request)
                         RecordHealthReceipt(s.event,Kind::Refused,now,s.progress,true);
                     if(auto r=Trace(s);r&&!r->closed){

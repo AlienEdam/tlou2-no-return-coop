@@ -69,6 +69,8 @@ struct World {
         if(missAfterDebit)Put(pool+0x3c,1.f);
         return returned;
     }
+    std::function<bool(Id)> protect{};
+    bool ProtectMelee(const h::Event& e){return !protect||protect(e.serial);}
     std::function<void(float,float)> wound{};
     void ReadAppliedDebit(const h::Event&,Id storage,float before){
         Require(storage==pool&&before>FullHealth(storage),"only a measured loss refreshes damage evidence");
@@ -154,34 +156,49 @@ inline void HostCases(World& world,h::Event e){
         Put(pool+0x44,0.f);
     }
     world.busyWriter=world.badRead=false;
-    for(bool seeded:{false,true})for(bool first:{false,true}){
+    // Saved host clamps M008, M198, M045, M046 and protected no-debit.
+    struct ContactCase {int hp;Id serial;};
+    for(const auto sample:{ContactCase{60,11},ContactCase{5,17},ContactCase{25,6},ContactCase{6,5},ContactCase{1,18}})
+    for(bool seeded:{false,true})for(bool first:{false,true})for(bool lost:{false,true}){
+        using namespace r194_tests;
         r194_tests::Fixture f;
         f.book->HostAuthority(true,ej::GuestDeathAuthority::PlayerLethal);
         const auto row=f.book->TrialAt(0);
-        const Id at=r194_tests::KnifeAt;
-        const auto remember=[&](float before,float after,Id when){
-            Require(f.book->NoteGuestDamage(row,r194_tests::Host,r194_tests::Guest,row.peerId,r194_tests::Gen(0),before,after,when),
-                "ordinary guest damage recorded");
+        const Id at=KnifeAt;
+        if(seeded)Require(f.book->NoteGuestDamage(row,Host,Guest,row.peerId,Gen(0),80,60,at-200),"prior wound");
+        const auto protect=[&](Id serial,unsigned gen,Id boot){
+            return f.book->ProtectGuestMelee(row,Host,boot,row.peerId,gen,serial,at);
         };
-        if(seeded)remember(20,10,at-29999);
-        unsigned reports{};
-        world.wound=[&](float before,float after){++reports;remember(before,after,at);};
+        Require(!protect(sample.serial,Gen(0)+1,Guest)&&!protect(sample.serial,Gen(0),Guest+1),"stale body or attacker");
+        world.protect=[&](Id serial){return protect(serial,Gen(0),Guest);};
         const auto notice=[&]{f.PeerDead(0,at);f.book->Receive(f.Proof(0),at);};
         if(first)notice();
-        Put(pool+0x40,10);h::Progress p{};
-        e.scope={r194_tests::Host,r194_tests::Guest,1,1};e.serial=9200+unsigned(first);
-        e.cause=h::Cause::MeasuredMelee;e.melee={};e.amount=9;e.health={10,1};
-        Require(gc::ResolveGuestMelee(e,p,world)==h::Result::Applied&&Health(pool)==1&&reports==1,"host stays alive and records the observed debit");
+        Put(pool+0x40,sample.hp);h::Progress p{};
+        e.scope={Host,Guest,1,1};e.serial=sample.serial;
+        e.cause=h::Cause::MeasuredMelee;e.melee={};e.amount=float(sample.hp);e.health={e.amount,0};
+        world.missAfterDebit=lost;
+        const auto writes=world.protectedWrites;
+        const auto expected=lost&&sample.hp>1?h::Result::Refused:h::Result::Applied;
+        Require(gc::ResolveGuestMelee(e,p,world)==expected&&Health(pool)==1&&p.pairedDebit&&
+            p.melee.protectedGeneration==world.victim.handle.generation,"protected host result");
+        Put(pool+0x3c,0.f);world.missAfterDebit=false;
+        Require(gc::ResolveGuestMelee(e,p,world)==expected&&world.protectedWrites==writes+unsigned(sample.hp>1)&&
+            !protect(e.serial,Gen(0),Guest),"settled serial never enters a second debit");
         if(!first)notice();
         f.scene.reading.health=1;
-        for(unsigned step=0;step<=15;++step){
-            f.Frame(at+step*200);
-            if(step<10)f.Counts(9,0,0);
-            if(step==10)f.Counts(8,1,0);
+        for(unsigned step=0;step<=22;++step){
+            f.scene.partner=step<5?Owner::Host:Owner::Free;
+            f.book->Receive(f.Proof(0),at+step*200);
+            f.Frame(at+step*200);f.Counts(9,0,0);
         }
-        Require(f.scene.calls[0]==1&&f.book->TrialAt(0).killed,"first and refreshed wounds recover once at two seconds");
-        world.wound={};
+        Require(!f.scene.calls[0]&&!f.book->TrialAt(0).killed,"no recovery through release");
+        Require(!f.book->NotePlayerLethal(row,Host,Guest,row.peerId,{e.serial,at+4400,Gen(0)},at+4400),
+            "protected serial cannot supply lethal proof");
+        Require(f.book->NotePlayerLethal(row,Host,Guest,row.peerId,{e.serial+1,at+4401,Gen(0)},at+4401),
+            "independent newer lethal proof survives");
+        world.protect={};
     }
+    std::puts("PASS r796 protected melee excludes early and late notices, older wounds, lost returns and repeated serials");
 }
 struct Roster : host_hit_fixture::Roster {
     Owner partner{};
@@ -1433,8 +1450,8 @@ inline void Run(){
         if(host){
             InfectedGrab(c,partner);
             attack.Put(8,mem::Seat(1-partner));StartHealth(pool,10);
-            Require(!ph::Paired(ph::Registered(body,true))&&!reaction(),"grab victim does not own the infected");
-            strike(20);Require(!FullHealth(pool),"rescue can kill a grabbing infected on either seat");
+            Require(!ph::Paired(ph::Registered(body,true))&&reaction(),"the patient protects the hold without owning the attack");
+            strike(20);Require(FullHealth(pool)==1,"outside attack on a registered infected hold stays nonlethal");
             c.Play(0,partner);attack.Put(8,mem::Seat(0));
             std::array<Id,40> definition{};std::array<Id,10> descriptor{};
             definition[0]=standalone::r97_melee::BackHeadStabFinisher;
@@ -1566,7 +1583,7 @@ inline void Run(){
                             "stock contacts use one whole-point tally across a fight");
                     }
                     Require(gc::hostResolver.Fraction(e,world.lastObservation)==.875f,"three contacts leave seven eighths");
-                    Require(credits==unsigned(!miss),"only a confirmed debit is credited");
+                    Require(!credits,"a protected debit never seeds ordinary death recovery");
                     world.wound={};
                     strike(8);Require(FullHealth(pool)==1,"ordinary eight leaves the stock survivor");
                 }
@@ -1593,7 +1610,7 @@ inline void Run(){
     const auto journal=gate::gateJournal.Json();
     for(auto path:{"paired melee clamp","paired melee reaction","paired melee relay clamp"})
         Require(journal.find(path)!=std::string::npos,"paired hit decisions traced");
-    std::puts("PASS r623 infected grab allows rescue damage on both seats and overrides stale finisher protection");
+    std::puts("PASS r796 a verified infected hold keeps its patient and protects the last point on either seat");
     std::puts("PASS r623 S23 a verified new fight before correction gets its own wait and a repeat hit keeps the old cutoff");
     std::puts("PASS r623 S22 missed setter readback starts the 400 ms limit and successful writes confirm once");
     std::puts("PASS r609 B34 failed HP before or after authentication retries once readable and expires at 400 ms");

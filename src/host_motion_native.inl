@@ -52,6 +52,9 @@ struct State {
     Site lastSite=Site::None;
     Pose lastSubmitted{};Source chosenSource{};
     Time observedFrame{},refusals{},guestLook{},rigAt{};unsigned refusedSender{},receiverSkeleton{};
+    const char* displayedWriter="unobserved";
+    const char* returnWriter{};
+    Time returnFrame{};
     const char* observedWriter="unobserved";std::array<float,3> proposed{};
     std::array<float,4> proposedRotation{};Time proposalFrame{};
     std::optional<Pose> beforeJump;
@@ -69,9 +72,36 @@ struct State {
         lastSequence=look=written=writtenFrame=teleports=births=lastDraw=missed=maxMissed=maxAge=requested=reacquired=yields=ends=offerFrame=offers=duplicates=0;
         phases={};latestOwner=Owner::Unknown;lastSite=Site::None;beforeJump.reset();outage=wasOwned=awaitOrdinary=false;signedEnds=lastEndWire=firstOrdinaryDraw=0;
         chosenSource={};offerWires={};observedFrame=refusals=guestLook=rigAt=refusedSender=receiverSkeleton=0;
+        displayedWriter="unobserved";returnWriter=nullptr;returnFrame=0;
         observedWriter="unobserved";proposed={};proposedRotation={};proposalFrame=0;lastSubmitted={};
     }
 };
+// Store successful submissions separately from selections. A later owner
+// can revoke the selection before any native write takes place.
+struct RootReturn {
+    Time scope{},entity{},from{},frame{};
+    unsigned generation{};
+    const char* before{};
+    const char* after{};
+};
+inline std::array<RootReturn,128> returns{};
+inline std::mutex returnsLock;
+inline Time returnCount{};
+inline std::string ReturnStatus(){
+    std::array<RootReturn,128> copy;
+    Time count{};
+    {std::lock_guard lock(returnsLock);copy=returns;count=returnCount;}
+    std::ostringstream out;out<<'[';
+    const auto first=count>copy.size()?count-copy.size():0;
+    for(auto i=first;i<count;++i){
+        const auto& r=copy[i%copy.size()];
+        if(i!=first)out<<',';
+        out<<"{\"scope\":"<<r.scope<<",\"id\":"<<r.entity<<",\"generation\":"<<r.generation
+           <<",\"displayedFrame\":"<<r.from<<",\"frame\":"<<r.frame<<",\"writerBefore\":\""<<r.before
+           <<"\",\"writerAfter\":\""<<r.after<<"\"}";
+    }
+    return out.str()+"]";
+}
 inline std::array<State,encounter_join::MaxEnemies> slots;
 inline std::array<std::atomic<Body>,encounter_join::MaxEnemies> bodies;
 struct RigBinding { Time rig{},actor{};bool operator==(const RigBinding&)const=default; };
@@ -396,9 +426,18 @@ inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,
     }
     s.render.signedBy=owner==Owner::Signed?signedBy:nullptr;
     s.timed.CheckChannel(pair_direction::channel.Epoch());
-    if(signedBy==Directing&&owner==Owner::Signed&&pair_direction::channel.MayOwn(s.body.key.id))s.timed.pairReturn=true;
+    const bool pair=owner==Owner::Signed&&signedBy&&(signedBy==Directing?
+        pair_direction::channel.MayOwn(s.body.key.id):!s.body.human&&(
+        std::string_view(signedBy)=="bystander enemy"||std::string_view(signedBy)=="paired melee protection"||
+        std::string_view(signedBy)=="grab root"||std::string_view(signedBy)=="visual phase"||
+        std::string_view(signedBy)=="defense phase"||std::string_view(signedBy)=="native participant"||
+        std::string_view(signedBy)=="native signed action"));
+    if(pair||(!s.body.human&&owner==Owner::Attached))s.timed.PairFrame(frame);
+    if(Acquired(owner)||terminal||owner==Owner::Dead)s.returnWriter=nullptr;
     if(terminal||owner==Owner::Dead)s.released={};
-    if(terminal||owner==Owner::Dead||owner==Owner::Physics)s.timed.pairReturn=false;
+    if(terminal||owner==Owner::Dead||owner==Owner::Physics){
+        s.timed.pairReturn=s.timed.protectedOwner=false;s.timed.handback.Forget();
+    }
     if(terminal&&owner==Owner::Ordinary){
         s.timed.locomotion.Clear();
         // Stock will take this body on death. Use the freshest verified endpoint,
@@ -420,6 +459,9 @@ inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,
     }
     if(matched&&s.ordinaryTiming){
         if(s.render.frame!=frame||!s.timedFrame||s.render.owner!=owner){
+            if(s.timed.protectedOwner&&!s.returnWriter){
+                s.returnWriter=s.displayedWriter;s.returnFrame=s.timed.handback.drawFrame;
+            }
             s.render.choice=s.body.human?s.timed.Select(s.stream,frame,present,us,LegacyHuman(s.body)):
                 s.timed.SelectLocomotion(s.stream,frame,present,us);
             s.render.frame=frame;s.render.owner=owner;++s.render.serial;s.timedFrame=true;
@@ -544,6 +586,12 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         if(s.writtenFrame==frame&&s.lastSite==site)++s.duplicates;
         s.writtenFrame=frame;s.lastSite=site;s.lastSubmitted=selected.pose;s.lastSubmittedCapture=selected.capture;++s.written;
         if(s.awaitOrdinary){s.firstOrdinaryDraw=frame;s.awaitOrdinary=false;}
+        if(s.returnWriter&&s.spatialEpoch==spatialEpoch&&s.render.serial==selection){
+            std::lock_guard history(returnsLock);
+            returns[returnCount++%returns.size()]={b.scope,b.key.id,s.returnFrame,frame,b.generation,
+                s.returnWriter,SiteNames[static_cast<unsigned>(site)]};
+            s.returnWriter=nullptr;
+        }
         s.observedFrame=frame;s.observedWriter=SiteNames[static_cast<unsigned>(site)];
     }
     if(!b.human)infected_render::journal.Writer({m.scope,m.spawner,m.occurrence},frame,m.id,m.peerId,m.generation,"host stream",selected.pose.position);
@@ -642,6 +690,7 @@ inline void Draw(const nr_enemy::View& v,enemy_motion::Draw& d,const Pose* drawn
             if(ordinary&&wrote&&s.afterProtectedDraw&&blend.drawFrame+1==frame)
                 metrics.step=host_timing::Distance(blend.drawn,*drawn);
             blend.Draw(frame,d.us,*drawn);
+            s.displayedWriter=writer;
             if(ordinary){
                 s.meter.Add({frame,d.us,drawn->position},metrics);
                 s.feet.Read(d.actor.rigAddress,frame,drawn->position[1],metrics);

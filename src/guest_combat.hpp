@@ -451,7 +451,7 @@ inline void HumanDebitPassed(std::uintptr_t body,std::uint8_t a,std::uint8_t b,s
 inline void HealthHookImplementation(void* component,float amount,std::uint8_t a,std::uint8_t b,std::uint8_t c,std::uint8_t d, void* callerAddress,NativeZeroWriter* writer=nullptr){
     const auto body=reinterpret_cast<std::uintptr_t>(component);
     if(amount>0&&captive::Debit(body))return HumanBlock(body,"captive debit");
-    if(activeGuest&&amount>0&&grab_replay::StandingShared(enemies::scopeVersion.load())){
+    if(activeGuest&&amount>0&&paired_hit::Enabled()){
         const auto saved=GetLastError();
         auto write=paired_hit::Contact(body,"guest struggle clamp");
         if(write.body&&paired_hit::OutsideGrab(write.body,write.cause==paired_hit::Owner::Host))amount=write.Limit(amount);
@@ -580,7 +580,7 @@ inline std::uint8_t PredictHookImplementation(void* component,float amount,std::
     const auto body=reinterpret_cast<std::uintptr_t>(component);
     if(amount>0&&captive::Debit(body)){HumanBlock(body,"captive prediction");return 0;}
     if(ReplicaMarker::Owns(body)){HumanBlock(body,"replica prediction");return 0;}
-    if((activeHost||(activeGuest&&grab_replay::StandingShared(enemies::scopeVersion.load())))&&amount>0.f&&physicalBlow.Get()){
+    if((activeHost||activeGuest)&&amount>0.f&&physicalBlow.Get()){
         const auto saved=GetLastError();
         auto write=paired_hit::Contact(reinterpret_cast<std::uintptr_t>(component),"paired melee prediction");
         const auto safe=write.Limit(amount);
@@ -619,6 +619,12 @@ inline void SetHookImplementation(void* component,int amount,NativeZeroWriter* w
            !lethal_contacts::dispatch.Get()&&!reactionSource.Get()&&rescueOwnsSet(body,host))return;
     }
     if(!amount&&captive::Debit(body))return HumanBlock(body,"captive set");
+    if(!amount&&paired_hit::Enabled()&&!enemies::applyingHostHealth&&physicalBlow.Get()){
+        melee_trace::ErrorState preserve;
+        const auto contact=paired_hit::Contact(body,"paired grab setter");
+        if(contact.body&&paired_hit::OutsideGrab(contact.body,contact.cause==paired_hit::Owner::Host))
+            return HumanBlock(body,"protected grab zero");
+    }
     if(ReplicaMarker::Owns(body))return HumanBlock(body,"replica set");
     if(ReactionDebit::BlockSet(body,amount))return HumanBlock(body,"reaction set");
     practice::ClampLog practiceClamp;
@@ -815,6 +821,7 @@ inline bool InvokeWoundDebit(HealthDamage,void*,float);
 template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,hits::Progress& p,Game& game){
     using R=hits::Result;
     using namespace paired_hit;
+    if(p.pairedDebit)return p.melee.protectedApplied?R::Applied:R::Refused;
     if(!Enabled())return hostResolver.Step(e,p,game,false);
     if(p.issued||!Melee(e)||!hits::Valid(e)||!game.Current(e))return hostResolver.Step(e,p,game);
     if(p.knifeReadbackOnly){
@@ -833,6 +840,7 @@ template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,
     auto decision=PairedFloor(body,Owner::Guest);
     if(!decision.outside)return hostResolver.Step(e,p,game);
     const auto finish=[&](R result,const char* why,float before=-1,float after=-1){
+        p.melee.protectedApplied=result==R::Applied;
         Trace(actor.id,decision,"paired melee relay clamp",why,e.serial,before,after,!p.issued);
         return result;
     };
@@ -855,7 +863,8 @@ template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,
     const auto total=contact?e.amount+fraction:e.amount;
     const auto requested=contact?std::floor(total):e.cause==hits::Cause::Finisher?hp:total;
     const float loss=decision.Loss(hp,requested);
-    p.pairedDebit=true;p.melee.before=hp;
+    if(!game.ProtectMelee(e))return finish(R::Refused,"protected identity changed",hp);
+    p.pairedDebit=true;p.melee.reaction.Block(true);p.melee.before=hp;p.melee.protectedGeneration=actor.handle.generation;
     if(!loss){
         if(contact)fraction=total-requested;
         p.wound={hp,hp,true};p.melee.readHealth=true;p.melee.after=hp;
@@ -874,7 +883,6 @@ template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,
     p.melee.readHealth=true;p.melee.after=after;
     if(!p.melee.debitReturned||after<1.f||after!=hp-loss||!game.Stable(e,current,1))
         return finish(R::Refused,"readback mismatch",hp,after);
-    game.ReadAppliedDebit(e,pool,hp);
     return finish(R::Applied,"debit applied",hp,after);
 }
 inline hits::Result BindThrownWound(void* context,const hits::Event& hit,bool host){
@@ -971,7 +979,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
                 ++healthDrops;
                 melee_trace::Edge(melee_trace::SourceWound,1,e.serial,0,{e.target.hostId,e.target.guestId,
                     melee_trace::Bits(p.before,game.lastObservation.health),e.move,static_cast<std::uint64_t>(e.cause)});
-                if(hits::IsMelee(e.cause)&&e.cause!=hits::Cause::WeaponMelee){
+                if(!p.pairedDebit&&hits::IsMelee(e.cause)&&e.cause!=hits::Cause::WeaponMelee){
                     const auto peer=native::Player(1),victim=native::Resolve({p.victim.entry,p.victim.generation});
                     const Actor source{{p.source.entry,p.source.generation},p.source.id};
                     const auto target=Identify(victim);const auto& measured=game.lastObservation;
@@ -1133,6 +1141,7 @@ inline std::string Status() {
         ",\"healthOnlyAppliedReceipts\":"+std::to_string(healthOnlyReceipts.load())+",\"healthOnlyAlreadySettled\":"+std::to_string(healthOnlySettledReceipts.load())+
         ",\"healthOnlyHistory\":"+channel.HealthReceiptsJson()+",\"bulletHistory\":"+channel.HealthReceiptsJson(true)+
         ",\"hostWoundHistory\":"+host_wounds::channel.ReceiptsJson(hits::Cause::MeasuredBullet)+",\"measuredHitHistory\":"+channel.ReceiptsJson(hits::Cause::MeasuredBullet)+",\"guestNativeHitHistory\":"+NativeHitsJson()+
+        ",\"guestMeleeContacts\":"+channel.MeleeJson()+",\"hostMeleeContacts\":"+host_wounds::channel.MeleeJson()+
         ",\"weaponMeleeHistory\":"+channel.ReceiptsJson(hits::Cause::WeaponMelee)+",\"guestWeaponResponses\":"+std::to_string(guestWeaponResponses.load())+
         ",\"guestWeaponQueueMisses\":"+std::to_string(guestWeaponQueueMisses.load())+",\"duplicateMeleeResponsesBlocked\":"+std::to_string(replicaResponsesBlocked.load())+
         ",\"guestBulletResponses\":"+std::to_string(guestBulletResponses.load())+",\"unmatchedBulletResponses\":"+std::to_string(unmatchedBulletResponses.load())+

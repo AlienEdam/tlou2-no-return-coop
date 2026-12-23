@@ -104,7 +104,9 @@ struct Handback {
     bool Apply(Time frame,Time now,const Pose& target,Pose& result){
         if(pending){
             pending=false;
-            if(!drawFrame||drawFrame+1!=frame||now<drawUs||now-drawUs>FreshUs){++missing;return false;}
+            if(!drawFrame||(!directed&&drawFrame+1!=frame)||frame<=drawFrame||now<drawUs||now-drawUs>FreshUs){
+                ++missing;directed=false;return false;
+            }
             // A confirmed melee turn can exceed the ordinary 85 ms correction.
             // Keep the same speed limits and follow it from the last visible rig.
             if(!directed&&(Distance(drawn,target)>Speed*.085||Angle(drawn,target)>Turn*.085)){++large;return false;}
@@ -158,7 +160,13 @@ struct Playback {
     Clock clock;
     Handback handback;
     bool protectedOwner{},canConfirm{},pairReturn{};
-    Time pairEpoch{};
+    Time pairEpoch{},pairDrawFloor{};
+    // The first eligible rig belongs to the new owner, never its predecessor.
+    // A missed render does not consume the one living return.
+    void PairFrame(Time frame){
+        if(!pairReturn){pairDrawFloor=frame;handback.Forget();}
+        pairReturn=true;
+    }
     void CheckChannel(Time epoch){
         if(pairEpoch==epoch)return;
         pairEpoch=epoch;
@@ -168,6 +176,7 @@ struct Playback {
     }
     void Resume(){
         if(!protectedOwner)return;
+        if(pairReturn&&handback.drawFrame<pairDrawFloor)handback.Forget();
         handback.pending=true;handback.directed=pairReturn;
         pairReturn=protectedOwner=false;
     }

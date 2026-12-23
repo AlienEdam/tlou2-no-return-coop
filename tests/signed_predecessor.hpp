@@ -249,7 +249,29 @@ inline void ConfirmedHumanRelocation(){
     Check(o.Step(next,58340812,Observation::Physical)==Result::Occupied&&o.played.lastSignedPlayback==147&&
         !o.calls,"relocated human successor still preserves the physical fight");
 }
+inline void InfectedRelocation(){
+    for(bool host:{false,true}){
+        Observer o;
+        o.pair.enemy.spawner=5454861603677196160ULL;
+        o.pair.enemy.id=o.pair.peer=o.pair.defender.id=14514635994184636453ULL;
+        pd::Waiting waiting{o.Opening(26,7411017368737249061ULL),100};
+        pd::Replay r{};r.scope=o.scope;r.move=waiting.move;r.pair=o.pair;
+        r.link.host=host;r.nativePlayerAttack=r.unified=true;
+        const auto admit=[&](bool bound){
+            return pd::PrepareSignedStage(o.played,waiting,r,o.received,{},[&](const pd::Replay&,Id at){return bound&&at==100;});
+        };
+        Check(admit(true),"M012 original player opening");
+        r.pair.attackerBody+=128;r.pair.defenderBody+=128;
+        Check(!admit(false)&&o.received.pair==o.pair,"unverified copy relocation");
+        waiting.nativeStartIssued=true;Check(!admit(true),"no relocation after issue");waiting.nativeStartIssued=false;
+        ++r.pair.attacker.handle.generation;Check(!admit(true),"replaced copy generation");--r.pair.attacker.handle.generation;
+        Check(admit(true)&&waiting.arrival==100&&o.received.pair==r.pair&&!o.played.lastSignedPlayback,
+              "M012 relocated copy retains original deadline without credit");
+    }
+    std::puts("PASS r796 M012 same-life infected copy relocation before submission on both seats");
+}
 inline void Run(){
+    InfectedRelocation();
     ConfirmedHumanRelocation();
     UnplayedHumanRelocation();
     Approaches();Successors();MergedWait();Bindings();

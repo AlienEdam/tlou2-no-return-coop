@@ -138,10 +138,19 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
         const bool orderedStrike=first.phase.index&&first.performers&&
             !terminal_tracks::Matches({first.performers->player.clip,first.performers->infected.clip})&&first.performers->player.role==0&&first.performers->infected.role==1&&
             (!r.link.host||r.nativePlayerAttack)&&receivedEpisode&&SignedPredecessor(received.move,first);
-        const bool chain=r.unified&&(infected_archetype::Stalker(first.spawner)||RunnerKnifeStage(first))&&
+        // Keep the original edge and service window on a same-life copy relocation.
+        // The admission below rebinds both actors. The native start reads seat 1's
+        // own inventory again and claims this submission only after that succeeds.
+        const bool pendingInfected=!r.humanTarget&&first.witnessedPair&&!first.partnerTarget&&!first.npcAttacks&&
+            !melee::RecordedInfectedReaction(first.name)&&(!r.link.host||r.nativePlayerAttack)&&
+            (pendingOpening||orderedStrike||(h.binding.scope==r.scope&&receivedEpisode&&received.move==r.move&&
+              received.arrival==h.arrival&&first.phase.index&&trace.receivedPredecessorSerial&&
+              (!first.performers||(first.performers->player.role==0&&first.performers->infected.role==1&&
+               !terminal_tracks::Matches({first.performers->player.clip,first.performers->infected.clip})))));
+        const bool chain=r.unified&&(pendingInfected||infected_archetype::Stalker(first.spawner)||RunnerKnifeStage(first))&&
             melee::ValidPlayerMelee(first)&&!PresentationFinisher(first)&&
             !melee::EnemyDirectedDodge(first.name)&&!h.trace.placement.issued&&!h.trace.placement.verified&&
-            (pendingOpening||orderedStrike);
+            (pendingInfected||pendingOpening||orderedStrike);
         // A new edge after the last confirmed human stage can rebind the partner.
         // An older wait or a returned but unconfirmed action cannot adopt it.
         const bool confirmedEdge=sameEpisode&&!play.closed&&!play.terminal.ended&&play.lastSignedPlayback&&

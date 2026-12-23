@@ -1268,6 +1268,7 @@ inline bool MirrorIsFree(void* context,const Pair& p){
     if(!r||r->link.host||r->move.ended||r->pair!=p||!ownsLosingPlayerStage||!npc.valid||!player.valid||
        player.attacker!=local.id||player.defender!=p.attacker.id||
        (npc.move&&(npc.attacker!=local.id||npc.defender!=p.attacker.id)))return false;
+    if(guest_combat::paired_hit::ProtectedPartner(p.attackerBody,false)==guest_combat::paired_hit::Owner::Guest)return false;
     const auto verdict=stage_priority::decisions.Find(r->scope,false,p.attacker.id,GetTickCount64()).verdict;
     return verdict.winner()==stage_priority::Winner::Enemy&&verdict.enemyEpisode==r->move.episode&&
         verdict.enemyMove==r->move.name&&ownsLosingPlayerStage(r->scope,p,verdict);
@@ -1286,38 +1287,33 @@ inline Id SoloClip(const Pair& p,const Action& a,bool& boundDefender){
     boundDefender=SameHandle(roles[1],p.defender.handle);
     return (boundDefender||NoActor(roles[1]))&&ReadCurrent(p,current)&&current==a?clip:0;
 }
-inline bool AdoptSolo(void* context,const nr_enemy::Link& link,Id scope,Id now,const Pair& p,
-                      const Move& m,HostRoot& mirror,const char*& why){
-    const auto& signedRole=*m.solo;
-    if(mirror.scope!=scope||mirror.episode!=m.episode||mirror.closed||mirror.pair!=p||
-       !Bound(p,1,link,scope,now)||!MirrorIsFree(context,p)){why="solo predecessor or physical conflict";return false;}
+inline SoloResult AdoptSolo(void* context,const nr_enemy::Link& link,Id scope,Id now,const Pair& p,
+                           const Move& m,HostRoot& mirror,const char*& why){
+    auto pair=mirror.pair;
+    if(mirror.scope!=scope||mirror.episode!=m.episode||mirror.closed||mirror.pendingEnd.episode||
+       mirror.stage!=mirror.verifiedStage.phase||pair.attacker!=p.attacker||!SameParticipants(pair,p)||
+       !Bound(p,1,link,scope,now)||!MirrorIsFree(context,p)){
+        why="solo predecessor or physical conflict";return SoloResult::Reject;
+    }
     Action live{};bool defender{};
-    if(!ReadCurrent(p,live)){why="infected controller unreadable";return false;}
-    if(m.ended){
-        if(mirror.stage!=m.phase.index||mirror.signedStage.name!=m.name||mirror.signedStage.solo!=m.solo){
-            why="solo END has no matching signed stage";return false;
-        }
-        if(live==mirror.action){
-            if(SoloClip(p,live,defender)!=signedRole.clip||defender!=signedRole.hasDefender||
-               !MirrorIsFree(context,p)||!AbortExact(p.attacker,p.attackerBody,live)){why="solo END could not release exact attacker";return false;}
-        }
-        mirror.closed=true;return true;
+    if(!ReadCurrent(p,live)){why="infected controller unreadable";return SoloResult::Reject;}
+    const auto edge=SoloEdge::Read(m);
+    const bool exact=live.name==m.name&&SoloClip(p,live,defender)==m.solo->clip&&defender==m.solo->hasDefender;
+    const auto result=SoloDecision(mirror.verifiedStage,mirror.action,edge,m.ended,live,true,exact);
+    if(result==SoloResult::Reject){why="signed solo lineage or ordered predecessor differs";return result;}
+    if(result==SoloResult::Wait){why="local infected has no matching native strike";return result;}
+    if(result==SoloResult::Repeat)return result;
+    Action checked{};
+    if(!Bound(p,1,link,scope,now)||!MirrorIsFree(context,p)||!ReadCurrent(p,checked)||checked!=live){
+        why="solo roles changed before commit";return SoloResult::Reject;
     }
-    if(mirror.stage==m.phase.index&&mirror.signedStage.solo==m.solo&&mirror.action==live&&live.name==m.name)return true;
-    if(mirror.stage+1!=m.phase.index||mirror.signedStage.name!=m.phase.previous||
-       !melee::SameVictimEpisode(mirror.signedStage,m)||!mirror.action.generation||
-       (mirror.signedStage.solo&&(mirror.signedStage.solo->bodyGeneration!=signedRole.bodyGeneration||
-        mirror.signedStage.solo->actionGeneration!=signedRole.previousGeneration||
-        mirror.signedStage.solo->sequence!=signedRole.sequence||mirror.signedStage.solo->context!=signedRole.context||
-        mirror.signedStage.solo->step+1!=signedRole.step||mirror.signedStage.solo->observedAt>signedRole.observedAt))){
-        why="signed solo lineage or ordered predecessor differs";return false;
+    if(result==SoloResult::Release){
+        if(!AbortExact(p.attacker,p.attackerBody,live)){why="solo END could not release exact attacker";return SoloResult::Reject;}
+        mirror.closed=true;return result;
     }
-    if(live.name!=m.name||!Follows(live.lineage,mirror.action.lineage)||
-       SoloClip(p,live,defender)!=signedRole.clip||defender!=signedRole.hasDefender){
-        why="local infected has no matching native strike";return false;
-    }
-    mirror.action=live;mirror.stage=mirror.attemptStage=m.phase.index;mirror.stagePrevious=m.phase.previous;
-    mirror.attemptSerial=m.serial;mirror.signedStage=m;mirror.retryable=false;return true;
+    mirror.pair=p;mirror.verifiedStage=edge;mirror.action=live;mirror.stage=mirror.attemptStage=m.phase.index;
+    mirror.stagePrevious=m.phase.previous;mirror.attemptSerial=m.serial;mirror.signedStage=m;mirror.retryable=false;
+    return result;
 }
 inline WindupRead ReadWindup(void* context,const Pair& pair,unsigned seat,const nr_enemy::Link& link,
                              Id scope,const Action& prior,const Action& live,bool* usedNativeRoles){
@@ -1664,7 +1660,7 @@ inline void PresentSwingOrigin(void* context,const nr_enemy::Link& link,Id scope
     const auto target=SwingPlacement(*local,*move.swingOrigin);
     if(target&&allowed())bystander::clips::Script{mem::game,context}.Place(pair.attacker.id,*target);
 }
-struct WaitingSolo {Move move{};Id room{},seen{};};
+struct WaitingSolo {Move move{};Id room{};SoloWindow window{};};
 inline std::array<WaitingSolo,Slots> waitingSolo{};
 // Only a displaced replica opening can wait. Never end either physical action.
 struct WaitingHumanOpening {Move move{}; Id room{},seen{},tried{};};
@@ -1733,12 +1729,27 @@ inline void Script(void* context,Id now,bool held){
             if(retryHuman&&!MirrorIsFree(context,p))return;
         }
         auto& pendingSolo=waitingSolo[v.slot];
-        if(pendingSolo.room!=scope||(pendingSolo.move.serial&&m.serial>pendingSolo.move.serial))pendingSolo={};
+        if(pendingSolo.room!=scope||pendingSolo.move.episode<m.episode)pendingSolo={};
         if(m.solo){
-            const char* why{};const bool matched=AdoptSolo(context,link,scope,now,p,m,mirrors[v.slot],why);
-            if(!matched&&!m.ended&&why&&std::string_view(why)=="local infected has no matching native strike"&&
-               now>=seen&&now-seen<500){pendingSolo={m,scope,seen};return;}
-            pendingSolo={};
+            const auto edge=SoloEdge::Read(m);
+            auto& mirror=mirrors[v.slot];
+            if(mirror.episode!=m.episode||mirror.scope!=scope)return;
+            if(m.ended){
+                pendingSolo.window.End(edge);
+            }else{
+                if(!mirror.verifiedStage.Same(edge)&&!mirror.verifiedStage.Before(edge)){
+                    history.Note(m,"solo-strike-refused",link,0,"signed solo lineage or ordered predecessor differs");return;
+                }
+                if(!pendingSolo.window.Begin(edge,seen,now)){
+                    history.Note(m,"solo-strike-refused",link,0,"original solo deadline or wire order");return;
+                }
+                pendingSolo.move=m;pendingSolo.room=scope;
+            }
+            const char* why{};
+            const auto result=AdoptSolo(context,link,scope,now,p,m,mirror,why);
+            if(result==SoloResult::Wait&&now-pendingSolo.window.first<500){pendingSolo.window.pending=true;return;}
+            if(result==SoloResult::Repeat)return;
+            const bool matched=result==SoloResult::Adopt||result==SoloResult::Release;
             history.Note(m,matched?(m.ended?"solo-attacker-released":"solo-strike-adopted"):"solo-strike-refused",
                          link,0,why?why:"verified local infected performer");
             melee_trace::Edge(melee_trace::Decision,0x100,m.serial,m.episode,
@@ -1977,10 +1988,6 @@ inline void Script(void* context,Id now,bool held){
     const auto traceWait=[&](const Move& contact,const char* event,const char* waiting){
         history.Note(contact,event,link,0,nullptr,0,{},{},waiting);
     };
-    for(auto& pending:waitingSolo)if(pending.move.serial){
-        const auto entry=pending;pending={};
-        if(entry.room==scope)apply(entry.move,entry.seen);
-    }
     while(melee::victimRoots.Take(scope,now,m,&seen)){
         if(m.partnerTarget){apply(m,seen);continue;}
         const auto view=enemies::book.TrialView(m.spawner,m.ordinal);
@@ -1996,6 +2003,13 @@ inline void Script(void* context,Id now,bool held){
             PresentSwingOrigin(context,link,scope,seen,m,view);
             contactQueue.Receive(view.slot,m,seen,apply,traceWait);
         }
+    }
+    // Process END before retries. A repeated wire shares the first deadline.
+    for(auto& pending:waitingSolo)if(pending.window.pending){
+        const auto entry=pending;pending.window.pending=false;
+        if(entry.room==scope&&entry.window.Due(now))apply(entry.move,entry.window.first);
+        else if(entry.room==scope&&entry.window.tried==now)pending.window.pending=true;
+        else if(entry.room==scope)history.Note(entry.move,"solo-strike-refused",link,0,"original solo deadline expired");
     }
     // New wire phases and END get first refusal. While the controller is
     // occupied, check an unsubmitted signed phase on the next script frame.

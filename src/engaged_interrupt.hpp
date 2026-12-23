@@ -16,7 +16,7 @@ inline std::atomic<bool> enabled{true};
 struct Window {
     Target target{};
     Id through{};
-    bool ownerHost{},hold{},terminal{},priority{};
+    bool ownerHost{},hold{},terminal{},priority{},committed{};
     bool operator==(const Window&)const=default;
 };
 inline constexpr unsigned Capacity=16;
@@ -85,19 +85,19 @@ struct Counts {
 inline Counts counts;
 inline bool Suppress(const Window& w,bool attackerHost,Input input,bool lethal,Counts& trace=counts){
     if((!enabled&&!w.priority)||!w.target||w.ownerHost==attackerHost)return false;
-    if(lethal){++trace.lethal;return false;}
+    if(lethal&&!w.committed&&!w.hold&&!w.terminal&&!w.priority){++trace.lethal;return false;}
     ++trace.suppressed[static_cast<unsigned>(input)][attackerHost];return true;
 }
 // The host resolves competing starts in arrival order. Each authenticated source
 // retains its own episode, so one stream's END cannot release another's pair.
 class Ledger {
-    struct Source {Id episode{},through{};bool hold{},terminal{};};
+    struct Source {Id episode{},through{};bool hold{},terminal{},committed{};};
     struct Row {Target target{};bool ownerHost{};std::array<Source,8> sources{};};
     std::array<Row,Capacity> rows_{};
     void Close(Row& row,Closed why){++counts.closed[static_cast<unsigned>(why)];row={};}
     static Window View(const Row& row){
         Window w{row.target,0,row.ownerHost};
-        for(const auto& s:row.sources){w.through=(std::max)(w.through,s.through);w.hold|=s.hold;w.terminal|=s.terminal;}return w;
+        for(const auto& s:row.sources){w.through=(std::max)(w.through,s.through);w.hold|=s.hold;w.terminal|=s.terminal;w.committed|=s.committed;}return w;
     }
 public:
     static constexpr Id Timeout=2000;
@@ -120,19 +120,25 @@ public:
             if(stage==Stage::End){
                 if(s.episode!=episode)return;
                 s={};if(!View(*row).through)Close(*row,Closed::End);
-            }else if(stage==Stage::Dodge||!s.episode||s.episode==episode||View(*row).hold){
+            }else if(View(*row).committed){
+                if(stage==Stage::Escape&&s.hold&&s.episode==episode)Close(*row,Closed::Escape);
+            }else if(stage==Stage::Dodge||!s.episode||s.episode==episode){
                 Close(*row,stage==Stage::Escape?Closed::Escape:Closed::Dodge);
             }
             return;
         }
         if(row&&row->ownerHost!=ownerHost){
-            if(View(*row).hold||(stage!=Stage::Hold&&stage!=Stage::LethalFinisher))return;
+            if(View(*row).committed||(stage!=Stage::Hold&&stage!=Stage::LethalFinisher))return;
             Close(*row,stage==Stage::Hold?Closed::Replaced:Closed::LethalFinisher);
         }
         if(!row)row=empty;
         if(!row)return;
         if(!row->target){row->target=target;row->ownerHost=ownerHost;++counts.opened[static_cast<unsigned>(stage)];}
-        row->sources[lane]={episode,at+Timeout,stage==Stage::Hold,stage==Stage::LethalFinisher};
+        auto& current=row->sources[lane];
+        if(current.episode>episode)return;
+        const bool committed=stage==Stage::Pair||stage==Stage::Hold||stage==Stage::LethalFinisher||
+            (current.episode==episode&&current.committed);
+        current={episode,at+Timeout,stage==Stage::Hold,stage==Stage::LethalFinisher,committed};
     }
     Windows Snapshot()const{
         Windows result{};for(unsigned i=0;i<Capacity;++i)result[i]=View(rows_[i]);return result;
@@ -155,7 +161,7 @@ class State {
         for(unsigned i=0;i<Capacity;++i){
             const auto& w=rows[i];auto& e=visible_[i];
             e.host=w.target.hostId;e.guest=w.target.guestId;e.spawner=w.target.spawner;e.ordinal=w.target.occurrence;
-            e.through=w.through;e.flags=unsigned(w.ownerHost)|(unsigned(w.hold)<<1)|(unsigned(w.terminal)<<2);
+            e.through=w.through;e.flags=unsigned(w.ownerHost)|(unsigned(w.hold)<<1)|(unsigned(w.terminal)<<2)|(unsigned(w.committed)<<3);
         }
         ++stamp_;last_=rows;
     }
@@ -179,7 +185,7 @@ public:
         for(const auto& e:visible_)if((host?e.host:e.guest).load()==local){
             const auto flags=e.flags.load();
             Window w{{e.spawner.load(),static_cast<std::uint16_t>(e.ordinal.load()),e.guest.load(),e.host.load()},
-                     e.through.load(),bool(flags&1),bool(flags&2),bool(flags&4)};
+                     e.through.load(),bool(flags&1),bool(flags&2),bool(flags&4),false,bool(flags&8)};
             if(stamp!=stamp_.load()||activeScope.load()!=scope){if(trace)trace->reason="window changing";return {};}
             if(trace){trace->owner=int(w.ownerHost);trace->through=w.through;trace->reason="window expired";}
             if(w.through>now)return w;

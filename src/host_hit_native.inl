@@ -115,6 +115,11 @@ struct NativeHost {
     bool Outside(const hits::Event& e)const{
         return paired_hit::Melee(e)&&paired_hit::PairedFloor(address,paired_hit::Owner::Guest).outside;
     }
+    bool ProtectMelee(const hits::Event& e)const{
+        if(!row.observedHostGeneration)enemies::book.ObserveHostGeneration(row,victim.handle.generation,GetTickCount64());
+        return enemies::book.ProtectGuestMelee(row,e.scope.hostBoot,e.scope.guestBoot,e.target.guestId,
+                                               victim.handle.generation,e.serial,GetTickCount64());
+    }
     bool MeleeDebit(std::uintptr_t pool,float loss)const{
         ObserveHostDebit(pool);
         return InvokeWoundDebit(originalHealth,reinterpret_cast<void*>(pool),loss);
@@ -143,7 +148,7 @@ struct NativeHost {
            lastObservation.victim.component==component&&writes.component.load()==component&&
            writes.ours.load()>lastObservation.ownDebits&&writes.other.load()==lastObservation.otherDebits)
             enemies::book.NoteGuestDamage(row,e.scope.hostBoot,e.scope.guestBoot,e.target.guestId,victim.handle.generation,
-                                          before,after,GetTickCount64());
+                                          before,after,GetTickCount64(),e.serial);
         else
             ConfirmAppliedPlayerDebit(e,row,victim.handle.generation,receivedAt,GetTickCount64(),before,after);
     }

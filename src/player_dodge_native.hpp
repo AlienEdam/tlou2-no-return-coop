@@ -2847,7 +2847,12 @@ inline void Script(void* context,Id now,bool held){
         if(next.ended)infected_melee_draw::RetireSignedEntry(1,scope,next);
         host_frame::Timer holdCost(host_frame::Part::Hold,InfectedFirst(next));
         const auto consume=[&]{
-            if(next.ended)observeRelease();
+            if(next.ended){
+                observeRelease();
+                if(link.host&&next.spawner)stage_priority::decisions.PlayerEnded(scope,
+                    {next.spawner,next.ordinal,next.guestId,next.hostId},next.episode,next.serial,
+                    next.phase.index,next.name,melee::RootName(next));
+            }
             if(next.ended&&head.attackRoute.mode>=0&&!head.attackRoute.Bystander()){
                 head.trace.orderChecked=true;head.trace.lastReceivedSerial=receivedStage.scope==scope?receivedStage.move.serial:0;
                 head.trace.lastPlayedSerial=mirror.scope==scope?mirror.lastSignedPlayback:0;

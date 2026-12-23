@@ -16,10 +16,21 @@ struct MeleeImpact {
         return std::abs(length-1.f)<.025f&&std::abs(worldPoint[3])<=1.01f;
     }
 };
+// One response can re-enter the infected handler on the same fiber. A
+// refused response stays refused even if that handler returns after release.
+struct Reaction {
+    bool checked{},allowed{};
+    bool Block(bool refused){
+        if(checked)return true;
+        checked=true;allowed=!refused;return refused;
+    }
+};
 struct MeleeApplication {
     bool debitEntered{},debitReturned{},responseEntered{},responseReturned{},guestSource{};
     bool readHealth{},killed{};
     float before{},after{};
-    unsigned reactionDebitsBlocked{};
+    unsigned reactionDebitsBlocked{},protectedGeneration{};
+    bool protectedApplied{};
+    Reaction reaction{};
 };
 }

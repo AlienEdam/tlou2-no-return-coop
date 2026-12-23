@@ -62,6 +62,7 @@ class Ledger {
     std::array<Settlement,256> settlements_{};
     unsigned nextSettlement_{};
     std::array<ShownKill,128> shown_{};
+    std::array<Key,128> stockClaims_{};
 
     Entry* Find(const hits::Scope& scope,Id wire){
         auto& e=entries_[wire%entries_.size()];
@@ -74,6 +75,7 @@ public:
         if(slot>=shown_.size()||!key.scope||!key.target||!key.book||!key.generation||
            !tick||source==ShownBy::None)return;
         std::lock_guard guard(lock_);
+        if(stockClaims_[slot]==key||shown_[slot].key==key)return;
         if(tick>=shown_[slot].tick)shown_[slot]={key,tick,source};
     }
     ShownBy Shown(unsigned slot,Key key){
@@ -94,8 +96,10 @@ public:
     }
     template<class Claim> bool ClaimUnshown(unsigned slot,Key key,Claim claim){
         std::lock_guard guard(lock_);
-        if(slot<shown_.size()&&shown_[slot].key==key&&shown_[slot].source!=ShownBy::None)return false;
-        return claim();
+        if(slot>=shown_.size()||!key.scope||!key.target||!key.book||!key.generation||
+           stockClaims_[slot]==key||(shown_[slot].key==key&&shown_[slot].source!=ShownBy::None))return false;
+        if(!claim())return false;
+        stockClaims_[slot]=key;return true;
     }
     void QuietSettlement(Key key,ShownBy source){
         std::lock_guard guard(lock_);

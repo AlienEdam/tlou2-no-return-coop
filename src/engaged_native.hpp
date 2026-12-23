@@ -22,7 +22,7 @@ inline Contact Bind(Id body,mem::Handle source,Id now,GateSample* trace=nullptr)
     if(trace)trace->local=local;
     auto w=state.Find(scope,host,local,now,trace);
     const auto priority=stage_priority::decisions.Find(scope,host,local,now);
-    if(priority.verdict.winner()!=stage_priority::Winner::Unknown){
+    if(!w.committed&&priority.verdict.winner()!=stage_priority::Winner::Unknown){
         const auto v=enemies::FindLocal(local);
         const auto& t=priority.verdict.target;
         if(v.key.spawner==t.spawner&&v.key.occurrence==t.occurrence&&v.peerId==(host?t.guestId:t.hostId)&&v.alive&&v.paired){
@@ -82,7 +82,7 @@ inline bool Reaction(Id controller,Id event){
     const bool legacy=state.activeScope.load()||stage_priority::decisions.activeScope.load();
     if(!legacy&&!guest_combat::activeHost&&!guest_combat::activeGuest)return false;
     Id body{},weapon{};mem::Handle source{};unsigned kind{};float amount{};
-    const auto* origin=guest_combat::reactionSource.Get();
+    auto* origin=guest_combat::reactionSource.Get();
     const bool trace=traceGates.load(std::memory_order_relaxed);
     if(!mem::Read(controller+8,body)||!body)return false;
     const auto now=GetTickCount64(),scope=state.activeScope.load();
@@ -109,22 +109,28 @@ inline bool Reaction(Id controller,Id event){
        guest_combat::ImpactItem(weapon)||player_shots::IsThrownItem(weapon)||weapon==player_shots::TrapMineItem||
        weapon==player_shots::ArrowExplosion||
        !mem::Read(event+8,source)||!mem::Read(event+0x40,amount)||!std::isfinite(amount)||amount<=0)return false;
-    if(OutsideReaction(body,source,"paired melee reaction"))return true;
-    if(!legacy)return false;
+    // A dispatch is scoped to this victim and event on the current fiber.
+    // Do not merge different attacks merely because their clips or ticks match.
+    const auto gate=[&](bool refused){
+        if(!guest_combat::paired_hit::Enabled()||!r20_off_guard::Infected(body))return refused;
+        return origin->reaction.Block(refused);
+    };
+    if(OutsideReaction(body,source,"paired melee reaction"))return gate(true);
+    if(!legacy)return gate(false);
     const auto c=Bind(body,source,now,trace?&sample:nullptr);
-    if(!c.window.target){if(trace)gateJournal.Note(sample);return false;}
+    if(!c.window.target){if(trace)gateJournal.Note(sample);return gate(false);}
     if(BuddySaveSync(body,source,c.enemy)){
         if(trace){sample.reason="stock buddy save sync";gateJournal.Note(sample);}return false;
     }
     Id component{};float hp{};
     if(!guest_combat::ReadHealth(mem::game,c.enemy,body,0,component,hp)){
-        if(trace){sample.reason="health unavailable";gateJournal.Note(sample);}return false;
+        if(trace){sample.reason="health unavailable";gateJournal.Note(sample);}return gate(c.window.committed);
     }
     // Stock settles death independently of this local animation. A surviving
     // victim after an actual debit cannot be made lethal by the nominal amount.
     const bool suppressed=Suppress(c.window,c.attackerHost,Input::Melee,hp<=0);
     if(trace){sample.reason=suppressed?"suppressed":hp<=0?"lethal":"passed";gateJournal.Note(sample);}
-    return suppressed;
+    return gate(suppressed);
 }
 inline bool ShieldFinish(Id name){
     using nr_runner::Sid;

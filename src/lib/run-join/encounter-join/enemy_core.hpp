@@ -221,6 +221,13 @@ private:
         bool repaired{},replacement{},deathHeld{},deathOrderCanConfirm{};
         bool guestProofRecorded{},guestProofChecked{},guestRosterCredit{},awaitingQueuedFinisher{};
         PlayerLethal playerLethal{};
+        // Scoped by this occurrence, its two boot-bound IDs and the host generation.
+        // A death page has no melee serial. Never infer a kill from an older
+        // surviving wound once the helper hit has deliberately left this life up.
+        struct ProtectedContact {
+            std::uint64_t serial{},attackerBoot{},at{};
+            std::uint32_t generation{};
+        } protectedMelee{};
         std::uint64_t guestDamageAt{},tinySince{};
         std::uint32_t recoveryGeneration{};
         std::uint64_t terminalFinisher{};
@@ -410,6 +417,9 @@ private:
                     +",\"friendly\":"+yes(m.friendly)+",\"health\":"+real(m.health)+",\"drift\":"+real(m.drift)+",\"maxDrift\":"+real(m.maxDrift)
                     +",\"leadMs\":"+std::to_string(m.leadMs)+",\"dieAttempts\":"+num(m.dieAttempts)+",\"moved\":"+yes(m.moved)+",\"walks\":"+num(m.walks)+",\"leashes\":"+num(m.leashes)+",\"peerState\":"+(t?state(t->flags):std::string(NoState));
                 if(t)out+=",\"peerLocation\":"+Hex(t->location)+",\"peerId\":"+Hex(t->id)+",\"peerHealth\":"+real(t->health);
+                if(m.protectedMelee.serial)out+=",\"protectedGuestMelee\":{\"serial\":"+num(m.protectedMelee.serial)+
+                    ",\"attackerBoot\":"+num(m.protectedMelee.attackerBoot)+",\"generation\":"+num(m.protectedMelee.generation)+
+                    ",\"tick\":"+num(m.protectedMelee.at)+"}";
                 if(m.guestRosterCredit)out+=",\"guestDeathCredited\":true,\"nativeDead\":"+yes(m.dead);
                 if(m.deathTarget||m.pairHeldAt||m.deathDispatchAt||m.mirroredGuest){
                     out+=",\"guestReportedTarget\":"+Hex(m.deathTarget)+",\"localPairHeldAt\":"+num(m.pairHeldAt)+
@@ -533,7 +543,7 @@ private:
         m.deathDispatchAt=now;return true;
     }
     void BindPeer(Mine& m,std::uint64_t id,std::uint64_t now) {
-        m.guestDamageAt=m.tinySince=0;
+        m.guestDamageAt=m.tinySince=0;m.protectedMelee={};
         m.boundPeer=id;
         if(!m.pairedAt)m.pairedAt=now;
         m.boundHostBoot=role_==Role::Host?ourBoot_:theirSender_;
@@ -579,6 +589,10 @@ private:
         if(m.guestRosterCredit){record("already credited");return;}
         if(m.terminalGeneration&&m.observedHostGeneration&&m.terminalGeneration!=m.observedHostGeneration){
             record("host body generation changed");return;
+        }
+        if(!t.bulletSerial&&m.protectedMelee.serial&&!m.terminalFinisher&&!tinyRecovery&&
+           !m.playerLethal.bullet&&m.playerLethal.serial<=m.protectedMelee.serial){
+            record("protected guest melee cannot prove death");return;
         }
         if(deathAuthority_==GuestDeathAuthority::PlayerLethal&&!tinyRecovery&&
            !m.terminalFinisher&&!m.playerLethal.Matches(t.bulletSerial,m.observedHostGeneration,t.proofAt,now)){
@@ -1374,7 +1388,7 @@ public:
         if(m.observedHostGeneration==actorGeneration)return;
         if(m.terminalFinisher&&m.observedHostGeneration&&terminalObservation)
             terminalObservation(ViewLocked(view.slot),TerminalObservation::Recycled,now);
-        m.guestDamageAt=m.tinySince=0;
+        m.guestDamageAt=m.tinySince=0;m.protectedMelee={};
         m.observedHostGeneration=actorGeneration;
         auto* t=const_cast<Theirs*>(Find(m.spawner,m.occurrence));
         if(t&&PeerLive()&&m.boundPeer==t->id&&t->deathTarget&&!m.guestRosterCredit)ApplyBoundGuestProof(m,*t,now);
@@ -1397,6 +1411,7 @@ public:
         if(!expected.key||row.key!=expected.key||row.friendly||!row.paired||!row.peerId||row.peerId!=expected.peerId||
            m.boundHostBoot!=host||m.boundGuestBoot!=guest||m.boundPeer!=row.peerId)return R::Unavailable;
         if(m.terminalGeneration!=generation||m.observedHostGeneration!=generation)return R::Conflict;
+        if(!numberedShot&&m.protectedMelee.serial&&serial<=m.protectedMelee.serial)return R::Conflict;
         if(m.terminalFinisher)return m.terminalFinisher==serial?R::Duplicate:R::Conflict;
         auto* t=const_cast<Theirs*>(Find(m.spawner,m.occurrence));
         if(!t||(t->deathTarget&&(t->deathTarget!=m.id||(t->bulletSerial&&(!numberedShot||t->bulletSerial!=serial)))))return R::Conflict;
@@ -1479,8 +1494,25 @@ public:
     void HostAuthority(bool value,GuestDeathAuthority policy=GuestDeathAuthority::BoundNotice){
         std::lock_guard guard(lock_);hostAuthority_=value;deathAuthority_=policy;
     }
+    // Reserve before entering stock, including a zero debit and an uncertain return.
+    // A later signed lethal result has its own independent proof path.
+    bool ProtectGuestMelee(const nr_enemy::View& view,std::uint64_t host,std::uint64_t guest,std::uint64_t peer,
+                           std::uint32_t generation,std::uint64_t serial,std::uint64_t now){
+        if(!serial||!now||!generation||!host||!guest||!peer||!view.key)return false;
+        std::lock_guard guard(lock_);
+        if(!hostAuthority_||role_!=Role::Host||!standaloneEncounter_||!act_||stopped_||!following_||!PeerLive()||
+           host!=ourBoot_||guest!=theirSender_||view.slot>=mineCount_)return false;
+        auto& m=mine_[view.slot];
+        const auto row=ViewLocked(view.slot);
+        if(row.key!=view.key||!row.alive||row.friendly||!row.paired||m.boundPeer!=peer||m.guestRosterCredit||
+           m.boundHostBoot!=host||m.boundGuestBoot!=guest||m.terminalGeneration!=generation||
+           m.observedHostGeneration!=generation||m.protectedMelee.serial==serial)return false;
+        m.protectedMelee={(std::max)(serial,m.protectedMelee.serial),guest,now,generation};
+        m.guestDamageAt=m.tinySince=0;
+        return true;
+    }
     bool NoteGuestDamage(const nr_enemy::View& view,std::uint64_t host,std::uint64_t guest,std::uint64_t peer,
-                         std::uint32_t generation,float before,float after,std::uint64_t now){
+                         std::uint32_t generation,float before,float after,std::uint64_t now,std::uint64_t serial=0){
         if(!now||!generation||!std::isfinite(before)||!std::isfinite(after)||after<=0||before<=after)return false;
         std::lock_guard guard(lock_);
         if(!hostAuthority_||role_!=Role::Host||!standaloneEncounter_||!act_||stopped_||!following_||!PeerLive()||
@@ -1490,6 +1522,9 @@ public:
         if(row.key!=view.key||!row.alive||row.friendly||!row.paired||!peer||m.boundPeer!=peer||
            m.boundHostBoot!=host||m.boundGuestBoot!=guest||m.terminalGeneration!=generation||
            m.observedHostGeneration!=generation||m.guestRosterCredit||now<m.guestDamageAt)return false;
+        const auto& held=m.protectedMelee;
+        if(held.serial&&held.attackerBoot==guest&&held.generation==generation&&
+           ((serial&&serial<=held.serial)||now<held.at||row.guestDeathReported))return false;
         if(before>1)m.tinySince=0;
         m.guestDamageAt=now;
         return true;
@@ -1509,6 +1544,7 @@ public:
         if(m.guestRosterCredit)return m.playerLethal.serial==cause.serial;
         // A relocated binding can authorize only its already received, numbered notice.
         if(cause.relocated&&(row.reportedShot!=cause.serial||m.dead||m.gone||!m.alive))return false;
+        if(!cause.bullet&&m.protectedMelee.serial&&cause.serial<=m.protectedMelee.serial)return false;
         if(m.playerLethal.serial>cause.serial)return false;
         if(m.playerLethal.serial!=cause.serial||cause.relocated){
             if(cause.pairedBullet)++pairedLethalShots_;

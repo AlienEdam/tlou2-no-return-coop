@@ -97,6 +97,7 @@ inline bool SameContactParent(const HostRoot& mirror,Id version,const Pair& pair
 }
 
 inline void CommitRunnerContact(HostRoot& mirror,const Move& contact,const Action& accepted){
+    mirror.verifiedStage=SoloEdge::Read(contact);
     mirror.action=accepted;mirror.signedStage=contact;mirror.stage=mirror.attemptStage=contact.phase.index;
     mirror.stagePrevious=contact.phase.previous;mirror.attemptSerial=contact.serial;mirror.retryable=false;
 }

@@ -1264,6 +1264,7 @@ namespace human_follow_tests {void Run();}
 #include "paired_melee_hit.hpp"
 #include "limb_decisions.hpp"
 #include "pair_direction.hpp"
+#include "shared_contacts.hpp"
 #include "finished_target.hpp"
 #include "finisher_selection.hpp"
 #include "hostage.hpp"
@@ -2175,6 +2176,10 @@ int main(int argc,char** argv){
     hunted_settings_tests::Run();
     r228_tests::Run();
     r228_tests::GuestDamageSettlement();
+    shared_melee_tests::Roots();
+    shared_melee_tests::Priority();
+    shared_melee_tests::Continuation();
+    shared_melee_tests::Contacts();
     r229_tests::Run();
     r230_tests::Run();
     r231_tests::Run();

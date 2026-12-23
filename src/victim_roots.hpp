@@ -283,6 +283,9 @@ struct HostRoot {
     bool grabAttachmentRecorded{};
     StandingStageContinuity standingStage{};
     Move signedStage{};
+    // signedStage may only be a received opening. Capture any verified stock
+    // move, including ordinary solo windups outside the timed runner catalogue.
+    SoloEdge verifiedStage{};
     bool originalSwingEnded{};
     Id loggedStalkerFirstStrike{};
     Id stalkerReceiptEpisode{};unsigned stalkerReceiptStage{};
@@ -326,7 +329,7 @@ struct HostRoot {
     bool ObserveStalkerPhase(Id version,const Pair& actors,const Move& m,const Action& live,bool sameRoles){
         if(!sameRoles||!PendingStalkerPhase(version,actors,m)||!live.instance||!live.generation||!live.lineage.Valid())return false;
         if(live.name==m.name&&Follows(live.lineage,action.lineage)){
-            action=live;signedStage=m;stage=attemptStage=m.phase.index;stagePrevious=m.phase.previous;
+            verifiedStage=SoloEdge::Read(m);action=live;signedStage=m;stage=attemptStage=m.phase.index;stagePrevious=m.phase.previous;
             attemptSerial=m.serial;retryable=false;return true;
         }
         if(live.name==action.name&&((live.instance==action.instance&&live.generation==action.generation&&action.Matches(live))||
@@ -357,7 +360,7 @@ struct HostRoot {
         const auto live=inspect(action);
         if(!live||live->name!=move.name||!NextRunnerStrike(action,*live))return false;
         action=*live;stage=attemptStage=move.phase.index;stagePrevious=move.phase.previous;
-        attemptSerial=move.serial;retryable=false;signedStage=move;
+        attemptSerial=move.serial;retryable=false;signedStage=move;verifiedStage=SoloEdge::Read(move);
         return true;
     }
     // A signed phase can arrive while its predecessor is still playing or after it ended.
@@ -392,7 +395,7 @@ struct HostRoot {
         }
         retryable=!result.action.instance&&result.retryable;
         if(result.action.instance&&result.action.name==move.name&&(!continuing||Follows(result.action.lineage,current.lineage))){
-            action=result.action;signedStage=move;stage=move.phase.index;stagePrevious=move.phase.previous;
+            verifiedStage=SoloEdge::Read(move);action=result.action;signedStage=move;stage=move.phase.index;stagePrevious=move.phase.previous;
             originalSwingEnded=!continuing;
         }
         return true;
@@ -424,7 +427,7 @@ struct HostRoot {
         const bool opening=move.episode>episode;
         if(opening){
             if(move.phase.index&&!move.ended)return EndResult::Unrelated;
-            episode=move.episode;requestedName=r97_melee::RootName(move);pair=actors;action={};
+            verifiedStage={};episode=move.episode;requestedName=r97_melee::RootName(move);pair=actors;action={};
             copiedStalkerFlinch={};
             closed=move.ended;retryable=false;stage=attemptStage=0;attemptSerial=stagePrevious=startedAt=0;pendingEnd={};pendingAction={};
             openingSeenAt=now;waitingForOpeningActors=false;grabAttachmentRecorded=false;standingStage={};originalSwingEnded=false;
@@ -457,7 +460,7 @@ struct HostRoot {
                 if(!retryable)waitingForOpeningActors=false;
                 else if(result.waitingForOpeningActors)waitingForOpeningActors=true;
                 if(result.action.instance&&result.action.name==move.name&&(!advancing||Follows(result.action.lineage,previous.lineage))){
-                    action=result.action;stage=move.phase.index;stagePrevious=move.phase.previous;
+                    verifiedStage=SoloEdge::Read(move);action=result.action;stage=move.phase.index;stagePrevious=move.phase.previous;
                     if(r97_melee::TimedRunnerSwing(move)||r97_melee::StalkerStage(move))signedStage=move;
                     if(!advancing&&(r97_melee::ClickerFrenzy(move.name)||r97_melee::TimedRunnerSwing(move)))
                         startedAt=result.acceptedAt?result.acceptedAt:now;
@@ -645,7 +648,8 @@ struct SwingPositions {
 
 inline SwingPositions::StrikeReach MeasureStrikeReach(const SwingPositions& bodies,std::optional<float> stockLimit){
     const bool authored=stockLimit&&std::isfinite(*stockLimit)&&*stockLimit>0.f;
-    SwingPositions::StrikeReach reach{authored?*stockLimit:3.f,{},authored?"stock move":"3 m fallback"};
+    SwingPositions::StrikeReach reach{authored?(std::min)(*stockLimit,3.f):3.f,{},
+        !authored?"3 m fallback":*stockLimit>3.f?"3 m maximum":"stock move"};
     if(bodies.begin){
         double squared{};
         for(unsigned i=0;i<3;++i){

@@ -89,7 +89,7 @@ inline void NativeContacts(bool attackerHost){
         CheckGrabShot(body,f.player.handle,3,standalone::player_shots::ArrowExplosion,false);
     };
     ranged();
-    edge(e::Stage::Hold);contact(70,20,true);ranged();contact(50,0,false);
+    edge(e::Stage::Hold);contact(70,20,true);ranged();contact(50,0,true);
     edge(e::Stage::End);contact(70,20,false);
     std::array<e::Id,40> definition{};std::array<e::Id,10> descriptor{};
     std::array<e::Id,6> playerTrack{},enemyTrack{};
@@ -125,7 +125,8 @@ inline void NativeContacts(bool attackerHost){
             edge(e::Stage::Attack);
             mem::Write(f.Hp(0)+0x40,20);
             Check(e::Selection(selected));
-            edge(e::Stage::LethalFinisher);Check(!e::Selection(selected));
+            edge(e::Stage::LethalFinisher);Check(e::Selection(selected));
+            edge(e::Stage::End);
             edge(e::Stage::Attack);Check(e::Selection(selected));
             int hp{};Check(mem::Read(f.Hp(0)+0x40,hp)&&hp==20);
             mem::Write(f.Hp(0)+0x40,0);Check(!e::Selection(selected));

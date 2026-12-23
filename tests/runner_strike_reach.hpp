@@ -142,7 +142,14 @@ inline void Run(){
     vr::SwingPositions bodies{};bodies.begin=1;bodies.player={0,0,3.2f};
     using standalone::runner_swing::NamedMetres;
     Check(vr::OutsideStrikeReach(vr::MeasureStrikeReach(bodies,NamedMetres("move-2.5m-strike")))&&
-          !vr::OutsideStrikeReach(vr::MeasureStrikeReach(bodies,NamedMetres("move-4m-strike"))),"authored reach takes precedence in both directions");
+          vr::OutsideStrikeReach(vr::MeasureStrikeReach(bodies,NamedMetres("move-4m-strike"))),"stock reach cannot exceed three metres");
+    for(float metres:{2.99f,3.f,3.01f}){
+        bodies.player={0,0,metres};
+        for(float limit:{2.5f,3.f,4.f})
+            Check(vr::OutsideStrikeReach(vr::MeasureStrikeReach(bodies,limit))==(metres>(std::min)(3.f,limit)),
+                  "r796 stock distance and three metre ceiling");
+    }
+    bodies.player={0,0,3.2f};
     auto fallback=vr::MeasureStrikeReach(bodies,NamedMetres("move-combo"));
     Check(fallback.limit==3.f&&std::string_view(fallback.source)=="3 m fallback"&&vr::OutsideStrikeReach(fallback),
           "an unlabelled move uses the proven fallback");

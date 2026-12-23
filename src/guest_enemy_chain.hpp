@@ -339,6 +339,7 @@ struct GuestEnemyChain {
     void UpdateMirror(Id version,HostRoot& mirror){
         if(!scope||scope!=version||mirror.scope!=version||mirror.episode!=remote.front().episode||mirror.closed||
            !SameParticipants(mirror.pair,pair)||remote[agreed].phase.index<=mirror.stage)return;
+        mirror.verifiedStage=SoloEdge::Read(remote[agreed]);
         mirror.action=local[agreed];mirror.stage=remote[agreed].phase.index;
         mirror.stagePrevious=remote[agreed].phase.previous;mirror.attemptStage=mirror.stage;
         mirror.attemptSerial=remote[agreed].serial;mirror.retryable=false;

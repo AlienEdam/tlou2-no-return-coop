@@ -1514,6 +1514,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         if(RangePinned({clipPin.rva,clipPin.length,clipPin.fingerprint,clipPin.name}))
             player_dodge::pairHasClip=reinterpret_cast<player_dodge::PairHasClip>(base+clipPin.rva);
         if(!bystander::clips::Verify(base)||!bystander::combat::Prepare(base))return start_report::Refused(__LINE__);
+        bystander::losingCopy=&bystander::native::LosingCopy;
         bystander::returnBodyAlive=&bystander::native::ReturnBodyAlive;
         r97_players::performerDemand.store(&bystander::native::PerformerFor);
     player_dodge::returnSurvivor=&bystander::native::ReturnCopyFromNative;

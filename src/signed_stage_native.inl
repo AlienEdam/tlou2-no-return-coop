@@ -179,6 +179,12 @@ inline stage_priority::Verdict CompetingStart(const nr_enemy::Link& link,Id scop
         const Pair& p,const guest_combat::Actor& physical,const Action& enemy,Id now){
     if(!link.host||!move.witnessedPair||move.ended||move.npcAttacks||InfectedFirst(move)||
        !melee::playerDodges.SupportsStagePriority(scope))return {};
+    const hits::Target target{move.spawner,move.ordinal,move.guestId,move.hostId};
+    const bool infected=r20_off_guard::Infected(p.defenderBody);
+    if(infected&&guest_combat::paired_hit::ProtectedPartner(p.defenderBody,true)==guest_combat::paired_hit::Owner::Host){
+        stage_priority::decisions.Released(scope,target);
+        return {};
+    }
     Id episode{},start{};
     {
         std::lock_guard guard(vr::sourcesLock);
@@ -192,9 +198,12 @@ inline stage_priority::Verdict CompetingStart(const nr_enemy::Link& link,Id scop
     }
     const Id birth=stage_priority::births.At(scope,enemy.instance,enemy.generation);
     if(birth)start=birth;
-    return stage_priority::decisions.Decide(scope,{move.spawner,move.ordinal,move.guestId,move.hostId},
+    stage_priority::Edge edge{};
+    if(infected&&episode)edge={{p.enemy.book,p.attacker.handle.slot,p.attacker.handle.generation,
+        p.defender.handle.slot,p.defender.handle.generation,enemy.instance,enemy.generation},melee::RootName(move),move.phase.previous};
+    return stage_priority::decisions.Decide(scope,target,
         move.serial,move.episode,move.phase.index,move.name,episode,enemy.name,start,now,
-        move.performers?move.performers->player.generation:0);
+        move.performers?move.performers->player.generation:0,edge);
 }
 inline StageSample StageActors(Replay& r,const Action& returned){
     freeze::Span bracket(freeze::context.open==freeze::Op::Post?freeze::Op::Post:freeze::Op::Controller);

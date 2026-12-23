@@ -68,7 +68,10 @@ struct Arbiter {
             if(c.Live(now)&&!c.Allowed(scope,i!=0))c={};
             if(!a.Live(now)||!c.Live(now)||!a.Same(c))a={};
         }
-        for(unsigned i:{1u,0u}){
+        // Both starts are now on the host clock. A verified continuing
+        // assignment is already committed, even if a competing packet is late.
+        const auto first=candidates[0].start&&candidates[1].start&&candidates[0].start<candidates[1].start?0u:1u;
+        for(unsigned i:{first,1-first}){
             const auto& c=candidates[i];
             if(!c.Live(now)||c.claim.number<=retired[i])continue;
             if(winners[1-i].claim.Life()==c.claim.Life())retired[i]=c.claim.number;
@@ -80,6 +83,11 @@ struct Verdict {
     U scope{};
     Table seats{};
     // Filter a single life. Never use a body address as a life identifier.
+    bool BlocksCopy(U version,bool localHost,Target t,U now,U generation,U handle,U book)const{
+        // The signed copy would drive the opposite seat. A claim for a
+        // different handle or occurrence cannot veto the current body.
+        return generation&&handle&&book&&Find(version,localHost,t,now,generation,handle,book);
+    }
     const Seat* Find(U version,bool owner,Target t,U now,U generation=0,U handle=0,U book=0)const{
         const auto& s=seats[owner];
         return version&&version==scope&&s.Live(now)&&s.claim.Life()==t&&

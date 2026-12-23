@@ -32,6 +32,8 @@
 #include <mutex>
 #include <utility>
 
+#include "solo_continuation.hpp"
+
 namespace standalone::r97_melee {
 using Id=std::uint64_t;
 struct AttackPhase {
@@ -52,13 +54,6 @@ inline bool ValidPerformers(const NativePair& p,Id chosen){
     return chosen&&p.player.move==chosen&&p.infected.move&&p.player.generation&&p.infected.generation&&
            p.player.clip&&p.infected.clip&&p.player.role<2&&p.infected.role==1-p.player.role;
 }
-struct SoloStrike {
-    Id clip{},observedAt{},sequence{};
-    std::uint32_t step{},context{},previousGeneration{},actionGeneration{},bodyGeneration{};
-    bool hasDefender{};
-    bool operator==(const SoloStrike&)const=default;
-    static constexpr unsigned Bytes=45;
-};
 // World locator of the infected at a physical defender's signed stage edge.
 struct SwingOrigin {
     nr_enemy::Pose world{};

@@ -1,5 +1,6 @@
 #pragma once
 #include "melee_query.hpp"
+#include "melee_submission.hpp"
 #include "host_frame_cost.hpp"
 #include "paired_body_placement.hpp"
 #include <vector>
@@ -79,7 +80,6 @@ inline Decision PhysicalProof(const Decision& script,const Decision& native,bool
        script.action.defender==native.action.defender)))return native;
     return {Branch::Wait,"native target has no confirmed physical performer",native.actor,native.action};
 }
-inline bool InWindow(Id arrival,Id now){return arrival&&now>=arrival&&now-arrival<=500;}
 struct Hold {
     Decision blocker{};Id first{},released{};
 };

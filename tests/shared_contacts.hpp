@@ -1,0 +1,107 @@
+#pragma once
+#include "shared_melee.hpp"
+#include "../src/hit_wire.hpp"
+#include "../src/host_hits.hpp"
+#include "../src/encounter_scoreboard.hpp"
+#include "../src/finisher_presentation.hpp"
+#include "../src/lib/run-join/encounter-join/peer_death_melee.hpp"
+
+namespace shared_melee_tests {
+namespace hit=standalone::hits;
+struct ContactWorld {
+    float hp{};
+    bool lost{},blocked{};
+    unsigned writes{},reactions{},confirmed{};
+    hit::Observation Inspect(const hit::Event&,const hit::Progress& progress){
+        if(progress.issued&&lost){lost=false;return {};}
+        return {hp>0?hit::Health::Alive:hit::Health::Killed,{12,17,57,77},0,hp,0,writes};
+    }
+    bool Issue(const hit::Event&,const hit::Observation&,unsigned amount){
+        hp=(std::max)(0.f,hp-amount);++writes;
+        hit::Reaction response{};
+        for(unsigned i=0;i<2;++i)if(!response.Block(blocked))++reactions;
+        return true;
+    }
+    bool Confirm(const hit::Event&,const hit::Observation&){++confirmed;return true;}
+};
+inline void Contacts(){
+    namespace fp=standalone::finisher_presentation;
+    namespace sc=standalone::scoreboard;
+    namespace ej=encounter_join;
+    using U=std::uint64_t;
+    using Packet=std::vector<std::uint8_t>;
+    for(bool late:{false,true})for(bool reverse:{false,true})for(bool blocked:{false,true}){
+        const hit::Scope scope=late?hit::Scope{5015593297946630598ULL,12307821990591415219ULL,1,1}:
+            hit::Scope{8176543153468222226ULL,4645924501510955881ULL,1,1};
+        const hit::Target target=late?hit::Target{8410816843716098218ULL,5,8419387590394666736ULL,8419387590394666736ULL}:
+            hit::Target{5454861603677196160ULL,0,14514635994184636453ULL,14514635994184636453ULL};
+        auto guest=std::make_unique<hit::Channel>(),host=std::make_unique<hit::Channel>();
+        guest->Pair({});host->Pair({});guest->Link(scope,false,1000);host->Link(scope,true,1000);
+        const unsigned first=late?6:9;
+        for(unsigned i=1;i<first;++i)Check(guest->Queue(scope,{1,1,2,3},1,1000),"advance wire serial");
+        for(unsigned i=0;i<3;++i){
+            const float hp=late?45.f-12*i:100.f-30*i,damage=late?12.f:15.f;
+            const auto serial=late&&i==2?guest->QueueWeaponMelee(scope,target,12,1000,{9,{1,2,3,1},{0,0,1,0}}):
+                guest->QueueMeasured(scope,target,hit::Cause::MeasuredMelee,{hp,hp-damage},1000);
+            Check(serial==first+i,"saved guest serial");
+        }
+        std::vector<Packet> packets;
+        guest->Flush(1000,[&](hit::Bytes data){packets.emplace_back(data.begin(),data.end());return true;});
+        Check(packets.size()==first+2,"three signed requests");
+        packets.erase(packets.begin(),packets.begin()+first-1);
+        if(reverse)std::reverse(packets.begin(),packets.end());
+        for(auto& packet:packets)for(int n=0;n<2;++n)Check(host->Receive(packet,1001),"admit duplicate");
+        ContactWorld world{late?45.f:100.f,true,blocked};
+        hit::HostResolver resolver;
+        unsigned hostWrites{};
+        const auto apply=[&](const hit::Event& e,hit::Progress& p){
+            const auto result=resolver.Step(e,p,world);
+            if(result==hit::Result::Applied){
+                if(!late){world.hp-=15;++hostWrites;}
+                else if(e.serial==7){Check(world.hp==21,"M227 before host kill");world.hp=0;++hostWrites;}
+            }
+            return result;
+        };
+        host->Drain(1002,apply);
+        Check(world.writes==1&&!host->applied,"lost readback holds later contacts");
+        host->Drain(1050,apply);host->Drain(1100,apply);
+        for(auto& packet:packets)host->Receive(packet,1101);
+        host->Drain(1102,apply);
+        Check(world.writes==(late?2u:3u)&&host->applied==world.writes&&host->refused==unsigned(late)&&
+              world.reactions==(blocked?0:world.writes)&&!world.confirmed,"charge once, reaction permission independent");
+        if(!late){Check(world.hp==10&&hostWrites==3,"M012 alternating debits");world.hp=0;++hostWrites;}
+        Check(!world.hp&&hostWrites==(late?1u:4u),"independent final host debit");
+        const auto json=host->MeleeJson();
+        Check(json.find("\"received\":1001")!=std::string::npos&&json.find("\"issuedAt\":1002")!=std::string::npos&&
+              json.find("\"readAt\":1050")!=std::string::npos&&json.find("\"total\":3")!=std::string::npos&&
+              (!late||json.find("host target already killed before issue")!=std::string::npos),"join receipt to readback and final reason");
+    }
+    for(bool shown:{false,true}){
+        // M006. Both local HP readings reached zero. The host still has one life to close.
+        const fp::Key key{{17970026407988693038ULL,16809795839783906938ULL,4,1},
+            {8410816843716098218ULL,45,6403060337359068898ULL,6403060337359068898ULL},1,41};
+        auto ledger=std::make_unique<fp::Ledger>();
+        const sc::Room room{key.scope.hostBoot,key.scope.guestBoot,4,1};
+        const sc::Life life{key.target.spawner,key.target.hostId,45};
+        sc::Ledger score;score.Begin(room,sc::Seat::Host,1,1);
+        unsigned presented{},closed{};
+        const auto settle=[&](bool held){
+            return ej::SettlePeerDeath({},[&]{return ej::DeathReading{held?ej::MeleeAtDeath::LocalPair:ej::MeleeAtDeath::Free};},
+                [](const auto&){return false;},[&]{
+                    return ledger->ClaimUnshown(0,key,[&]{++presented;return true;});
+                },[](bool){return true;});
+        };
+        Check(settle(true).held&&!presented,"protected role stays live");
+        if(shown){ledger->Presented(0,key,101,fp::ShownBy::SignedRole);++presented;}
+        for(int i=0;i<2;++i){
+            if(settle(false).issued)++closed;
+            score.Enemy(room,life,sc::Seat::Guest,true);
+        }
+        Check(presented==1&&closed==unsigned(!shown)&&score.View().board.kills==std::array<unsigned,2>{0,1},
+              "one visible death, no duplicate stock issue or award");
+        auto newer=key;++newer.generation;
+        Check(ledger->ClaimUnshown(0,newer,[]{return true;}),"replacement has an independent death");
+    }
+    std::puts("PASS r796 M012 M227 reversed duplicates, lost readback and M006 simultaneous zero, one presentation and award");
+}
+}

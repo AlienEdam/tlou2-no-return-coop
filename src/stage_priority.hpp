@@ -56,6 +56,14 @@ public:
 inline Births births;
 struct Entry {Verdict verdict{};Id through{};};
 inline constexpr Id Lifetime=500;
+// The stage generation belongs to an animation. The handles below identify
+// its performers across phases and body-address changes. Never send local slots.
+struct FightIdentity {
+    Id book{},copySlot{},copyGeneration{},enemySlot{},enemyGeneration{},action{},generation{};
+    bool operator==(const FightIdentity&)const=default;
+    explicit operator bool()const{return book&&copySlot&&copyGeneration&&enemySlot&&enemyGeneration&&action&&generation;}
+};
+struct Edge {FightIdentity identity{};Id root{},previous{};};
 class Decisions {
     mutable std::mutex lock_;
     Id scope_{},sequence_{},journalCount_{};
@@ -64,6 +72,13 @@ class Decisions {
     std::array<Start,128> starts_{};
     unsigned next_{};
     std::array<Entry,16> active_{};
+    struct Fight {Verdict first{};Edge edge{};Id wire{},phase{},move{},at{};};
+    std::array<Fight,128> fights_{};
+    void ClearTarget(Target target){
+        for(auto& f:fights_)if(f.first.target==target)f={};
+        for(auto& e:active_)if(e.verdict.target==target)e={};
+        for(auto& e:direction_)if(e.verdict.target==target)e={};
+    }
     // Display alone remembers a contested start beyond the wire snapshot.
     std::array<Entry,128> direction_{};
     std::array<Verdict,256> journal_{};
@@ -75,7 +90,7 @@ public:
         std::lock_guard lock(lock_);
         if(scope==scope_&&host==host_)return;
         activeScope=0;hostScope=host?scope:0;
-        scope_=scope;host_=host;starts_={};active_={};direction_={};sequence_=0;next_=0;activeScope=scope;
+        scope_=scope;host_=host;starts_={};active_={};fights_={};direction_={};sequence_=0;next_=0;activeScope=scope;
     }
     // Age in the signed packet is elapsed time since the owner published the edge.
     // The measured one-way transit maps that publication onto the host's clock.
@@ -87,7 +102,7 @@ public:
         starts_[next_++%starts_.size()]={target,episode,phase,move,received-age-Id(transit+.5)};
     }
     Verdict Decide(Id scope,Target target,Id wire,Id episode,Id phase,Id move,
-                   Id enemyEpisode,Id enemyMove,Id enemyStart,Id now,std::uint32_t partnerGeneration=0){
+                   Id enemyEpisode,Id enemyMove,Id enemyStart,Id now,std::uint32_t partnerGeneration=0,Edge edge={}){
         std::lock_guard lock(lock_);
         if(!scope||scope!=scope_||!host_||!wire||!target)return {};
         Id start{};
@@ -99,6 +114,29 @@ public:
             if(!slot&&e.through<=now)slot=&e;
         }
         if(!slot||(slot->verdict.target==target&&slot->verdict.wire>wire))return {};
+        if(edge.identity&&edge.root&&episode&&enemyEpisode&&enemyMove&&move){
+            auto* f=&fights_.front();
+            for(auto& candidate:fights_){
+                if(candidate.first.target==target){f=&candidate;break;}
+                if(candidate.at<f->at)f=&candidate;
+            }
+            const auto& prior=f->first;
+            if(prior.target==target&&wire<f->wire)return {};
+            const bool same=prior.target==target&&prior.partnerEpisode==episode&&prior.enemyEpisode==enemyEpisode&&
+                prior.enemyMove==enemyMove&&edge.identity==f->edge.identity;
+            if(same){
+                const bool repeat=phase==f->phase&&move==f->move&&edge.previous==f->edge.previous;
+                const bool next=wire>f->wire&&phase==f->phase+1&&edge.previous==f->move;
+                if(edge.root!=f->edge.root||(!repeat&&!next))return {};
+                v.partnerStart=prior.partnerStart;v.enemyStart=prior.enemyStart;
+            }else{
+                if(prior.target==target)ClearTarget(target);
+                if(v.winner()!=Winner::Unknown)f->first=v;
+            }
+            if(v.winner()!=Winner::Unknown){
+                f->edge=edge;f->wire=wire;f->phase=phase;f->move=move;f->at=now;
+            }
+        }
         if(slot->verdict!=v)Remember(v);
         *slot={v,now+Lifetime};
         if(v.winner()!=Winner::Unknown){
@@ -117,11 +155,24 @@ public:
             for(const auto& e:active_)if(e.through>now&&(host?e.verdict.target.hostId:e.verdict.target.guestId)==local)return e;
         return {};
     }
+    void Released(Id scope,Target target){
+        std::lock_guard lock(lock_);
+        if(scope&&scope==scope_&&target)ClearTarget(target);
+    }
+    void PlayerEnded(Id scope,Target target,Id episode,Id wire,Id phase,Id move,Id root){
+        std::lock_guard lock(lock_);
+        if(!scope||scope!=scope_||!host_)return;
+        for(const auto& f:fights_)if(f.first.target==target&&f.first.partnerEpisode==episode&&
+            f.wire<wire&&f.phase==phase&&f.move==move&&f.edge.root==root){ClearTarget(target);break;}
+    }
     void AttackEnded(Id scope,Target target,Id episode){
         if(!episode||hostScope!=scope)return;
         std::lock_guard lock(lock_);
-        if(scope==scope_)for(auto& e:direction_)
-            if(e.verdict.target==target&&e.verdict.enemyEpisode==episode)e={};
+        if(scope==scope_){
+            for(auto& f:fights_)if(f.first.target==target&&f.first.enemyEpisode==episode)f={};
+            for(auto& e:active_)if(e.verdict.target==target&&e.verdict.enemyEpisode==episode)e={};
+            for(auto& e:direction_)if(e.verdict.target==target&&e.verdict.enemyEpisode==episode)e={};
+        }
     }
     bool AllowsDirection(Id scope,Target target,bool ownerHost,Id started)const{
         if(!scope||hostScope!=scope)return true;

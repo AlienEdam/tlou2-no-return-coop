@@ -1,7 +1,7 @@
 #pragma once
 #include "deadly_bite_hooks.hpp"
 #include "assault_director_script.hpp"
-#include <utility>
+#include "melee_submission.hpp"
 #include "lib/run-join/encounter-join/pins.hpp"
 
 namespace standalone::melee_strike_guard {
@@ -15,14 +15,6 @@ inline constexpr std::array Pins{
     Pin{"retail weapon definition registry",0x1163da0,115,0xd694aace316d9164ULL},
     Pin{"best melee script getter",0xcb2e60,0x68,0x5979c5d173b513c0ULL}
 };
-inline bool ClaimStart(bool* issued){
-    return !issued||!std::exchange(*issued,true);
-}
-inline const char* Missing(Id key,Id definition,Id component){
-    if(!key)return "copy best melee weapon unavailable";
-    if(!definition)return "copy weapon gameplay definition unavailable";
-    return component?nullptr:"copy melee component unavailable";
-}
 // Use the inventory belonging to this seat. The script getter takes no actor
 // and can select the physical player when invoked outside a player context.
 inline const char* CheckCopy(mem::Handle seat,std::uintptr_t actor){

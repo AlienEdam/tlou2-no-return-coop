@@ -23,7 +23,7 @@ inline encounter_join::PairOwner Game::RegisteredPartner(std::uint64_t id,std::u
     const auto body=peer_death_damage::Resolve(base,id);
     if(!body||guest_combat::Identify(body).id!=id)return {};
     actor=body;
-    return guest_combat::paired_hit::Registered(body,true);
+    return guest_combat::paired_hit::ProtectedPartner(body,true);
 }
 inline bool Game::FollowMelee(unsigned slot,std::uint64_t id,EnemyReading& reading,std::uint64_t now){
     return guest_combat::paired_hit::Follow(*this,slot,id,reading,now);
@@ -241,6 +241,13 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         }
     }
     const bool incomingHostDeath=!initial.host&&ordinary&&infected&&row.peerKilled&&!row.peerAlive;
+    // A registered pair on either seat must finish before the ordinary stock
+    // death or a quiet settlement can take ownership of its victim.
+    const auto committedMelee=[&](hits::BlowCause cause){
+        namespace ph=guest_combat::paired_hit;
+        return ordinary&&infected&&!row.reportedShot&&fp::Melee(cause)&&ph::Enabled()&&
+            ph::Paired(ph::ProtectedPartner(subjectBody,initial.host));
+    };
     const auto shownHostKill=[&](hits::BlowCause cause){
         return fp::ledger.ForHostKill(row.slot,presentationKey,cause,incomingHostDeath);
     };
@@ -271,6 +278,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                         worldActive&&native_join::shared.actorAllowed&&!native_join::practiceProfile&&
                         peer_death_damage::Resolve(base,id)==target.body&&target.Same()&&peer_death_damage::Supported(base,target)&&
                         current(false,subject.handle.generation);
+                    if(committedMelee(contact.cause))return VictimDeathPlan{true,false};
                     const bool hostMeleeDeath=!initial.host&&row.peerKilled&&!row.peerAlive;
                     if(shownHostKill(contact.cause)!=fp::ShownBy::None){
                         const bool ready=bound&&hp>0&&guest_combat::originalHealth&&
@@ -458,6 +466,7 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
     };
     const bool returnedWound=returnedContact();
     const auto protectedMelee=[&]{
+        if(committedMelee(blow.cause))return true;
         return initial.host&&ordinary&&!row.reportedShot&&!returnedWound&&
             (fp::Melee(blow.cause)||blow.cause==hits::BlowCause::Unknown)&&
             guest_combat::paired_hit::PairedFloor(subjectBody,guest_combat::paired_hit::Owner::Guest).outside;
