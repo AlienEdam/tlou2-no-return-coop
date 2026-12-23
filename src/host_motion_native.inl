@@ -343,6 +343,61 @@ inline constexpr char DefenseOwner[]="defense phase";
 inline constexpr char ParticipantOwner[]="native participant";
 inline constexpr char NativeSigned[]="native signed action";
 using host_timing::PairSource;
+// Inspect has verified the living body. Keep the existing owner priority,
+// and bind the draw to the participants and the episodes they proved.
+inline std::optional<Owner> Observed(const Body& b,const Map& m,Time now,PairSource* source){
+    using pair_direction::Performers;
+    const auto protect=[&](const char* reason,Time action=0){
+        if(source)*source={reason,action};
+        return Owner::Signed;
+    };
+    const auto identify=[&](const Performers& actors,bool defending,Time visual,Time claim){
+        source->fight={{m.scope,b.key.book,m.spawner,m.occurrence,m.id,m.peerId,m.handle,m.actor,m.generation,
+                        actors.player,actors.playerId,actors.playerGeneration,defending},visual,claim};
+    };
+    const auto performers=[](const r97_melee::VisualPhase& p){
+        return Performers{p.enemyActor,p.playerActor,p.playerId,p.playerGeneration,p.name};
+    };
+    const auto owns=[&](const auto& window,r97_melee::VisualPhase& phase){
+        return window.MayOwn(m.actor)&&window.Read(false,m.scope,now,phase)&&phase.enemyActor==m.actor&&
+            phase.enemyGeneration==m.generation&&phase.hostId==m.peerId&&phase.guestId==m.id&&
+            phase.spawner==m.spawner&&phase.ordinal==m.occurrence;
+    };
+    pair_direction::GuestAction proposal{};
+    if(const auto claim=pair_direction::GuestRoot(m,now,&proposal)){
+        protect(Directing,claim);
+        if(source&&proposal.Matches(m,b.key.book,now)){
+            r97_melee::VisualPhase phase{};
+            const bool same=owns(r97_melee::visual,phase)&&performers(phase)==proposal.actors;
+            identify(proposal.actors,false,same?phase.episode:0,claim);
+        }
+        return Owner::Signed;
+    }
+    if(b.human&&!LegacyHuman(b)&&r97_melee::Owns(m.scope,m.id,now))return protect("human melee ownership");
+    if(const auto lease=bystander::Enemy(m.actor))return protect(ByEnemy,lease->action);
+    if(playback_options::Holds(m.actor,now))return protect("playback hold");
+    const auto confirmed=[&](const char* reason,const r97_melee::VisualPhase& phase,bool defending){
+        if(source){
+            const auto actors=performers(phase);
+            *source={reason,phase.episode};
+            if(!defending)proposal=pair_direction::channel.Current(m.scope).proposal;
+            const bool same=proposal.Matches(m,b.key.book,now)&&proposal.actors==actors;
+            identify(actors,defending,phase.episode,same?proposal.number:0);
+        }
+        return Owner::Signed;
+    };
+    Time action{};
+    paired_melee::Confirmation proof{};
+    if(paired_melee::channel.Protect(m,now,&action,&proof)){
+        if(proof.phase.episode)return confirmed(PairedProtection,proof.phase,proof.defending);
+        return protect(PairedProtection,action);
+    }
+    if(r97_melee::OwnsGrabRoot(m.scope,m.id,m.actor,m.generation,now,&action))return protect(GrabRoot,action);
+    r97_melee::VisualPhase phase{};
+    if(owns(r97_melee::visual,phase))return confirmed(VisualOwner,phase,false);
+    if(owns(r97_melee::defense,phase))return confirmed(DefenseOwner,phase,true);
+    return {};
+}
 inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinaryTiming=nullptr,bool* terminal=nullptr,PairSource* source=nullptr,bool* timingUnknown=nullptr){
     const auto protect=[&](const char* reason,Time action=0,Time generation=0){
         if(source)*source={reason,action,generation};
@@ -367,20 +422,7 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
         const auto holds=[&](const carry::Guard& g){return g.Matches(b.scope,captiveLife,b.key.book,b.handle,b.generation,now);};
         if(holds(carry::own.load())||holds(carry::other.load())||holds(carry::returning.load()))return protect("verified captive");
     }
-    if(const auto claim=pair_direction::GuestRoot(m,now))return protect(Directing,claim);
-    if(b.human&&!LegacyHuman(b)&&r97_melee::Owns(m.scope,m.id,now))return protect("human melee ownership");
-    if(const auto lease=bystander::Enemy(m.actor))return protect(ByEnemy,lease->action);
-    if(playback_options::Holds(m.actor,now))return protect("playback hold");
-    Time action{};
-    if(paired_melee::channel.Protect(m,now,&action))return protect(PairedProtection,action);
-    if(r97_melee::OwnsGrabRoot(m.scope,m.id,m.actor,m.generation,now,&action))return protect(GrabRoot,action);
-    r97_melee::VisualPhase phase{};
-    const auto owns=[&](auto& observer){
-        return observer.MayOwn(m.actor)&&observer.Read(false,m.scope,now,phase)&&phase.enemyActor==m.actor&&
-            phase.enemyGeneration==m.generation&&phase.hostId==m.peerId&&phase.guestId==m.id;
-    };
-    if(owns(r97_melee::visual))return protect(VisualOwner,phase.episode);
-    if(owns(r97_melee::defense))return protect(DefenseOwner,phase.episode);
+    if(const auto owner=Observed(b,m,now,source))return *owner;
     if(const auto physical=readPhysicalAction.load())if(const auto pair=physical(m);pair.attached){
         if(source)*source={nullptr,pair.slot,pair.generation};
         return Owner::Attached;
@@ -438,7 +480,7 @@ inline std::atomic<Stamp> presentation{};
 inline bool Acquired(Owner o){return o==Owner::Signed||o==Owner::Reaction||o==Owner::Attached||o==Owner::Physics;}
 // The first native writer or animation job selects the clock for this render.
 // An intervening owner change revokes that choice, including within a render.
-inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,Time us,bool terminal=false,PairSource source={},
+inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,Time us,bool terminal=false,const PairSource& source={},
                      unsigned dogCapture=0,Time arrived=0){
     if(s.body.dog){
         if(owner!=Owner::Ordinary||!ordinary||terminal){

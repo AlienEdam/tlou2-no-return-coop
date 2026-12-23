@@ -63,14 +63,24 @@ template<class Verify> bool Decode(std::span<const std::uint8_t> bytes,Sample& o
 }
 // The render callback owns a local actor+generation and the paired enemy book
 // supplies independent process IDs. These local pointers never enter packets.
-template<class Map> bool Protects(const Local& who,const Map& m,Clock now){
+struct Confirmation {
+    r97_melee::VisualPhase phase{};
+    bool defending{};
+};
+template<class Map> bool Protects(const Local& who,const Map& m,Clock now,Confirmation* proof=nullptr){
     if(!who.Live(now)||who.host||!who.pair||who.version!=m.scope||who.actor!=m.actor||who.generation!=m.generation||
        who.pair.guestId!=m.id||who.pair.hostId!=m.peerId||who.pair.spawner!=m.spawner||who.pair.ordinal!=m.occurrence)return false;
-    if(!who.episode)return true; // The joint-based playback path has no command episode.
+    if(!who.episode){
+        if(proof)*proof={};
+        return true; // The joint-based playback path has no command episode.
+    }
     const auto& window=who.pair.npcAttacker?r97_melee::defense:r97_melee::visual;
     r97_melee::VisualPhase phase{};
-    return window.MayOwn(m.actor)&&window.Read(false,m.scope,now,phase)&&phase.episode==who.episode&&
-           phase.enemyActor==m.actor&&phase.enemyGeneration==m.generation&&phase.name==who.pair.move;
+    if(!window.MayOwn(m.actor)||!window.Read(false,m.scope,now,phase)||phase.episode!=who.episode||
+       phase.enemyActor!=m.actor||phase.enemyGeneration!=m.generation||phase.name!=who.pair.move||
+       phase.spawner!=m.spawner||phase.ordinal!=m.occurrence||phase.guestId!=m.id||phase.hostId!=m.peerId)return false;
+    if(proof)*proof={phase,who.pair.npcAttacker};
+    return true;
 }
 template<class Map> bool RemoteTarget(const Local& owner,const Sample& s,const Map& m,Clock now){
     return s.count&&s.pair&&owner.Live(now)&&owner.host&&owner.scope==s.scope&&owner.version==m.scope&&m.actor&&m.generation&&
@@ -104,10 +114,10 @@ public:
     Local Current(){std::lock_guard guard(lock_);return local_;}
     bool MayCapture(std::uintptr_t actor)const{return actor&&guestActor_.load(std::memory_order_relaxed)==actor;}
     bool MayShow(std::uintptr_t actor)const{return actor&&hostActor_.load(std::memory_order_relaxed)==actor;}
-    template<class Map> bool Protect(const Map& m,Clock now,Clock* revision=nullptr){
+    template<class Map> bool Protect(const Map& m,Clock now,Clock* revision=nullptr,Confirmation* proof=nullptr){
         if(!MayCapture(m.actor))return false;
         std::lock_guard guard(lock_);
-        if(!Protects(local_,m,now))return false;
+        if(!Protects(local_,m,now,proof))return false;
         if(revision)*revision=revision_;
         return true;
     }

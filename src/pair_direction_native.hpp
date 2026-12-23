@@ -55,7 +55,8 @@ inline Observation Local(const nr_enemy::Link& link,U scope,U now){
         return {};
     }
     if(!pd::PlayerBound(p,0,link,scope,now))return {};
-    return {Read::Paired,Key(v,link.host),{enemy.handle.slot,enemy.handle.generation,v.key.book}};
+    return {Read::Paired,Key(v,link.host),{enemy.handle.slot,enemy.handle.generation,v.key.book},
+            {victim,body,player.id,player.handle.generation,a->name}};
 }
 inline Observation Resolve(void* context,const nr_enemy::Link& link,Target t){
     const auto v=enemies::book.TrialView(t.spawner,t.occurrence);

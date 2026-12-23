@@ -40,20 +40,27 @@ struct Seat {
     bool Same(const Seat& b)const{return claim==b.claim&&binding==b.binding;}
 };
 enum class Read {Unknown, Released, Paired};
-struct Observation {Read state{};Target target{};Binding binding{};};
+// Local evidence only. A pending proposal can identify a draw before
+// approval arrives. It never grants ownership or goes into a packet.
+struct Performers {
+    U enemy{},player{},playerId{},playerGeneration{},move{};
+    bool operator==(const Performers&)const=default;
+};
+struct Observation {Read state{};Target target{};Binding binding{};Performers actors{};};
 struct Source {
     Seat seat{};
     U next{};
+    Performers actors{};
     void Sample(Observation s,U now){
         // Expiry ends display, not the fight. Only a witnessed exit or a
         // different binding can give the next claim a new start.
-        if(s.state==Read::Released)seat={};
+        if(s.state==Read::Released){seat={};actors={};}
         if(s.state!=Read::Paired||!s.target||!s.binding)return;
         if(seat.claim.Life()!=s.target||seat.binding!=s.binding){
             const auto& t=s.target;
             seat={{t.spawner,t.occurrence,t.guestId,t.hostId,s.binding.generation,++next,now},s.binding,0,now};
         }
-        seat.until=now+Lease;
+        seat.until=now+Lease;actors=s.actors;
     }
 };
 using Table=std::array<Seat,2>; // guest, host
@@ -79,9 +86,20 @@ struct Arbiter {
         }
     }
 };
+struct GuestAction {
+    Target target{};
+    U number{},until{};
+    Binding binding{};
+    Performers actors{};
+    template<class Map> bool Matches(const Map& m,U book,U now)const{
+        return number&&now<until&&binding==Binding{m.handle,m.generation,book}&&actors.enemy==m.actor&&actors.player&&
+            actors.playerId&&actors.playerGeneration&&actors.move&&target==Target{m.spawner,m.occurrence,m.id,m.peerId};
+    }
+};
 struct Verdict {
     U scope{};
     Table seats{};
+    GuestAction proposal{};
     // Filter a single life. Never use a body address as a life identifier.
     bool BlocksCopy(U version,bool localHost,Target t,U now,U generation,U handle,U book)const{
         // The signed copy would drive the opposite seat. A claim for a
@@ -115,20 +133,25 @@ class Channel {
     Table sending_{};
     std::atomic<U> active_{},guestRoot_{},reset_{};
     std::atomic<Verdict> view_{};
-    void Publish(const Table& table){guestRoot_=table[0].claim.guest;view_.store({active_.load(),table});}
+    Performers actors_{};
+    void Publish(const Table& table){
+        const auto& s=sending_[0];
+        guestRoot_=table[0].claim.guest;
+        view_.store({active_.load(),table,{s.claim.Life(),s.claim.number,s.until,s.binding,actors_}});
+    }
 public:
     void Connect(U scope,U now){
         if(active_.load()==scope)return;
         std::lock_guard guard(lock_);
         active_=0;epoch_=now;nextSend_=lastPeer_=peerTick_=mappedTick_=rejected_=0;++reset_;
-        peer_={};sending_={};offered_={};Publish({});active_=scope;
+        peer_={};sending_={};actors_={};offered_={};Publish({});active_=scope;
     }
     U Epoch()const{return reset_.load();}
     bool MayOwn(U guest)const{return guest&&guestRoot_.load(std::memory_order_relaxed)==guest;}
     bool Active(U scope)const{return scope&&active_==scope;}
     Verdict Current(U scope)const{return Active(scope)?view_.load():Verdict{};}
     Peer Pending(U scope){std::lock_guard guard(lock_);return Active(scope)?peer_:Peer{};}
-    void Commit(U scope,Table visible,Table outgoing,U denied,U seen=0,U hostNow=0){
+    void Commit(U scope,Table visible,Table outgoing,U denied,U seen=0,U hostNow=0,Performers actors={}){
         std::lock_guard guard(lock_);if(!Active(scope)||seen!=peer_.sequence)return;
         // An asymmetric route can make the guest's estimate outlast ours.
         // Only an echo of a later snapshot proves the old grant was withdrawn.
@@ -139,7 +162,7 @@ public:
             if(old.life!=outgoing[i].claim.Life())outgoing[i]={};
         }
         if(!outgoing[0].Same(sending_[0])||!outgoing[1].Same(sending_[1])||denied!=rejected_)nextSend_=0;
-        sending_=outgoing;rejected_=denied;Publish(visible);
+        sending_=outgoing;actors_=actors;rejected_=denied;Publish(visible);
     }
     template<class Sign,class Tx> void Send(const nr_enemy::Link& link,U scope,U now,Sign sign,Tx tx){
         Packet p{};
@@ -244,7 +267,7 @@ struct Coordinator {
             if(!accepted.Live(now)||accepted.claim!=own.claim||own.claim.number<=peer.rejected||
                bound.claim.Life()==own.claim.Life())own={};
             else own.until=(std::min)(own.until,accepted.until);
-            c.Commit(scope,{own,bound},{local.seat,{}},0,peer.sequence);
+            c.Commit(scope,{own,bound},{local.seat,{}},0,peer.sequence,0,local.actors);
         }
     }
 };
@@ -252,12 +275,14 @@ inline Coordinator coordinator;
 inline bool Directs(U scope,bool owner,Target t,U now,U generation=0,U handle=0,U book=0){
     return channel.Current(scope).Find(scope,owner,t,now,generation,handle,book)!=nullptr;
 }
-template<class Map> U GuestRoot(const Map& m,U now){
+template<class Map> U GuestRoot(const Map& m,U now,GuestAction* proposal=nullptr){
     if constexpr(requires{m.handle;}){
         if(!channel.MayOwn(m.id)||!m.generation||!m.handle)return 0;
         const auto verdict=channel.Current(m.scope);
-        if(const auto* seat=verdict.Find(m.scope,false,{m.spawner,m.occurrence,m.id,m.peerId},now,m.generation,m.handle))
+        if(const auto* seat=verdict.Find(m.scope,false,{m.spawner,m.occurrence,m.id,m.peerId},now,m.generation,m.handle)){
+            if(proposal&&verdict.proposal.number==seat->claim.number)*proposal=verdict.proposal;
             return seat->claim.number;
+        }
     }
     return 0;
 }

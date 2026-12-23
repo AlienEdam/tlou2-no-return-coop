@@ -6,9 +6,12 @@
 #include "../src/host_motion_timing.hpp"
 #include "../src/bystander_lease.hpp"
 
+#include "fight_draw.hpp"
+
 namespace shared_melee_tests {
 inline void Check(bool ok,const char* reason){if(!ok)throw std::runtime_error(reason);}
 inline void Roots(){
+    fight_draw::Run();
     namespace ht=standalone::host_timing;
     namespace dir=standalone::pair_direction;
     namespace by=standalone::bystander;

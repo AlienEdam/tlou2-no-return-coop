@@ -155,13 +155,37 @@ struct Retired {
     }
 };
 inline Retired retired;
-// Local to one bound body. The writer identifies the numbering source.
-// Different sources can have the same action number, even in one frame.
+// The visual episode and the guest's proposed action have independent
+// numbers. Remember their overlap through a late grant or a missed poll.
+// Local sample counters and channel revisions can restart on a failed read.
+struct GuestFight {
+    struct Participants {
+        Time scope{},book{},spawner{},ordinal{},guest{},host{},handle{},enemy{},generation{};
+        Time player{},playerId{},playerGeneration{};
+        bool defending{};
+        bool operator==(const Participants&)const=default;
+    } who{};
+    Time visual{},claim{};
+    bool Continue(const GuestFight& next){
+        if(who!=next.who)return false;
+        if((visual&&next.visual&&visual!=next.visual)||(claim&&next.claim&&claim!=next.claim))return false;
+        if(!(visual&&next.visual)&&!(claim&&next.claim))return false;
+        if(next.visual)visual=next.visual;
+        if(next.claim)claim=next.claim;
+        return true;
+    }
+};
 struct PairSource {
     const char* writer{};
     Time action{},generation{};
+    GuestFight fight{};
     PairSource(const char* name=nullptr,Time id=0,Time gen=0):writer(name),action(id),generation(gen){}
-    bool operator==(const PairSource&)const=default;
+    bool Continue(const PairSource& next){
+        if(fight.who.scope||next.fight.who.scope)return fight.Continue(next.fight);
+        // Unrelated owners (e.g. bystander action and stock allocation)
+        // have no common episode proof, even if their numbers coincide.
+        return writer==next.writer&&action==next.action&&generation==next.generation;
+    }
 };
 struct Playback {
     infected_locomotion::Stream locomotion;
@@ -172,8 +196,8 @@ struct Playback {
     PairSource pairSource{};
     // The first eligible rig belongs to the new owner, never its predecessor.
     // A missed render does not consume the one living return.
-    void PairFrame(Time frame,PairSource source){
-        if(!pairReturn||source!=pairSource){
+    void PairFrame(Time frame,const PairSource& source){
+        if(!pairReturn||!pairSource.Continue(source)){
             pairSource=source;pairDrawFloor=frame;handback.Forget();
         }
         pairReturn=true;
