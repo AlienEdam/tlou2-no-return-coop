@@ -1,7 +1,7 @@
 // Runtime overlays for the retail Hunted and boss state actions. Only the
 // enumerated action is changed. Other actions sharing its lambda keep the original.
 namespace scaling_vm {
-enum class Edit { Clock,Spawn,Full,Health,Garage,Attached,Detached,Split,Attacked,Inactive,Reset };
+enum class Edit { Clock,Spawn,Full,Health,Garage,Attached,Detached,Split,Attacked,Inactive,Reset,Preparation,BagOpen,BagClose,PrepEnd,LiveMenu };
 struct Route {
     const char* manager;const char* state;const char* track;unsigned index,kind;Id event,hash;
     Edit edit;std::array<unsigned,2> strings{};
@@ -25,8 +25,15 @@ constexpr Route routes[]{
     {"ss-t2r-med-ratking-split","setup-split","main",0,3,0,0x8c9781df825284ec,Edit::Split},
     {"ss-t2r-med-ratking-split","damage-split-active","check-cleanup",0,0,0,0x25cc419abe4c87e8,Edit::Health},
     {"ss-t2r-med-ratking-split","damage-split-active","main",0,2,Sid("npc-attacked"),0x75e39fbeb1bc3a7a,Edit::Attacked},
-    {"ss-t2r-med-ratking-split","damage-split-inactive","main",0,0,0,0x1ffabf37cb38857c,Edit::Inactive}
+    {"ss-t2r-med-ratking-split","damage-split-inactive","main",0,0,0,0x1ffabf37cb38857c,Edit::Inactive},
+    {"ss-survival-manager","survival-preparation","main",5,0,0,0xbc2bb9e0917a3f85,Edit::Preparation},
+    {"ss-survival-manager","--all--","main",0,2,Sid("backpack-opened"),0xbb70dc5f9a54e531,Edit::BagOpen},
+    {"ss-survival-manager","--all--","main",0,2,Sid("backpack-closed"),0xa1356fb5dc995588,Edit::BagClose},
+    {"ss-survival-manager","--all--","main",1,2,Sid("backpack-closed"),0x1e0d25d726330b7c,Edit::BagClose},
+    {"ss-survival-manager","survival-preparation","main",6,0,0,0xa4e6c5523f88198f,Edit::PrepEnd},
+    {"ss-encounter-manager","--script--","main",0,3,0,0x1f9a9fb03a06174d,Edit::LiveMenu,{8}}
 };
+#include "hunted_script.inl"
 inline void Hunted(Code c,Edit edit){
     if(edit==Edit::Clock){
         auto stock=c.Redirect(203);
@@ -122,6 +129,8 @@ inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Progr
     words.resize(fn.count);out.body=std::move(words);
     Code c{out.body,symbols};
     if(route.edit<=Edit::Full)Hunted(c,route.edit);
+    else if(route.edit==Edit::LiveMenu)PauseMenu(c);
+    else if(route.edit>=Edit::Preparation)Preparation(c,route.edit);
     else Boss(c,route.edit,fn.count);
     fn.count=c.Pc();out.body.insert(out.body.end(),symbols.begin(),symbols.end());
     fn.code=reinterpret_cast<Id>(out.body.data());fn.symbols=fn.code+8ULL*fn.count;

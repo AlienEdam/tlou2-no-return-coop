@@ -497,7 +497,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         hostBoard=canHost.load()&&nj::network.HostingBoardOpen();
         const bool readPairing=join_flow::ReadPairing(&NoReturnJoinPairing,view);
         if(!readPairing||!view.paired)r21_combat_coordinator::admission.Clear();
-        if(readPairing&&(!session||view.epoch!=epoch||role!=nextRole)) {
+        if(readPairing&&view.valid&&(!session||view.epoch!=epoch||role!=nextRole)) {
             guestFreeze={};
             freeze::Encounter(0,now);
             host_hang::journal.SetEncounter(0,now);
@@ -531,6 +531,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         if(!session){Sleep(20);continue;}
         session->AdvertisePairOwner(guest_combat::paired_hit::Enabled());
         session->AdvertiseEncounterSpawn(encounter_spawn::available);
+        session->AdvertisePreparation(hunted_prep::enabled&&!nj::practiceProfile);
         const auto run=ReadRun();
         lastRunLive=run.live;
         standalone::reports::Status(role==Role::Host,run.live,static_cast<unsigned>(session->CurrentSeq()));
@@ -547,6 +548,14 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             const world_resources::Pair boots{host?session->Boot():session->PeerBoot(),host?session->PeerBoot():session->Boot()};
             const bool matching=admitted&&session->PeerPresent(now)&&!session->SameRole()&&
                 session->Following()&&place.start==session->CurrentSeq();
+            const auto start=session->CurrentSeq();
+            const hunted_prep::Room preparation{boots.host,boots.guest,place.sub,start,enemies::book.TrialEpoch()};
+            const hunted_prep::Observation observation{readPairing&&view.valid,run.live,scene==nj::Scene::Encounter,
+                run.ended||scene==nj::Scene::Hub||scene==nj::Scene::Menu||nj::practiceProfile,place.node,place.start};
+            hunted_prep::channel.Route(preparation,host,session->SupportsPreparation(),matching,observation.Read(preparation));
+            const bool playing=run.live&&(scene==nj::Scene::Hub||scene==nj::Scene::Encounter);
+            coop_pause::liveUntil=playing&&admitted&&session->PeerPresent(now)&&!session->SameRole()&&
+                !nj::practiceProfile&&readPairing&&view.paired?now+500:0;
             world_resources::Link(room,boots,host,session->SupportsSharedResources(),matching,
                                   scene==nj::Scene::Hub||scene==nj::Scene::Menu,shotPair&&session->SupportsSharedResources());
         }

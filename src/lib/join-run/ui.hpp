@@ -1,5 +1,6 @@
 #pragma once
 #include "network_activity.hpp"
+#include "../../coop_pause.hpp"
 #include "../../encounter_card.hpp"
 #include "shared.hpp"
 #include "lobby_difficulty.hpp"
@@ -235,13 +236,18 @@ inline void* __fastcall InitHook(void* file,void* result,const char* name,menu::
             else ++shared.menuFaults;
         }catch(...){++shared.menuFaults;}
     }
-    return originalInit(file,result,name,root,flag);
+    standalone::coop_pause::Page pause{};
+    const bool found=standalone::coop_pause::ReadPage(name,root,pause);
+    auto* initialized=originalInit(file,result,name,root,flag);
+    if(found&&initialized)standalone::coop_pause::pages.Loaded(file,pause);
+    return initialized;
 }
 inline void __fastcall UnloadHook(void* file) {
     std::unique_ptr<menu::PagePatch> keep;
     {std::lock_guard guard(documentMutex);const auto it=documents.find(file);if(it!=documents.end()){keep=std::move(it->second);documents.erase(it);keep->Restore();internet::menuOpen=!documents.empty();}}
     // Keep the cloned definitions alive through native destruction; the native
     // document descriptor already points back into its own original allocation.
+    standalone::coop_pause::pages.Unloaded(file);
     originalUnload(file);
 }
 #include "setup_dialog.inl"

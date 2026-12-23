@@ -943,12 +943,14 @@ void RecordAssault(assault_waves::Event event){
 }
 #include "wave_test_events.inl"
 #include "encounter_scaling_events.inl"
+#include "coop_time_events.inl"
 std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context){
     if(count>=1&&count<=7&&out&&argv&&context&&reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase==VmCallSite){
         const auto saved=GetLastError();std::array<std::uint64_t,7> args{};
         if(nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),count*8)&&
            (ObserveSpawnChoice(out,std::span(args).first(count),context)||
             encounter_spawn::Event(out,std::span(args).first(count),context)||
+            CoopTimeEvent(out,std::span(args).first(count))||
             ScalingEvent(out,std::span(args).first(count)))){SetLastError(saved);return out;}
         SetLastError(saved);
     }
@@ -1205,6 +1207,8 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     scoreboard::section::enabled=option(L"StatisticsSection")!=0;
     scoreboard::section::trace.enabled=option(L"TraceStatisticsSection")!=0;
     nj::lobby::trace::enabled=option(L"TraceShortJoin")!=0;
+    hunted_prep::enabled=option(L"SharedHuntedPreparation")!=0;
+    coop_pause::enabled=option(L"CoopLivePauseMenu")!=0;
     encounter_scaling::traceHunted=option(L"TraceHuntedCap")!=0;
     paired_kill::native::enabled=option(L"TracePairedKills")!=0;
     impact::ring.enabled=option(L"TraceImpactFeedback")!=0;

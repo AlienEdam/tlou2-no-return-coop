@@ -66,6 +66,7 @@ inline constexpr std::uint8_t HelloEncounterSpawn=0x04;
 // advertised board count for nonzero. Never set this bit on an unknown board.
 // Start has no progress sample. Its signed spawn field carries the frozen choice.
 // A peer that understands only the audio pair still needs untagged trails.
+inline constexpr std::uint32_t HuntedPreparation=0x08000000u;
 inline constexpr std::uint32_t ShotTrails=0x10000000u;
 inline constexpr std::uint32_t ShotPairing=0x20000000u;
 inline constexpr std::uint32_t PairReady=0x40000000u;
@@ -427,7 +428,7 @@ class Session {
     }
     BoardState peerBoard_{};
     Progress peerProgress_{},sentProgress_{};
-    bool localEncounterSpawn_{},peerEncounterSpawn_{};
+    bool localEncounterSpawn_{},peerEncounterSpawn_{},localPrep_{},peerPrep_{};
     std::uint64_t rulesId_{},peerRulesId_{},sentRulesId_{},lastRulesSend_{};
     std::uint64_t helloAt_{};
     bool helloSent_{};
@@ -474,6 +475,10 @@ public:
     bool SupportsShotPairing()const{return peerShotPairing_;}
     bool SupportsShotTrails()const{return peerShotTrails_;}
     bool SupportsDirectionalMarks()const{return peerDirectionalMarks_;}
+    void AdvertisePreparation(bool value){
+        if(localPrep_!=value){localPrep_=value;helloSent_=false;}
+    }
+    bool SupportsPreparation()const{return localPrep_&&peerPrep_&&!sameRole_&&Following();}
     void AdvertiseEncounterSpawn(bool enabled){
         if(localEncounterSpawn_!=enabled){localEncounterSpawn_=enabled;helloSent_=false;}
     }
@@ -546,7 +551,7 @@ public:
             hello.sharedResources=localSharedResources_;
             if(board.known)hello.board=board.digest;
             hello.index=board.known?board.encounters:0;
-            if(hello.index&&peerBoot_)hello.index|=ShotPairing|ShotTrails;
+            if(hello.index&&peerBoot_)hello.index|=ShotPairing|ShotTrails|(localPrep_?HuntedPreparation:0u);
             if(localPairReady_&&role_==Role::Join&&hello.index&&peerBoot_)hello.index|=PairReady;
             if(role_==Role::Join&&cloudsReady_&&hello.index&&peerBoot_)hello.index|=CloudReady;
             hello.seq=progress.seq;hello.loaded=progress.loaded;hello.spawn=progress.spawn;hello.rulesId=rulesId_;
@@ -576,7 +581,7 @@ public:
         sameRole_=false;
         switch(m.type) {
         case Type::Hello:
-            if(peerBoot_!=m.sender){extendedWaveClaims_=false;stagePeer_=0;}
+            if(peerBoot_!=m.sender){extendedWaveClaims_=false;stagePeer_=0;peerPrep_=false;}
             extendedWaveClaims_|=m.reroute;
             peerDirectionalMarks_=m.directionalMarks;
             peerEncounterSpawn_=m.encounterSpawn&&m.receiver==boot_;
@@ -584,7 +589,10 @@ public:
             peerBoot_=m.sender;peerSeen_=now;peerActive_=m.active;peerEncounterScaling_=m.reroute;
             peerBoard_={};
             peerPairReady_=m.receiver==boot_&&(m.index&PairReady)!=0;
-            peerBoard_.encounters=m.index&~(CloudReady|PairReady|ShotPairing|ShotTrails);
+            peerBoard_.encounters=m.index&~(CloudReady|PairReady|ShotPairing|ShotTrails|HuntedPreparation);
+            // A board-less heartbeat carries no capabilities. Keep the last
+            // explicit choice for this boot until the next addressed board.
+            if(m.receiver==boot_&&peerBoard_.encounters)peerPrep_=(m.index&HuntedPreparation)!=0;
             peerShotPairing_=m.receiver==boot_&&peerBoard_.encounters&&(m.index&ShotPairing)!=0;
             peerShotTrails_=peerShotPairing_&&(m.index&ShotTrails)!=0;
             peerBoard_.digest=m.board;peerBoard_.known=peerBoard_.encounters!=0;
