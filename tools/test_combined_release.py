@@ -11,7 +11,7 @@ def main(exe, output):
     for timing in ("newest", "matched"):
         for lookup in ("strict", "stock"):
             ini = output / f"{timing}-{lookup}.ini"
-            ini.write_text(f"[NoReturnCoop]\nHostMotionTiming={timing}\nHumanClipLookup={lookup}\nHumanHostMotion=0\n", encoding="ascii")
+            ini.write_text(f"[NoReturnCoop]\nHostMotionTiming={timing}\nHumanClipLookup={lookup}\nHumanHostMotion=0\nHumanFreeMotion=0\n", encoding="ascii")
             log = subprocess.check_output([exe, "combined-replay", str(ini)], text=True)
             assert f"combined INI {timing} {lookup}" in log
             rows = [s for s in log.splitlines() if s.startswith("combined replay ")]
