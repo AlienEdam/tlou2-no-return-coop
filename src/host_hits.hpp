@@ -143,6 +143,8 @@ class HostResolver {
         auto& f=p.receipt;
         if(!f.attempt.fault)f.attempt.fault=current.reason;
         f.Observe(current.state,current.health,p.service.lastCheck,current.mirroredGuestShot==e.serial);
+        if(p.issued&&current.victim==p.victim&&(current.state==Health::Alive||current.state==Health::GuestReportedZero))
+            f.ReadAfterIssue(current.health,p.service.lastCheck);
         if(p.issued&&f.attempt.observed&&current.victim==p.victim&&current.otherDebits==p.otherBefore)
             f.attributed|=current.ownDebits!=p.oursBefore;
         return current;
@@ -261,7 +263,7 @@ class HostResolver {
         p.before=current.health;p.issued=true;p.otherBefore=current.otherDebits;p.oursBefore=current.ownDebits;
         if(IsContact(e.cause))fraction=total-amount;
         // The dispatcher can supply a real read even when the next query fails.
-        if(p.bullet.readHealth)p.receipt.ReadHp(p.bullet.after,p.service.lastCheck);
+        if(p.bullet.readHealth){p.receipt.ReadHp(p.bullet.after,p.service.lastCheck);p.receipt.ReadAfterIssue(p.bullet.after,p.service.lastCheck);}
         return Observe(e,p,Inspect(e,p,game),game,true);
     }
 public:

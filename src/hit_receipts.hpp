@@ -58,6 +58,7 @@ public:
         unsigned replyKind{};
         bool host{},projectile{},issued{},readback{},terminal{},busy{};
         float before{},after{};
+        Time afterAt{};
     };
     struct Row : Summary {
         History history{};
@@ -71,6 +72,9 @@ public:
             if(p.bullet.readHealth){readback=true;after=p.bullet.after;}
             else if(p.melee.readHealth){readback=true;after=p.melee.after;}
             else if(p.wound.observed){readback=true;after=p.wound.after;}
+            // The shot record keeps the latest post-issue host sample, including a zero read
+            // alongside a guest report, so it takes precedence over the older per-cause result.
+            if(p.receipt.hasAfterIssueHp){readback=true;after=p.receipt.afterIssueHp;afterAt=p.receipt.afterIssueAt;}
         }
         struct Wait {ReceiptStage stage;const char* reason;};
         // The current failure takes precedence for one pass. A guest report
@@ -212,6 +216,7 @@ public:
                <<",\"decision\":"<<r.decision<<",\"outcome\":"<<std::quoted(r.outcome)<<",\"reason\":"<<std::quoted(r.reason?r.reason:"")
                <<",\"closed\":"<<r.closed<<",\"end\":"<<std::quoted(r.end);
             if(r.issued)out<<",\"issuedCheck\":"<<r.issuedCheck;
+            if(r.readback&&r.afterAt)out<<",\"afterHpCheck\":"<<r.afterAt;
             if(r.retries)r.history->Write(out,r.retries);
             if(r.discardedResult)out<<",\"discardedResult\":"<<std::quoted(r.discardedResult);
         });

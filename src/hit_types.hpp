@@ -182,10 +182,19 @@ struct ReceiptFacts {
     bool fired{},attributed{},rosterMatched{},numberedOrder{},terminal{},measured{};
     bool confirmationOnly{},damageWindowClosed{};
 
+    // Latest valid host HP sampled after the native call was issued, with its service time.
+    // Pre-issue reads never enter it; an absent sample stays unknown.
+    Time afterIssueAt{};
+    float afterIssueHp{};
+    bool hasAfterIssueHp{};
     void ReadHp(float value,Time check){
         if(!std::isfinite(value)||value<0)return;
         zeroHp|=value==0;
         if(!hasHp||check>=hpAt){hasHp=true;hp=value;hpAt=check;}
+    }
+    void ReadAfterIssue(float value,Time check){
+        if(!std::isfinite(value)||value<0)return;
+        if(!hasAfterIssueHp||check>=afterIssueAt){hasAfterIssueHp=true;afterIssueHp=value;afterIssueAt=check;}
     }
     void Observe(Health state,float value,Time check,bool matched){
         attempt.observed=state!=Health::Wait&&state!=Health::Refused;
