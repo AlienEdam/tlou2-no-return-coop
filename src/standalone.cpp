@@ -851,6 +851,7 @@ void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::u
         }
     }
     const auto token=encounter_outcome::journal.Active();
+    if(event!=Event::Count)failed_board::retirement::run_end::Event(event,token);
     if(event==encounter_outcome::Event::Count||!token)return;
     std::uint64_t issuingEvent{};
     if(assaultEventLayout){
@@ -1280,6 +1281,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         nj::ui::setupForeground=reinterpret_cast<nj::ui::StackPage>(base+top.rva);
     }
     failed_board::supported=VerifyFailedBoard(base);
+    if(failed_board::supported)failed_board::retirement::run_end::readStack=failed_board::ReadRunEndStack;
     grapple_rescue::camera::Prepare(base);
     if(!VerifyRevive(base))return start_report::Refused(__LINE__);
     for(const auto& pin:nj::pin::All)if(!nj::native::Match(pin))return start_report::Refused(__LINE__);

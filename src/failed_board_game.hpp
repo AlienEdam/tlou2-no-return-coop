@@ -36,6 +36,8 @@ inline std::atomic<unsigned> automaticQuits{},unavailableVmCallbacks{};
 inline std::array<std::atomic<unsigned>,static_cast<unsigned>(Foreground::Count)> foregroundCounts{};
 inline ReaderDiagnostics returnReader;
 inline void Event(Id event,Id encounter,Id sequence,bool paired){
+    if(event==Sid("rogue-run-failed")||event==Sid("post-flow-complete"))
+        retirement::run_end::Event(encounter_outcome::Message(event),encounter);
     if(returnSupported&&(event==Sid("rogue-run-failed")||event==Sid("post-flow-complete"))){
         const auto kind=encounter_outcome::Message(event);
         const auto owner=encounter_outcome::journal.GuestResult(kind,encounter,sequence,returnFailure.Active());
@@ -217,6 +219,41 @@ struct Hud {
 };
 #include "failed_results_ui.inl"
 #include "guest_failed_scores_game.inl"
+
+inline bool ReadRunEndStack(mem::Handle& handle){
+    __try{
+        handle=retirement::Identity(Hud::StackBody());
+        return handle.slot!=0;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
+// Observe the local controller only on the existing owned VM callback. No
+// page creation, input, failed-board repair or dependency on partner presence.
+inline void ObserveRunEnd(void* vm,Id now){
+    namespace end=retirement::run_end;
+    const auto token=end::observing.load();
+    if(!token||!supported||!vm||!r15_context::OwnsIdleFrame()||!interaction_history::enabled.load())return;
+    const auto saved=GetLastError();
+    const Hud hud{vm};
+    end::PostState p{token};
+    p.hud=end::Snapshot();
+    const auto stack=mem::Resolve(p.hud.stack);
+    const auto o=hud.Observe(token,stack);
+    if(o.readPost)p.state=o.post;
+    if(o.readTop)p.page=o.top;
+    if(o.readPending)p.pending=o.pending;
+    auto flag=[&](Id name){
+        bool value{};
+        return hud.Bool(retail::Boolean,{name,Post},value)?static_cast<int>(value):-1;
+    };
+    p.card=flag(Sid("waiting-for-pause-card?"));
+    p.animation=flag(Sid("waiting-for-post-score-anims?"));
+    p.info=flag(Sid("waiting-for-score-info?"));
+    p.allow=flag(Sid("allow-continue"));
+    p.run=flag(Sid("run-total-focused"));
+    if(end::observing.load()==token)end::posts.Observe(now,p,0);
+    SetLastError(saved);
+}
 
 inline bool ExitSurface(const Hud& hud,Id token,Id attempt,Id now,ExitForeground& result){
     auto& log=exitReader;

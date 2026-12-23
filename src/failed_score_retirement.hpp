@@ -4,6 +4,7 @@
 #include "retail_pins.hpp"
 #include <intrin.h>
 #include "interaction_history.hpp"
+#include "run_end_hud.hpp"
 #include "lib/join-run/native_memory.hpp"
 
 namespace standalone::failed_board::retirement {
@@ -99,37 +100,50 @@ inline Watch TakeRetirement(Id player) {
     return retiringPartner;
 }
 inline thread_local Watch destroyingPartner{};
+inline thread_local run_end::Witness destroyingReturn{};
+inline thread_local Id destroyingBody{};
+inline thread_local int dyingSeat{-1};
 inline Id (__fastcall* originalPlayerDestroy)(Id){};
 inline void (__fastcall* originalHudCleanup)(){};
 inline std::atomic<unsigned> preservedPartnerHud{};
 
 inline Id __fastcall DestroyPlayer(Id player) {
-    if (!destroyingPartner.token && retiringBody.load() != player) return originalPlayerDestroy(player);
+    const auto token = run_end::scored.load();
+    if (!token && !destroyingBody && !destroyingPartner.token && retiringBody.load() != player &&
+        !run_end::guard.Targets(player)) return originalPlayerDestroy(player);
+    const auto incoming = GetLastError();
     const auto previous = destroyingPartner;
+    const auto previousReturn = destroyingReturn;
+    const auto previousBody = destroyingBody;
+    const auto previousSeat = dyingSeat;
     destroyingPartner = TakeRetirement(player);
+    destroyingReturn = run_end::guard.TakeRetirement(player);
+    destroyingBody = player;
+    unsigned index{};
+    dyingSeat = token && player && mem::Read(player + 0x5528, index) && index <= 1 ? static_cast<int>(index) : -1;
+    const auto before = token ? run_end::Snapshot() : run_end::HudLife{};
+    SetLastError(incoming);
     const auto result = originalPlayerDestroy(player);
+    const auto outgoing = GetLastError();
+    if (token) run_end::Record(token, destroyingReturn.body ? "witnessed destructor" : "other destructor",
+        dyingSeat, 0, before, run_end::Snapshot());
+    destroyingBody = previousBody;
+    dyingSeat = previousSeat;
+    destroyingReturn = previousReturn;
     destroyingPartner = previous;
+    SetLastError(outgoing);
     return result;
 }
 
 inline bool PartnerScoreHud(const Watch& w, Id player, Handle local, Handle root, bool witnessed = false) {
     if (!player || player != w.partnerBody || !w.partner.slot || w.partner == local ||
         w.local != local || !local.slot || !root.slot || root != w.parents[1]) return false;
-    Handle dying{};
     // The dead list may already have made Resolve(partner) unavailable.
-    if (!mem::Read(player + 0x80, dying.slot) || dying.slot != w.partner.slot ||
-        !mem::Read(player + 0x94, dying.generation)) return false;
-    if (dying.generation != w.partner.generation) {
-        std::uint8_t flags{};
-        Id occupant{};
-        if (!witnessed || dying.generation || !mem::Read(player + 0xc, flags) || !(flags & 1) ||
-            !mem::Read(dying.slot + 8, occupant) || (occupant && occupant != player)) return false;
-    }
+    if (!DyingPartner(w.partner, player, witnessed)) return false;
     return Live(local) == 1 && Live(root) == 1 && Live(w.parents[0]) == 1 && Live(w.page) == 1;
 }
 
-inline void __fastcall CleanupHud() {
-    const auto caller = reinterpret_cast<Id>(_ReturnAddress());
+template<class ReadView> inline void DispatchHud(Id caller, ReadView currentView) {
     if (destroyingPartner.token && caller == mem::game + standalone::retail::destroyHudReturn) {
         const auto error = GetLastError();
         const auto token = lifetime.Active();
@@ -142,7 +156,22 @@ inline void __fastcall CleanupHud() {
         SetLastError(error);
         if (keep) { ++preservedPartnerHud; return; }
     }
-    partner_hud::Cleanup(caller,originalHudCleanup);
+    const auto observed = run_end::scored.load();
+    if (!observed) { partner_hud::Cleanup(caller,originalHudCleanup); return; }
+    const auto saved = GetLastError();
+    const auto before = run_end::Snapshot();
+    const bool keep = destroyingReturn.key.token == observed && dyingSeat == 1 &&
+        caller == mem::game + standalone::retail::destroyHudReturn && run_end::guard.Preserve(
+            destroyingReturn, destroyingBody, caller, currentView(), encounter_outcome::journal);
+    SetLastError(saved);
+    if (!keep) partner_hud::Cleanup(caller,originalHudCleanup);
+    const auto result = GetLastError();
+    run_end::Record(observed, keep ? "preserved" : "forwarded", dyingSeat,
+        caller >= mem::game ? caller - mem::game : caller, before, run_end::Snapshot());
+    SetLastError(result);
+}
+inline void __fastcall CleanupHud() {
+    DispatchHud(reinterpret_cast<Id>(_ReturnAddress()), run_end::Current);
 }
 
 struct Call {
@@ -156,7 +185,14 @@ struct Call {
 inline interaction_history::History<Call, int> calls;
 inline void (__fastcall* originalKillTree)(Id){};
 
-inline void __fastcall KillTree(Id body) {
+template<class ReadView> inline void RetireTree(Id body, ReadView currentView) {
+    if (run_end::guard.Targets(body)) {
+        const auto saved = GetLastError();
+        const auto observed = run_end::observing.load();
+        const auto witnessed = run_end::guard.Kill(body, currentView(), encounter_outcome::journal);
+        run_end::Record(observed, witnessed ? "tree witnessed" : "tree unverified", 1, 0, run_end::Snapshot());
+        SetLastError(saved);
+    }
     const auto token = lifetime.Active();
     if (!token) {
         originalKillTree(body);
@@ -197,6 +233,9 @@ inline void __fastcall KillTree(Id body) {
     }
     SetLastError(result);
 }
+inline void __fastcall KillTree(Id body) {
+    RetireTree(body, run_end::Current);
+}
 
 struct Missing {
     Id token{};
@@ -210,6 +249,7 @@ inline void MissingStack(Id token, Id now) {
     if (w.token) missing.Observe(now, {token, w.parents[0], Live(w.parents[0])}, 0);
 }
 inline void Write(std::ostream& out) {
+    run_end::Write(out);
     out << ",\"preservedPartnerScoreHud\":" << preservedPartnerHud.load();
     out << ",\"scoreRetirementWatchMisses\":" << missedWatches.load() << ",\"scoreTreeRetirements\":";
     calls.Write(out, [](auto& o, const Call& c, int) {
