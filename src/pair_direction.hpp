@@ -40,8 +40,7 @@ struct Seat {
     bool Same(const Seat& b)const{return claim==b.claim&&binding==b.binding;}
 };
 enum class Read {Unknown, Released, Paired};
-// Local evidence only. A pending proposal can identify a draw before
-// approval arrives. It never grants ownership or goes into a packet.
+// Local evidence only. A pending proposal never grants ownership or goes into a packet.
 struct ControllerAction {
     U instance{},generation{};
     bool operator==(const ControllerAction&)const=default;
@@ -286,12 +285,11 @@ inline Coordinator coordinator;
 inline bool Directs(U scope,bool owner,Target t,U now,U generation=0,U handle=0,U book=0){
     return channel.Current(scope).Find(scope,owner,t,now,generation,handle,book)!=nullptr;
 }
-template<class Map> U GuestRoot(const Map& m,U now,GuestAction* proposal=nullptr){
+template<class Map> U GuestRoot(const Map& m,U now){
     if constexpr(requires{m.handle;}){
         if(!channel.MayOwn(m.id)||!m.generation||!m.handle)return 0;
         const auto verdict=channel.Current(m.scope);
         if(const auto* seat=verdict.Find(m.scope,false,{m.spawner,m.occurrence,m.id,m.peerId},now,m.generation,m.handle)){
-            if(proposal&&verdict.proposal.number==seat->claim.number)*proposal=verdict.proposal;
             return seat->claim.number;
         }
     }

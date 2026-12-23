@@ -2,6 +2,7 @@
 #pragma once
 #include "infected_locomotion.hpp"
 #include "host_motion_timing_api.hpp"
+#include <optional>
 
 namespace standalone::host_timing {
 using host_motion::Pose;
@@ -104,12 +105,10 @@ struct Handback {
     bool Apply(Time frame,Time now,const Pose& target,Pose& result){
         if(pending){
             pending=false;
-            if(!drawFrame||(!directed&&drawFrame+1!=frame)||frame<=drawFrame||now<drawUs||now-drawUs>FreshUs){
-                ++missing;directed=false;return false;
+            if(!drawFrame||drawFrame+1!=frame||now<drawUs||now-drawUs>FreshUs){
+                ++missing;return false;
             }
-            // A confirmed melee turn can exceed the ordinary 85 ms correction.
-            // Keep the same speed limits and follow it from the last visible rig.
-            if(!directed&&(Distance(drawn,target)>Speed*.085||Angle(drawn,target)>Turn*.085)){++large;return false;}
+            if(Distance(drawn,target)>Speed*.085||Angle(drawn,target)>Turn*.085){++large;return false;}
             start=last=now;origin=drawn;result=drawn;active=true;++started;return true;
         }
         if(!active){result=target;return true;}
@@ -155,69 +154,68 @@ struct Retired {
     }
 };
 inline Retired retired;
-// The physical action survives a visual END and republication. Use the
-// episode only when a physical number is missing on one or both samples.
-struct GuestFight {
-    struct Participants {
-        Time scope{},book{},spawner{},ordinal{},guest{},host{},handle{},enemy{},generation{};
-        Time player{},playerId{},playerGeneration{};
-        bool defending{};
-        bool operator==(const Participants&)const=default;
-    } who{};
-    Time visual{},claim{};
-    bool Continue(const GuestFight& next){
-        if(who!=next.who)return false;
-        if(claim&&next.claim){
-            if(claim!=next.claim)return false;
-        }else if(!visual||visual!=next.visual)return false;
-        if(next.visual)visual=next.visual;
-        if(next.claim)claim=next.claim;
-        return true;
-    }
-};
-struct PairSource {
+// This state belongs to one roster life and one body generation. While the
+// pair is live only its last visible draw exists. Release freezes a copy for
+// the first successful ordinary write, independently of animation selection.
+struct PairDraw {
+    Pose pose{};
+    Time frame{},us{};
     const char* writer{};
-    Time action{},generation{};
-    GuestFight fight{};
-    PairSource(const char* name=nullptr,Time id=0,Time gen=0):writer(name),action(id),generation(gen){}
-    bool Continue(const PairSource& next){
-        if(fight.who.scope||next.fight.who.scope)return fight.Continue(next.fight);
-        // Unrelated owners (e.g. bystander action and stock allocation)
-        // have no common episode proof, even if their numbers coincide.
-        return writer==next.writer&&action==next.action&&generation==next.generation;
+};
+struct PairReturn {
+    PairDraw displayed{},seed{};
+    std::optional<Time> released{};
+    bool held{},physicalExit{};
+    void Start(){
+        if(held)return;
+        *this={};held=true;
+    }
+    void Draw(Time frame,Time us,const Pose& pose,const char* writer){
+        if(held&&frame>=displayed.frame&&us>=displayed.us&&nr_enemy::Valid(pose))
+            displayed={pose,frame,us,writer};
+    }
+    void Release(Time now){
+        if(!held)return;
+        held=false;released=now;seed=displayed;displayed={};
+    }
+    bool Fresh(Time now)const{
+        return seed.frame&&released&&now>=*released&&now>=seed.us&&now-seed.us<=FreshUs;
     }
 };
 struct Playback {
     infected_locomotion::Stream locomotion;
     Clock clock;
     Handback handback;
-    bool protectedOwner{},canConfirm{},pairReturn{};
-    Time pairEpoch{},pairDrawFloor{};
-    PairSource pairSource{};
-    // The first eligible rig belongs to the new owner, never its predecessor.
-    // A missed render does not consume the one living return.
-    void PairFrame(Time frame,const PairSource& source){
-        if(!pairReturn||!pairSource.Continue(source)){
-            pairSource=source;pairDrawFloor=frame;handback.Forget();
-        }
-        pairReturn=true;
+    PairReturn pair;
+    bool protectedOwner{},canConfirm{};
+    Time pairEpoch{};
+    void BeginPair(){
+        if(!pair.held)handback.Forget();
+        pair.Start();
+    }
+    void ReleasePair(Time us){
+        if(!pair.held)return;
+        pair.Release(us);protectedOwner=canConfirm=false;
+        handback.Forget();
     }
     void DiscardPair(){
-        pairReturn=protectedOwner=canConfirm=false;
+        pair={};protectedOwner=canConfirm=false;
         handback.Forget();
     }
     void CheckChannel(Time epoch){
         if(pairEpoch==epoch)return;
         pairEpoch=epoch;
-        if(pairReturn)DiscardPair();
+        if(pair.held||pair.released)DiscardPair();
         if(handback.directed)handback.Stop();
         if(atSelection.directed){atSelection.Stop();canConfirm=false;}
     }
     void Resume(){
-        if(!protectedOwner)return;
-        if(pairReturn&&handback.drawFrame<pairDrawFloor)handback.Forget();
-        handback.pending=true;handback.directed=pairReturn;
-        pairReturn=protectedOwner=false;
+        if(!protectedOwner||pair.held||pair.released)return;
+        handback.pending=true;protectedOwner=false;
+    }
+    void Draw(Time frame,Time us,const Pose& pose,const char* writer){
+        pair.Draw(frame,us,pose,writer);
+        handback.Draw(frame,us,pose);
     }
     Handback atSelection;
     Time selectionUs{};

@@ -204,6 +204,9 @@ class PhaseWindow {
         out=phase_;return true;
     }
 public:
+    // Serialized publishers report accepted edges after dropping the window
+    // lock. Repeated observations and stale ends have no effect.
+    void (*edge)(const VisualPhase&,bool opening){};
     bool Any()const{return candidate_.load(std::memory_order_acquire)!=0;}
     bool MayOwn(std::uintptr_t actor)const{return actor&&candidate_.load(std::memory_order_acquire)==actor;}
     static constexpr Id Life=350;
@@ -211,7 +214,7 @@ public:
         if(!phase.scope||!phase.episode||!now||!phase.name||!phase.hostId||!phase.guestId||!phase.spawner||
            !phase.enemyActor||!phase.playerActor||phase.playerActor==phase.enemyActor||!phase.playerId||
            !phase.enemyGeneration||!phase.playerGeneration)return false;
-        std::lock_guard guard(mutex_);
+        std::unique_lock guard(mutex_);
         if(phase_.scope==phase.scope&&phase_.host==phase.host){
             if(phase.episode<phase_.episode)return false;
             if(phase.episode==phase_.episode){
@@ -220,13 +223,25 @@ public:
                 if(now<seen_)return false;
             }
         }
-        phase_=phase;seen_=now;candidate_.store(phase.enemyActor,std::memory_order_release);return true;
+        const bool opening=edge&&(!seen_||phase_.scope!=phase.scope||phase_.host!=phase.host||phase_.episode!=phase.episode);
+        const auto prior=opening&&seen_?phase_:VisualPhase{};
+        phase_=phase;seen_=now;candidate_.store(phase.enemyActor,std::memory_order_release);
+        if(opening){
+            guard.unlock();
+            if(prior.scope&&!prior.host)edge(prior,false);
+            if(!phase.host)edge(phase,true);
+        }
+        return true;
     }
     void End(Id scope,Id episode){
-        std::lock_guard guard(mutex_);
-        if(phase_.scope==scope&&phase_.episode==episode)CloseLocked();
+        if(episode)Close(scope,episode);
     }
-    void Close(Id scope){std::lock_guard guard(mutex_);if(phase_.scope==scope)CloseLocked();}
+    void Close(Id scope,Id expected=0){
+        std::unique_lock guard(mutex_);
+        if(!seen_||phase_.scope!=scope||(expected&&phase_.episode!=expected))return;
+        const auto prior=phase_;CloseLocked();guard.unlock();
+        if(edge&&!prior.host)edge(prior,false);
+    }
     void Reset(){std::lock_guard guard(mutex_);phase_={};CloseLocked();}
     bool Read(bool host,Id scope,Id now,VisualPhase& out)const{
         std::lock_guard guard(mutex_);

@@ -47,9 +47,9 @@ struct Restart : Scene {
             if(move.witnessedPair)ml::Publish(sent,move,actors,0,link,map.scope,now);
             else ml::End(sent,map.scope,now);
         }
-        ml::VisualPhase current{};
-        const bool live=ml::visual.Read(false,map.scope,now,current);
-        Check(live==bool(sent.move.episode)&&(!live||current==sent.actors),"publication and visual window agree");
+        ml::VisualPhase observed{};
+        const bool live=ml::visual.Read(false,map.scope,now,observed);
+        Check(live==bool(sent.move.episode)&&(!live||observed==sent.actors),"publication and visual window agree");
         if(input==Reading::Both)Check(live,"matching readings publish a visual episode");
         if(input!=Reading::Both&&input!=Reading::PlayerMissing)Check(!live,"the visual episode ended");
     }
@@ -174,7 +174,7 @@ inline void PendingAction(){
                     root::ControllerSource(f.s.body,f.map,f.now,root::ParticipantOwner,
                         standalone::enemy_motion::RootAction{standalone::enemy_motion::RootAuthority::Participant,
                                                             f.phase.name,52,generation,action.instance});
-                Check(src.fight.claim==3&&!root::Select(f.s,f.frame,owner,false,f.now*1000,f.now*1000,false,src).Ready(),
+                Check(src.verified&&!root::Select(f.s,f.frame,owner,false,f.now*1000,f.now*1000,false,src).Ready(),
                       "a verified native owner identifies the local action during the visual gap");
             }
             if(!i)f.Draw(first);
@@ -195,7 +195,7 @@ inline void PendingAction(){
         if(change==3)dir::channel.Commit(f.map.scope,{},{},0);
         const auto src=root::ControllerSource(f.s.body,f.map,f.now,nullptr,
             en::SharedAction{true,f.phase.name,51,static_cast<std::uint32_t>(a.generation),a.instance});
-        Check(!src.fight.claim,"an unrelated or expired native controller has no claim");
+        Check(!src.verified,"an unrelated or expired native controller has no claim");
         root::Select(f.s,f.frame,O::Attached,false,f.now*1000,f.now*1000,false,src);
         Check(!f.s.timed.handback.drawFrame,"an unrelated controller starts without the old pose");
     }

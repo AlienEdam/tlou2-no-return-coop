@@ -29,7 +29,16 @@ struct Scene {
     root::State s;
     U now=1000,frame=29393;
     bool defending{};
+    inline static Scene* current{};
+    const decltype(ml::visual.edge) savedVisual=ml::visual.edge,savedDefense=ml::defense.edge;
     Scene(){
+        current=this;
+        ml::visual.edge=[](const auto& p,bool opening){
+            root::WindowEdge(current->s,p,false,opening,current->now,current->now*1000);
+        };
+        ml::defense.edge=[](const auto& p,bool opening){
+            root::WindowEdge(current->s,p,true,opening,current->now,current->now*1000);
+        };
         ml::visual.Reset();ml::defense.Reset();pm::channel.Reset();
         dir::channel.Connect(0,now);dir::channel.Connect(map.scope,now);
         native::Write(player.Address()+0xc0,phase.playerId);native::Write(map.actor+0xc0,map.id);
@@ -40,6 +49,7 @@ struct Scene {
         action.next=2;
     }
     ~Scene(){
+        ml::visual.edge=savedVisual;ml::defense.edge=savedDefense;current=nullptr;
         ml::visual.Reset();ml::defense.Reset();pm::channel.Reset();dir::channel.Connect(0,now);
     }
     void Tick(U ms=16){now+=ms;++frame;}
@@ -64,14 +74,35 @@ struct Scene {
             pm::channel.Observe(local);
         }
     }
+void Sample(const dir::Observation& sample){
+        root::PhysicalEdges(map.scope,action,sample,now,[&](dir::Target t,dir::Binding binding,bool start){
+            const auto& b=s.body;
+            if(t.guestId==b.key.id&&t.hostId==b.peer&&t.occurrence==b.key.occurrence&&
+               t.spawner==b.key.spawner&&binding.generation==b.generation)
+                root::PhysicalEdge(s,start,now*1000);
+        });
+        action.Sample(sample,now);
+    }
     void Grant(bool approved,bool restart=false){
-        if(restart)action.Sample({dir::Read::Released},now);
-        action.Sample({dir::Read::Paired,{map.spawner,map.occurrence,map.id,map.peerId},
-                       {map.handle,map.generation,row.key.book},
-                       {map.actor,phase.playerActor,phase.playerId,phase.playerGeneration,phase.name,
-                        {301,31},{302,32}}},now);
+        if(restart)Sample({dir::Read::Released});
+        Sample({dir::Read::Paired,{map.spawner,map.occurrence,map.id,map.peerId},
+                {map.handle,map.generation,row.key.book},
+                {map.actor,phase.playerActor,phase.playerId,phase.playerGeneration,phase.name,
+                 {301,31},{302,32}}});
         dir::Table offered{action.seat,{}};
         dir::channel.Commit(map.scope,approved?offered:dir::Table{},offered,0,0,0,action.actors);
+    }
+    motion::Pose Write(U us,bool succeeds=true){
+        auto chosen=root::Select(s,frame,O::Ordinary,true,us,us);
+        Check(chosen.Ready(),"ordinary target available");
+        const bool returning=root::PrepareReturn(s,chosen,us);
+        const auto serial=s.render.serial;
+        const auto valid=[&]{return s.render.serial==serial&&(!returning||s.timed.pair.Fresh(us));};
+        auto write=[&](const auto&,const auto& live){return succeeds&&live();};
+        const bool wrote=standalone::ordinary_transition::SubmitHostRoot(map,frame,chosen.pose,valid,write);
+        Check(wrote==succeeds,"offline movement write outcome");
+        if(wrote&&returning)root::WrittenReturn(s,us);
+        return chosen.pose;
     }
     void Select(const char* writer){
         root::PairSource source{};
@@ -80,7 +111,7 @@ struct Scene {
         Check(!root::Select(s,frame,*owner,false,now*1000,now*1000,false,source).Ready(),
               "living pair retains the infected");
     }
-    void Draw(const motion::Pose& p){s.timed.handback.Draw(frame,now*1000,p);}
+    void Draw(const motion::Pose& p){s.timed.Draw(frame,now*1000,p,s.render.signedBy);}
     void Release(const motion::Pose& expected){
         Poll(Visual,false);Poll(Local,false);
         dir::channel.Commit(map.scope,{},{},0);
@@ -88,8 +119,7 @@ struct Scene {
         Check(!root::Observed(s.body,map,now,&source),"old confirmation cannot survive END");
         const auto us=now*1000;
         Check(s.stream.Push({goal,1,us,0,static_cast<std::uint32_t>(us)}),"fresh target after release");
-        const auto chosen=root::Select(s,frame,O::Ordinary,true,us,us);
-        Check(chosen.Ready()&&chosen.pose==expected&&s.timed.handback.started==unsigned(expected!=goal),
+        Check(Write(us)==expected&&s.timed.handback.started==unsigned(expected!=goal),
               "ordinary position uses only the last fresh draw of the ending fight");
     }
 };

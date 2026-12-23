@@ -399,15 +399,19 @@ struct CameraPlacement {
 };
 inline MotionSnapshot<CameraPlacement> leasePlacement,referencePlacement;
 inline void (*observeLease)(const Lease*){};
+inline void (*enemyLeaseEdge)(const Lease&,bool opening){};
 inline void Unpublish(){
+    const auto prior=enemyLeaseEdge?drawing.load():nullptr;
     leasePlacement.StoreWith({},[]{
         leasedCopy.store(0,std::memory_order_release);
         leasedEnemy.store(0,std::memory_order_release);
         drawing.store({});
     });
+    if(prior&&(prior->roles&2))enemyLeaseEdge(*prior,false);
     if(observeLease)observeLease(nullptr);
 }
 inline void PublishLease(const Lease& l){
+    const auto prior=enemyLeaseEdge?drawing.load():nullptr;
     handbacks.Take(l);
     auto draw=std::make_shared<const Lease>(l);
     const auto enemy=(l.roles&2)?l.infected:0;
@@ -418,6 +422,11 @@ inline void PublishLease(const Lease& l){
         leasedEnemy.store(enemy,std::memory_order_release);
         leasedCopy.store(copy,std::memory_order_release);
     });
+    if(enemyLeaseEdge&&(!prior||prior->scope!=l.scope||prior->infectedHandle!=l.infectedHandle||
+       prior->action!=l.action||((prior->roles^l.roles)&2))){
+        if(prior&&(prior->roles&2))enemyLeaseEdge(*prior,false);
+        if(enemy)enemyLeaseEdge(l,true);
+    }
     if(observeLease)observeLease(&l);
 }
 inline bool EnemyValid(const Lease& l){

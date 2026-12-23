@@ -161,7 +161,12 @@ inline void ObserveLocalGrab(void* context,const nr_enemy::Link& link,Id version
     enemies::Game game{context};
     const auto npc=melee_query::Read(game,pair.enemy.id);
     if(r28_grab::LocalPair(GrabActors(pair),player,npc)==r28_grab::Phase::None||!pair.Live(0)||!SameRoute(link,version,now))return;
-    if(!link.host)Hold(0,version,pair.enemy.id,now+120,pair.enemyBody,pair.enemy.handle.generation,now);
+    if(!link.host){
+        if(!OwnsGrabRoot(version,pair.enemy.id,pair.enemyBody,pair.enemy.handle.generation,now))
+            enemies::host_root::WithPairBody(version,{view.key.spawner,view.key.occurrence,view.key.id,view.peerId},
+                {pair.enemy.handle.slot,pair.enemy.handle.generation,view.key.book},enemies::host_root::StartAfterRelease);
+        Hold(0,version,pair.enemy.id,now+120,pair.enemyBody,pair.enemy.handle.generation,now);
+    }
     if(standingGrabObserved&&StandingGrab(player.move))standingGrabObserved(link,version,now,view,pair,player.move);
 }
 inline void ObservePlayer(void* context,const nr_enemy::Link& link,Id version,Id now,Published& sent){

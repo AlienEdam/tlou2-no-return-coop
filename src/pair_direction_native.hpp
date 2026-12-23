@@ -81,6 +81,7 @@ inline void Tick(void* context,U now){
     const auto link=enemies::CurrentLink();
     if(!r97_melee::SameRoute(link,scope,now))return;
     const auto observed=Local(link,scope,now);
+    if(!link.host)enemies::host_root::PhysicalSample(scope,coordinator.version==scope?coordinator.local:Source{},observed,now);
     coordinator.Tick(channel,scope,link.host,now,observed,[&](Target t){return Resolve(context,link,t);});
 }
 }

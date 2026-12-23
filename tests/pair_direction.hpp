@@ -185,16 +185,22 @@ inline void Return(){
     ht::Handback control;control.Draw(31016,100000,prior);control.pending=true;
     ht::Pose value{};
     Require(!control.Apply(31017,116667,next,value)&&control.large==1,"ordinary large correction control");
-    ht::Playback playback;playback.protectedOwner=playback.pairReturn=true;
+    namespace root=standalone::enemies::host_root;
+    namespace motion=standalone::host_motion;
+    root::State state;auto& playback=state.timed;
+    playback.BeginPair();playback.Draw(31016,100000,prior,"controller");
     auto cancelled=playback;
     channel.Connect(19,500);cancelled.CheckChannel(channel.Epoch());
-    cancelled.protectedOwner=cancelled.pairReturn=true;
+    cancelled.BeginPair();cancelled.Draw(31016,100000,prior,"controller");cancelled.ReleasePair(116667);
     channel.Connect(0,501);cancelled.CheckChannel(channel.Epoch());cancelled.Resume();
-    Require(!cancelled.handback.directed&&!cancelled.handback.pending,"clearing the channel disarms a pending return");
-    auto& blend=playback.handback;blend.Draw(31016,100000,prior);playback.Resume();
+    Require(!cancelled.pair.seed.frame&&!cancelled.handback.pending,"clearing the channel disarms a pending return");
+    auto& blend=playback.handback;playback.ReleasePair(116667);
+    motion::Choice choice{next,motion::Phase::Fresh};
+    Require(root::PrepareReturn(state,choice,116667)&&choice.pose==prior,"one return from the displayed rig");
+    root::WrittenReturn(state,116667);value=choice.pose;
     for(U i=1;i<=40;++i){
         const auto at=100000+i*16667;
-        Require(blend.Apply(31016+i,at,next,value),"directed handback has a draw");
+        Require(i==1||blend.Apply(31016+i,at,next,value),"directed handback has a draw");
         Require((i!=1||prior==value)&&ht::Distance(value,blend.drawn)<.101&&ht::Angle(value,blend.drawn)<.135,
             "no first-frame turn or unbounded catch-up");
         if(i!=2)blend.Draw(31016+i,at,value);

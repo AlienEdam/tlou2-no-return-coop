@@ -2551,6 +2551,9 @@ inline bool Install(std::uintptr_t game){
     for(const auto& t:required)if(!Matches(game,t))return false;
     dog::pins=enemy_ping_stock::retail::VerifyDog(game);
     dog::validate=&dog_native::Live;
+    bystander::enemyLeaseEdge=&host_root::LeaseChanged;
+    r97_melee::visual.edge=[](const auto& p,bool opening){host_root::PhaseChanged(p,false,opening);};
+    r97_melee::defense.edge=[](const auto& p,bool opening){host_root::PhaseChanged(p,true,opening);};
     dog::clock=&host_root::DogClock;
     dog::place=&host_root::PlaceDog;
     rosterPins=Matches(game,RosterSet)&&Matches(game,RosterLevel)&&Matches(game,RosterSpawner);
