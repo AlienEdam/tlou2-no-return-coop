@@ -274,7 +274,110 @@ inline void PartnerRegions(){
     Check(journal.Line(0).find("\"guestClaimOffered\":1,\"guestClaimApplied\":0")!=std::string::npos,"claim evidence");
     std::cout<<"PASS partner spawn regions, signed Capture root, revalidation, withdrawals, stock retry and claim evidence\n";
 }
+inline void Theater(){
+    namespace th=standalone::theater;
+    namespace bi=standalone::boss_infected;
+    using Book=bi::Book;
+    constexpr th::Room room{11,12,6,1};
+    constexpr unsigned sources[]{1,0,2,2,2,1};
+    constexpr Id ticks[]{262688937,262690593,262690906,262694796,262697921,262702062};
+    constexpr unsigned generations[]{973632,975989,976319,980548,984083,988103};
+    constexpr Id ids[]{14143771968201150559ULL,7629593654114220129ULL,6908405337639402224ULL,
+                       6908406437151030435ULL,6908407536662658646ULL,14143770868689522348ULL};
+    encounter_join::Digest secret{};secret[0]=9;encounter_join::Signer signer(secret);
+    auto start=[&](bool host,unsigned factor){
+        th::State s;s.scope=host?86:25;s.room=room;s.host=host;s.factor=factor;
+        s.until=ticks[5]+10000;s.peerAt=ticks[0];return s;
+    };
+    for(unsigned factor:{1u,2u,3u,8u}){
+        auto h=start(true,factor),g=start(false,factor);
+        auto guest=std::make_unique<Book>();boss_infected_tests::Start(*guest);
+        unsigned n[3]{},rows{},lost{};
+        for(unsigned j=0;j<6;++j){
+            const unsigned type=sources[j];const auto source=th::Sources[type];
+            Check(!standalone::wave_spawns::WaveTemplate(source),"Theater stays outside wave recipes");
+            unsigned copy{};
+            for(;;){
+                const auto now=ticks[j]+copy;
+                th::Request request{source,j/3+1,j%3,copy};
+                const auto ord=static_cast<std::uint16_t>(n[type]);
+                const auto id=bi::ScriptId(source,ord);
+                Check(id!=bi::Special,"unique named boss");
+                th::Proof proof{ord,40,th::Witness::Missing,true,false};
+                g.peerAt=h.peerAt=now;
+                if(factor==1){
+                    Check(!h.Ready(now)&&id==ids[j],"stock helper keeps six original occurrences");++rows;++n[type];break;
+                }
+                Check(g.Prepare(g.scope,request,proof,now)==th::Wait,"no construction before a matching decision");
+                Check(h.Prepare(h.scope,request,proof,now)==th::Construct&&h.Allowed(h.armed[type],proof,now),
+                      "single host reservation");
+                const auto ticket=h.armed[type];const auto gen=generations[j]+copy;
+                h.Constructed({ticket,3,0,id,th::Types[type],gen,0,0,0,true});
+                const bool more=h.Finish(h.scope,request,id,true,40,now);
+                Check(!h.Finish(h.scope,request,id,true,40,now),"duplicate append cannot commit twice");
+                th::Update send{room,true,++h.serial,factor,h.committed},got{};
+                auto packet=th::Encode(signer,send);
+                packet.back()^=1;
+                Check(!th::Decode(signer,packet,got),"unsigned decision rejected");packet.back()^=1;
+                ++lost;send.serial=++h.serial;
+                Check(th::Decode(signer,th::Encode(signer,send),got)&&g.Receive(got,now),"retried complete prefix");
+                Check(!g.Receive(got,now)&&th::Decode(signer,packet,got)&&!g.Receive(got,now),"duplicates and reordered prefixes ignored");
+                const auto key=guest->PeekNaturalSpawn(source);
+                Check(key.occurrence==ord&&guest->ScriptHost(key,id,11,12,now)==Book::ScriptWitness::Missing,
+                      "no position-only authority");
+                if(copy)Check(g.Prepare(g.scope,request,proof,now)==th::Wait,"an extra needs a living signed body");
+                encounter_join::EnemyPage page{};page.sender=11;page.receiver=12;page.seq=6;page.epoch=1;
+                page.serial=rows+1;page.count=1;page.total=static_cast<std::uint16_t>(rows+1);
+                auto& e=page.entries[0];e.id=id;e.spawner=source;e.occurrence=ord;e.flags=encounter_join::EnemyAlive;e.health=70;
+                guest->Receive(page,now);
+                Check(guest->ScriptHost(key,id,11,12,now)==Book::ScriptWitness::Living&&
+                      guest->ScriptHost(key,id,11,13,now)==Book::ScriptWitness::Closed,"fresh witness and exact receiver");
+                proof.peer=th::Witness::Live;
+                Check(g.Prepare(g.scope,request,proof,now)==th::Construct&&g.Allowed(g.armed[type],proof,now),"guest drains in ordinal order");
+                auto stale=proof;stale.current=false;
+                Check(!g.Allowed(g.armed[type],stale,now),"last check rejects an exit");
+                stale=proof;stale.peer=th::Witness::Terminal;
+                if(copy)Check(!g.Allowed(g.armed[type],stale,now),"last check rejects terminal extra");
+                Check(guest->RecordSpawn(key,0,id,0,false,now,true,0,true,gen,false,0,9000+rows),"script birth retains native handle");
+                const auto v=guest->Local(id);
+                Check(v.AdmitsBody(id,9000+rows,gen)&&!v.AdmitsBody(id,9000+rows,gen+1)&&
+                      !v.guestDeathReported&&!v.killed,"stable life without unmatched credit");
+                g.Constructed({g.armed[type],3,0,id,th::Types[type],gen,0,0,0,true});
+                Check(g.Finish(g.scope,request,id,true,40,now)==more&&g.Prepare(g.scope,request,proof,now)==th::Skip,
+                      "one append per signed occurrence on each seat");
+                ++n[type];++rows;
+                if(!more)break;
+                ++copy;Check(copy<=14,"bounded repeats");
+            }
+        }
+        Check(4+rows==(std::min)(10u*factor,24u)&&h.extras==g.extras&&
+              (factor==1||lost==rows)&&(factor<=2||h.capped),"opening plus repeats and replacement headroom");
+        if(factor==2)Check(n[0]==3&&n[1]==5&&n[2]==8,"ten ordinary repeats in recorded request order");
+    }
+    Check(!th::Budget(8,0,0,5)&&th::Budget(2,0,0,6)==1,"reserve all later originals");
+    const th::Request original{th::Sources[0],1,0,0},extra{th::Sources[0],1,0,1};
+    const th::Proof p{0,40,th::Witness::Live,true,false};
+    const auto at=ticks[0];
+    auto h=start(true,2);
+    Check(h.Prepare(h.scope,original,p,at)==th::Construct&&!h.Finish(h.scope,original,0,false,40,at)&&
+          !h.successes&&!h.extras,"failed stock allocation never earns extras");
+    h=start(true,2);h.peerAt=0;
+    Check(!h.Ready(at)&&h.Prepare(h.scope,extra,p,at)==th::Skip,"legacy peer cannot repeat");
+    auto g=start(false,2);
+    Check(g.Prepare(g.scope,extra,p,at)==th::Wait,"missing decision yields");
+    g.peerAt=at+2500;
+    Check(g.Prepare(g.scope,extra,p,at+2500)==th::Skip&&g.timeouts&&g.quarantined[0]&&
+          g.Prepare(g.scope,original,p,at+2501)==th::Construct&&!g.armed[0],"lost decision preserves original without ordinal substitution");
+    for(auto event:{E::Score,E::Credited,E::RunFailed,E::ObjectiveFailed,E::Complete,E::Abandoned,E::Hideout,E::PostFlow}){
+        outcome::Journal journal;journal.Begin(41,6,bi::Theater,{at,6},true);
+        Check(journal.OpenForBirths(6,bi::Theater,41),"live attempt");
+        journal.Note(journal.Active(),event,{at+1,6},{11,12,6,1});
+        Check(!journal.OpenForBirths(6,bi::Theater,41)&&!journal.OpenForBirths(6,bi::Theater,42),"score without credit or other closure cancels optional births");
+    }
+    std::cout<<"PASS r782 Theater 4+6 at 1x, 4+16 at 2x, signed retries, live witness, allocation and closure controls\n";
+}
 inline void Run(){
+    Theater();
     PartnerRegions();
     CreditSchedules();LifeSchedules();Hunted();
     wave_gate_fixture::AssaultWithNames(true);

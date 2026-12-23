@@ -196,16 +196,15 @@ inline void Opening(){
     constexpr Id special=Sid("npc-infected-super-stalker-3");
     static_assert(special==11229474498180851716ULL);
     struct OpeningBody {Id name{},type{};std::uint32_t host{},guest{};};
-    // The special's unknown descriptor is intentionally synthetic. Both seats
-    // must independently resolve the same nonzero descriptor for a matching key.
+    // The guest recorded this descriptor and generation in Theater.
     constexpr OpeningBody cases[]{
         {id,Stalker,1288891,964795},{Sid("npc-infected-clicker-2"),Clicker,1288887,964791},
         {Sid("npc-infected-shambler-2"),Sid("infected-shambler"),1288889,964793},
-        {special,Sid("fixture-unclassified-descriptor"),1288906,964810},
+        {special,bi::SpecialType,657604,938081},
         {Sid("fixture-runner"),Runner,51,52},{Sid("fixture-bloater"),Sid("infected-bloater"),61,62}};
     Check(bi::SuperStalker(special)&&bi::SuperStalker(Sid("npc-infected-super-stalker-12"))&&
           !bi::SuperStalker(id)&&!bi::NamedKey(Guest.sub,special,0)&&!bi::NamedKey(Guest.sub,special,Clicker)&&
-          bi::NamedKey(Guest.sub,special,1)!=bi::NamedKey(Guest.sub,special,2),"special requires matching typed identity");
+          !bi::NamedKey(Guest.sub,special,1)&&bi::NamedKey(Guest.sub,special,bi::SpecialType)==0xbcf0dbebf1c1a82bULL,"special requires matching typed identity");
     Check(bi::SupportedRoom(Sid("t2r-bosses"),Guest.sub)&&!bi::SupportedRoom(Sid("t2r-assault"),Guest.sub)&&
           !bi::SupportedRoom(Sid("t2r-bosses"),42)&&!bi::NamedKey(Guest.sub,id,Sid("unknown")),"theater boss and recognized actors only");
     Check(bi::ScriptId(Sid("test"),123)==Sid("test-123"),"multi-digit occurrence is decimal");
@@ -291,9 +290,9 @@ inline void Boundaries(){
     bool called{};
     ledger->WithoutWave(key,a.id,[&]{called=true;return "unexpected";});
     Check(!called,"pending wave cannot be named");
-    bi::Census local;local.Activate(room);local.Draw(room.scope,body,101);
+    bi::Census local;local.Activate(room);local.Draw(room.scope,body,101,1);
     bi::Row work{};Check(local.Take(room,102,work),"candidate acquired");
-    auto newer=body;++newer.generation;local.Draw(room.scope,newer,104);
+    auto newer=body;++newer.generation;local.Draw(room.scope,newer,104,1);
     Check(!local.Unique(room,work),"conflicting draw during inspection");
     auto next=room;++next.attempt;
     local.Activate(next);local.Store(room,work);
@@ -377,9 +376,9 @@ inline void Rattler(){
         auto draw=[&](Id at){
             for(unsigned i=0;i<3;++i)if(mask&(1u<<i)){
                 const auto& a=extras[host?i:2-i];
-                census.Draw(room.scope,{a.id,(host?100u:200u)+i,host?a.host:a.guest},at);
+                census.Draw(room.scope,{a.id,(host?100u:200u)+i,host?a.host:a.guest},at,1);
             }
-            for(unsigned i=1;i<80;++i)census.Draw(room.scope,{i,1,1},at);
+            for(unsigned i=1;i<80;++i)census.Draw(room.scope,{i,1,1},at,1);
         };
         auto step=[&](Id now,bool eligible=true){
             link.at=now;
@@ -405,7 +404,8 @@ inline void Rattler(){
         for(unsigned i=0;i<snap.count;++i){
             const auto& row=snap.rows[i];
             const auto local=roster->Local(row.body.id);
-            Check(row.named&&row.registered==1110&&local.key.spawner==row.spawner&&!local.paired&&
+            Check(standalone::infected_archetype::Clicker(row.spawner),"Rattler enrollment must publish the Clicker type for guest movement");
+                Check(row.named&&row.registered==1110&&local.key.spawner==row.spawner&&!local.paired&&
                   local.enrolledHandle==row.body.handle&&local.enrolledGeneration==row.body.generation,
                   "real service retains only verified present bodies");
             Check(en::PoseAdapter(0,nullptr).GuestVictim(link,local,1111),"no parked AI for absent peer");

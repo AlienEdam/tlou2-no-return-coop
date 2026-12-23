@@ -1094,6 +1094,14 @@ std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const
             if(symbol==PlayerNextTask&&(count==2||count==3)&&!nj::shared.actorAllowed)
                 encounter_buddy::card.Start(false);
             if(count==1&&symbol==encounter_buddy::Ready){
+                // The initial action can precede our first regular manager callback.
+                const auto place=actors::CurrentPlace(nj::Scene::Encounter);
+                if(!nj::practiceProfile&&encounter_buddy::definition&&boss_infected::SupportedRoom(place.node,place.sub)){
+                    const auto name=place.sub==boss_infected::Theater?encounter_start::Sid("ss-theater-infected-fight"):
+                                                                  encounter_start::Sid("ss-super-slaver-fight");
+                    if(const auto schema=encounter_buddy::definition(name,nullptr))
+                        assault_director::script::scaling_vm::EnsureRules(schema,name);
+                }
                 const bool suppress=encounter_buddy::MarkReady([]{return actors::CurrentPlace(nj::Scene::Encounter).node;});
                 SetLastError(error);
                 return encounter_buddy::ForwardReady(argv,suppress,[&](unsigned n,const std::uint64_t* args){

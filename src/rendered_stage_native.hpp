@@ -1392,8 +1392,8 @@ inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
         Id id{};
         if(actor&&mem::Read(actor+0xc0,id)&&id){
             const auto tick=GetTickCount64();
-            if(census&&boss_infected::census.Accepts(scope,id)&&enemy_animation::Family(actor)==1)
-                boss_infected::census.Draw(scope,{id,h.slot,h.generation},tick);
+            if(census&&boss_infected::census.AcceptsId(scope,id))
+                boss_infected::census.Draw(scope,{id,h.slot,h.generation},tick,enemy_animation::Family(actor));
             if(trace_options::wave){
                 wave_trace::Row r{};r.event=wave_trace::Event::Draw;r.tick=tick;
                 r.frame=RenderFrame();r.scope=scope;r.generation=h.generation;

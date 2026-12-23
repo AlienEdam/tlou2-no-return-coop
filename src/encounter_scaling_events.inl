@@ -70,6 +70,28 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     if(std::find(es::Commands.begin(),es::Commands.end(),cmd)==es::Commands.end())return false;
     *out=0;
     const auto now=GetTickCount64();
+    if(cmd==theater::Open||cmd==theater::Before||cmd==theater::Append){
+        *out=enemies::TheaterEvent(a,now);return true;
+    }
+    if(cmd==boss_setup::Setup||cmd==boss_setup::Readback){
+        if(a.size()!=7){*out=cmd==boss_setup::Setup;return true;}
+        const auto place=actors::CurrentPlace(nj::Scene::Encounter);
+        std::uint64_t attempt{};bool active{};
+        {
+            std::lock_guard guard(nj::shared.mutex);
+            attempt=nj::shared.flow.Attempt();
+            active=nj::shared.flow.Paired()&&!nj::shared.leavePending&&!nj::shared.resetPending;
+        }
+        const auto agreement=boss_setup::departure.Read(place.start,attempt,place.sub);
+        if(cmd==boss_setup::Setup){
+            if(a[2]==4)es::ObserveMode(enemies::scopeVersion.load(),4);
+            boss_setup::Sample sample{agreement.key,now,a[1],a[2],a[3],a[4],a[5]};
+            sample.alive=a[6]!=0;
+            *out=es::history.Setup(sample,agreement,active&&!nj::practiceProfile&&!actors::departing&&
+                boss_infected::SupportedRoom(place.node,place.sub)&&es::CanApplyRules());
+        }else es::history.Readback(agreement.key,a[1],a[2],a[3],a[4],es::Float(a[5]),es::Float(a[6]),now);
+        return true;
+    }
     // The host returns its current factor at request time. Keep this second
     // read-only observation out of the settings and network locks.
     if(cmd==es::Admit&&a.size()==4){
@@ -141,7 +163,7 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     if(cmd==es::Boss||cmd==es::Secondary||cmd==es::ResetBoss){
         std::lock_guard g(es::bossLock);
         if(cmd==es::ResetBoss&&a.size()==1){
-            es::fight={};
+            es::fight={};es::history.ResetSetup();
             std::lock_guard clockGuard(es::clockLock);es::clock={};es::huntedWasScaled=false;
         }
         if(cmd==es::Boss&&a.size()==2){

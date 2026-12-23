@@ -11,10 +11,14 @@ namespace standalone::boss_infected {
 using Id=std::uint64_t;
 using encounter_start::Sid;
 inline constexpr Id Theater=Sid("t2r-theater-fight");
+inline constexpr Id Resort=Sid("t2r-resort-farm-fight");
+inline constexpr Id Special=Sid("npc-infected-super-stalker-3"),Captain=Sid("npc-super-slaver-1");
+inline constexpr Id SpecialType=0x29306a49de3afe22ULL;
 constexpr bool SupportedRoom(Id node,Id sub){
-    return node==Sid("t2r-bosses")&&sub==Theater;
+    return node==Sid("t2r-bosses")&&(sub==Theater||sub==Resort);
 }
 inline constexpr Id Assault=Sid("t2r-assault"),Rattler=8783156611744500662ULL;
+constexpr unsigned Family(Id sub){return sub==Theater||sub==Rattler?1u:sub==Resort?2u:0u;}
 inline constexpr std::array<Id,3> Names{7832596307242700966ULL,7832598506265957388ULL,7832599605777585599ULL};
 constexpr unsigned NameIndex(Id id){
     for(unsigned i=0;i<Names.size();++i)if(Names[i]==id)return i;
@@ -25,6 +29,7 @@ constexpr bool OrdinaryRoom(Id node,Id sub){return node==Assault&&sub==Rattler;}
 struct Encounter {
     Id node{},sub{},attempt{};
     std::uint32_t start{};
+    bool Matches(std::uint32_t run)const{return start&&start==run;}
     bool operator==(const Encounter&)const=default;
 };
 inline std::atomic<Encounter> current{};
@@ -33,8 +38,7 @@ constexpr Encounter Context(Id node,Id sub,std::uint32_t start,Id attempt,bool r
     return {node,sub,attempt,start};
 }
 constexpr Id ScriptId(Id spawner,std::uint16_t occurrence);
-// Retail uses a distinct authored name for this infected. Its numeric runtime
-// archetype was absent from the old records. Never guess a Stalker descriptor.
+// A named Super Stalker is distinct from an ordinary Stalker.
 constexpr bool SuperStalker(Id id){
     for(std::uint16_t i=0;i<128;++i)if(ScriptId(Sid("npc-infected-super-stalker"),i)==id)return true;
     return false;
@@ -42,13 +46,23 @@ constexpr bool SuperStalker(Id id){
 constexpr bool SupportedBody(Id id,Id archetype){
     if(!id||!archetype)return false;
     const auto kind=infected_archetype::FromActor(archetype);
+    if(id==Special)return archetype==SpecialType;
     if(SuperStalker(id))return kind==infected_archetype::Kind::Unknown||kind==infected_archetype::Kind::Stalker;
     return infected_archetype::OrdinaryRoot(kind);
 }
 // A named map actor has no c-spawn-npc ordinal. Give its regular roster row
 // a domain separate from the retail spawners. Handles, generation, position,
 // discovery order and local time are deliberately absent from this key.
-constexpr Id NamedKey(Id sub,Id id,Id archetype){
+constexpr Id NamedKey(Id sub,Id id,Id archetype,unsigned npcClass=0,unsigned skeleton=0){
+    if(sub==Resort){
+        if(!id||!archetype||!skeleton||(npcClass!=0x2badd30&&npcClass!=0x2b9c020)||
+           infected_archetype::FromActor(archetype)!=infected_archetype::Kind::Unknown||
+           archetype==SpecialType||SuperStalker(id))return 0;
+        Id hash=Sid("nr-boss-named-human");
+        for(const auto word:{sub,id,archetype,Id{npcClass},Id{skeleton}})for(unsigned i=0;i<8;++i)
+            hash=(hash^static_cast<std::uint8_t>(word>>(i*8)))*1099511628211ULL;
+        return hash;
+    }
     if(sub==Theater){
         if(!SupportedBody(id,archetype))return 0;
     }else if(sub!=Rattler||!Known(id)||infected_archetype::FromActor(archetype)!=infected_archetype::Kind::Clicker)return 0;
@@ -125,6 +139,7 @@ struct Motion {
 struct Row {
     Candidate body{};
     wave_spawns::Signature signature{};
+    unsigned skeleton{};
     Id first{},last{},checked{},registered{},paired{},recovered{},dead{},spawner{},peer{},hostLive{},hostDeath{};
     std::uint16_t occurrence{};
     bool constructor{},draw{},named{},peerAlive{},peerDead{};
@@ -152,6 +167,19 @@ class Census {
     unsigned next_{};
 public:
     Id Enabled()const{return enabled_.load(std::memory_order_acquire);}
+    bool Active(Id scope,Id sub)const{return scope&&Enabled()==scope&&sub_.load()==sub;}
+    bool Accepts(Id scope,unsigned family)const{
+        return scope&&scope==Enabled()&&family&&family==Family(sub_.load());
+    }
+    bool UniqueName(Room room,Candidate body)const{
+        std::lock_guard guard(mutex_);
+        if(snapshot_.room!=room||Enabled()!=room.scope)return false;
+        for(unsigned i=0;i<snapshot_.count;++i){
+            const auto& other=snapshot_.rows[i].body;
+            if(other.id==body.id&&other!=body)return false;
+        }
+        return true;
+    }
     void Activate(Room r){
         std::lock_guard guard(mutex_);
         if(!r.scope){
@@ -164,18 +192,18 @@ public:
         }
         sub_=r.sub;enabled_=r.scope;
     }
-    bool Accepts(Id scope,Id id)const{
-        return scope&&Enabled()==scope&&(sub_.load()==Theater||Known(id));
+    bool AcceptsId(Id scope,Id id)const{
+        return scope&&Enabled()==scope&&(sub_.load()!=Rattler||Known(id));
     }
-    void Draw(Id scope,Candidate body,Id now){
-        if(Accepts(scope,body.id))Offer(scope,body,false,now);
+    void Draw(Id scope,Candidate body,Id now,unsigned family){
+        if(Accepts(scope,family)&&AcceptsId(scope,body.id))Offer(scope,body,false,now);
     }
     void Offer(Id scope,Candidate body,bool constructor,Id now){
         if(!body.id||!body.handle||!body.generation||!scope||!now||scope!=Enabled())return;
         std::unique_lock guard(mutex_,std::try_to_lock);
         if(!guard){++busy_;return;}
         if(scope!=snapshot_.room.scope||scope!=Enabled()||
-           (snapshot_.room.sub!=Theater&&!Known(body.id)))return;
+           (snapshot_.room.sub==Rattler&&!Known(body.id)))return;
         unsigned i=0;
         while(i<snapshot_.count&&snapshot_.rows[i].body!=body)++i;
         if(i==snapshot_.rows.size()){++snapshot_.full;return;}
@@ -232,6 +260,20 @@ public:
             if(r.body==body&&r.spawner==key){note(r.motion);return;}
         }
     }
+    unsigned TheaterFree(Id scope,bool& opening)const{
+        std::lock_guard guard(mutex_);
+        opening=false;
+        if(!scope||Enabled()!=scope||snapshot_.room.scope!=scope||snapshot_.room.sub!=Theater)return 0;
+        constexpr Id ids[]{Special,Sid("npc-infected-clicker-2"),Sid("npc-infected-shambler-2"),Sid("npc-infected-stalker-2")};
+        unsigned mask{};
+        for(unsigned i=0;i<snapshot_.count;++i){
+            const auto& r=snapshot_.rows[i];
+            if(!r.named||!r.registered||!r.paired||r.peer!=r.body.id)continue;
+            for(unsigned j=0;j<4;++j)if(r.body.id==ids[j])mask|=1u<<j;
+        }
+        opening=mask==15;
+        return static_cast<unsigned>(snapshot_.rows.size()-snapshot_.count)/2;
+    }
     Snapshot Copy()const{std::lock_guard guard(mutex_);return snapshot_;}
     static std::string Position(wave_spawns::Point p){
         return "["+std::to_string(p[0])+","+std::to_string(p[1])+","+std::to_string(p[2])+"]";
@@ -260,7 +302,7 @@ public:
                     ",\"after\":"+Position(m.after)+",\"owner\":\""+m.owner+"\",";
             }
             out+="\"id\":"+to_string(r.body.id)+",\"generation\":"+to_string(r.body.generation)+
-                ",\"npcClass\":"+to_string(r.signature.npcClass)+",\"source\":"+to_string(r.signature.sourceId)+
+                ",\"npcClass\":"+to_string(r.signature.npcClass)+",\"source\":"+to_string(r.signature.sourceId)+",\"skeleton\":"+to_string(r.skeleton)+
                 ",\"archetype\":"+to_string(r.signature.archetype)+",\"superStalker\":"+to_string(SuperStalker(r.body.id))+
                 ",\"hostLiveReceived\":"+to_string(r.hostLive)+",\"hostDeathReceived\":"+to_string(r.hostDeath)+
                 ",\"constructor\":"+to_string(r.constructor)+

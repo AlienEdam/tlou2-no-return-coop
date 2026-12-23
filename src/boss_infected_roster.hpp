@@ -12,12 +12,14 @@ inline const char* Admit(Book& roster,Room room,Row& row,Id now){
     const auto id=row.body.id;
     const auto generation=row.body.generation;
     const auto archetype=row.signature.archetype;
-    const auto namedKey=NamedKey(room.sub,id,archetype);
+    const auto namedKey=NamedKey(room.sub,id,archetype,row.signature.npcClass,row.skeleton);
     if(!room.scope||!room.host||!room.guest||room.host==room.guest||
        !(SupportedRoom(room.node,room.sub)||(OrdinaryRoom(room.node,room.sub)&&room.attempt))||
        !room.run||!room.encounter||!id||!generation||!row.body.handle||!row.signature.npcClass||
        !namedKey||wave_spawns::WaveTemplate(namedKey))return "unsupported identity";
     auto view=roster.Local(id);
+    // Constructor lives and waves keep their existing enrollment, even on a later draw.
+    if(room.sub==Resort&&(row.constructor||(view.key&&!view.enrolledHandle)))return "existing constructor";
     if(!view.key){
         if(row.registered||row.constructor||row.registration!=Registration::Absent)return "constructor missing";
         if(room.sub==Rattler){
@@ -40,7 +42,7 @@ inline const char* Admit(Book& roster,Room room,Row& row,Id now){
         return "script identity differs";
     row.named=life.named;row.spawner=key.spawner;row.occurrence=key.occurrence;
     if(!row.registered)row.registered=now;
-    infected_archetype::registry.Observe(room.scope,row.spawner,archetype,life.named&&SuperStalker(id));
+    if(Family(room.sub)==1)infected_archetype::registry.Observe(room.scope,row.spawner,archetype,life.named&&SuperStalker(id));
     row.hostLive=life.hostLive;row.hostDeath=life.hostDeath;
     row.peer=view.peerId;row.peerAlive=view.peerAlive;row.peerDead=view.peerKilled;
     row.paired=life.pairedAt;

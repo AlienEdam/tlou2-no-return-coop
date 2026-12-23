@@ -509,6 +509,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             r21_combat_coordinator::admission.Clear();
             epoch=view.epoch;role=nextRole;joinRole=role;signer.reset();peer={};
             scaling.NewAttempt();encounter_scaling::effective.Set({},0);
+            boss_setup::departure.Publish({});theater::arrivals.Link({},0,false,1,0,true);
             guest_combat::Clear();enemies::Clear();enemies::Configure(role==Role::Host);
             received.reset();activeRules.store({});offer.reset();offerKey={};offerAt=offerId=receivedId=0;
             seenStart=hooks.posted.count.load();hooks.latch.Cancel();actors::encounterStart=0;
@@ -542,9 +543,14 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         standalone::reports::Status(role==Role::Host,run.live,static_cast<unsigned>(session->CurrentSeq()));
         encounter_scaling::HuntedEncounter::Key huntedRoom{};
         bool leaveRoom=false;
+        std::uint64_t attempt{},bossMap{};
+        bool leavingBoss{};
         {
             nj::Place place;nj::Scene scene;
-            {std::lock_guard lock(nj::shared.mutex);place=nj::shared.local.place;scene=nj::shared.local.scene;}
+            {std::lock_guard lock(nj::shared.mutex);place=nj::shared.local.place;scene=nj::shared.local.scene;
+             attempt=nj::shared.flow.Attempt();leavingBoss=nj::shared.leavePending||nj::shared.resetPending;}
+            if(scene==nj::Scene::Encounter&&place.start==session->CurrentSeq()&&boss_infected::SupportedRoom(place.node,place.sub))
+                bossMap=place.sub;
             const bool host=role==Role::Host;
             leaveRoom=scene==nj::Scene::Menu||scene==nj::Scene::Hub||scene==nj::Scene::Loading||nj::practiceProfile;
             if(run.live&&scene==nj::Scene::Encounter)huntedRoom={run.settings.seed,place.node,place.sub,place.start};
@@ -626,11 +632,25 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 }
                 if(world_resources::Receive(*signer,wire))return true;
                 if(world_resources::loot::Receive(*signer,wire))return true;
-                return scaling.Receive(*signer,wire,now)||guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
+                return theater::arrivals.Receive(*signer,wire,now)||scaling.Receive(*signer,wire,now)||guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
             };
             Pump(udp,*signer,peer,*session,role==Role::Join?&hooks.latch:nullptr,counters,now,run.live,cache.Now(),fresh,send,progress,offer.get(),rules,&enemies::book,nullptr,extra);
             enemies::Link(*session,now,run.live);guest_combat::Link(now);
             linkScaling();scaling.SendDue(*signer,now,send);
+            const auto link=enemies::channel.Raw();
+            const auto settings=scaling.Current(now);
+            const auto expiry=scaling.Expiry(now);
+            const bool bossSession=session->Following()&&!nj::practiceProfile&&!leavingBoss&&run.live;
+            boss_setup::departure.Publish({{link.hostBoot,link.joinBoot,bossSession?session->CurrentSeq():0u,attempt,bossMap},
+                                            expiry,settings.boss,settings.assault,false});
+            if(bossSession&&bossMap==boss_infected::Theater&&link.Fresh(now)&&theater::installed&&expiry&&settings.assault>1){
+                const bool closing=actors::departing||!encounter_outcome::journal.OpenForBirths(link.run,bossMap,attempt);
+                if(!closing||encounter_outcome::journal.ScoreToken(link.run)){
+                    theater::arrivals.Link({link.hostBoot,link.joinBoot,link.run,link.encounter},enemies::scopeVersion.load(),
+                                           link.host,settings.assault,expiry,closing);
+                    theater::arrivals.SendDue(*signer,now,send);
+                }
+            }else theater::arrivals.Link({},0,false,1,0,true);
             scoring=scoreRoom();
             if(scoring&&peer.Ready()&&scoreboard::ledger.View().capable&&session->PeerPresent(now)){
                 scoreLease.Renew(scoring,now);scoreSigner=signer;scorePeer=peer;
@@ -644,6 +664,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             encounter_spawn::Sync(*session,true,now);
         } else {
             encounter_spawn::Sync(*session,false,now);
+            boss_setup::departure.Publish({});theater::arrivals.Link({},0,false,1,0,true);
             std::array<std::uint8_t,2048> discard{};sockaddr_in sender{};
             for(unsigned n=0;n<32;++n){
                 const auto count=udp.Receive(sender,discard);if(count<0)break;
@@ -671,7 +692,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             nj::network.LocalScene()==nj::Scene::Encounter;
         const bool localHost=role==Role::Host;
         scaling.Record(encounter_scaling::history,{localHost?session->Boot():session->PeerBoot(),
-            localHost?session->PeerBoot():session->Boot(),inEncounter?session->CurrentSeq():0u},localHost,now);
+            localHost?session->PeerBoot():session->Boot(),inEncounter?session->CurrentSeq():0u,bossMap?attempt:0,bossMap},localHost,now);
         const auto captureScope=inEncounter&&readPairing&&view.paired&&signer?
             (static_cast<std::uint64_t>(epoch)<<32)|session->CurrentSeq():0;
         const auto hostEncounter=localHost?captureScope:0;

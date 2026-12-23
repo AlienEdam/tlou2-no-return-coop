@@ -264,6 +264,7 @@ template<class Key> inline void SpawnEvidence(const Key& key,std::uint64_t id,st
 }
 #include "wave_spawn_native.inl"
 #include "boss_infected_native.inl"
+#include "theater_native.inl"
 inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t now,std::uint64_t scriptFrame){
     birthDeadline={};
     const auto version=scopeVersion.load();
@@ -359,6 +360,11 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     }
     if(caller!=encounter_join::VmCallSite||!out||!argv||!context||n<2)
         return r97_look::Call(nullptr,original,out,count,argv,context);
+    std::uint64_t source{};
+    if(!nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),source))return r97_look::Call(nullptr,original,out,count,argv,context);
+    const auto ticket=TheaterTicket(source);
+    const bool optional=ticket&&ticket.row.request.copy;
+    if(optional&&!TheaterAllowed(ticket)){*out=0;return out;}
     if(!scope.connected||!scope.enabled){
         // Presence can lapse while a previously requested wave is in flight.
         // The disconnected path bypasses GuestWave and has no host assignment.
@@ -386,7 +392,10 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     std::array<std::uint64_t,2> initial{};
     if(!nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),initial)||!initial[0])return r97_look::Call(nullptr,original,out,count,argv,context);
     Game game{context};
-    if(!World(game))return r97_look::Call(nullptr,original,out,count,argv,context);
+    if(!World(game)){
+        if(optional){*out=0;return out;}
+        return r97_look::Call(nullptr,original,out,count,argv,context);
+    }
     book.EnterStandaloneEncounter();
     // c-spawn-npc itself returns synchronously. The wave script yields after
     // this native. Serialize same-key repairs and retail requests across VM threads.
@@ -424,7 +433,16 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     if(authored&&waveOrders.Contiguous(WaveScope(scope))>=wave_spawns::Capacity){
         encounter_scaling::RecordCap(wave_spawns::Capacity+1,wave_spawns::Capacity);*out=0;return out;
     }
-    const auto request=book.NaturalSpawn(initial[0]);
+    // Do not consume a script ordinal on a failed optional allocation. A
+    // skipped extra cannot turn a later original into its network identity.
+    const auto type=theater::Source(initial[0]);
+    const bool unpaired=type<3&&theater::arrivals.With([&](const auto& s){
+        return s.scope==version&&s.quarantined[type];
+    });
+    const bool tracked=ticket&&!wave&&source==initial[0]&&ticket.scope==version;
+    if(optional&&!tracked){*out=0;return out;}
+    if(unpaired&&!optional)return r97_look::Call(nullptr,original,out,count,argv,context);
+    const auto request=tracked?encounter_join::EnemyBook::WaveSpawn{book.PeekNaturalSpawn(initial[0])}:book.NaturalSpawn(initial[0]);
     if(!scope.host&&wave&&request.key.run){
         if(request.terminal){*out=0;++missingTerminal;return out;}
         if(request.existingId){
@@ -448,6 +466,9 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     const bool claimOffered=placement.impose;
     placement.authoredOnly=authored;
     r97_look::Spawn look;r97_look::Begin(look,LookKey(request.key,scope,version),ordered?&placement:nullptr,!scope.host&&wave?request.hostId:0);
+    if(optional&&!TheaterAllowed(ticket)){
+        r97_look::Commit(look,false,0,false);*out=0;return out;
+    }
     auto* result=r97_look::Call(&look,original,out,count,argv,context);
     const auto error=GetLastError();std::uint64_t recordedId{};unsigned hostSlot{};
     if(result&&*result&&!request.key.run){
@@ -472,25 +493,30 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
         const bool reserve=boss_infected::Known(id);
         if(reserve){
             boss_infected::reservations.Set(version,id,wave?boss_infected::Registration::Wave:boss_infected::Registration::Pending);
-            if(!wave&&identity.id==id&&bossCensus.Accepts(version,id)&&
+            if(!wave&&identity.id==id&&bossCensus.Active(version,boss_infected::Rattler)&&
                boss_infected::current.load().sub==boss_infected::Rattler&&enemy_animation::Family(process)==1)
                 bossCensus.Offer(version,{id,identity.handle.slot,identity.handle.generation},true,game.Tick());
         }
-        if(id&&!game.faulted&&book.RecordSpawn(request.key,initial[1],id,wave?encounter_join::WaveSpawnRecipe:0,
-                false,game.Tick(),false,0,true,identity.id==id?identity.handle.generation:0,
-                ordered&&scope.host&&assault_director::director.Ordinal(WaveScope(scope)))){
+        const bool exact=!tracked||(id==ticket.row.id&&identity.id==id&&identity.handle.slot&&identity.handle.generation&&
+            request.key.occurrence==ticket.row.ordinal&&enemy_animation::Family(process)==1&&identity.Matches(process));
+        if(id&&exact&&!game.faulted&&book.RecordSpawn(request.key,tracked?0:initial[1],id,wave?encounter_join::WaveSpawnRecipe:0,
+                false,game.Tick(),tracked,0,true,identity.id==id?identity.handle.generation:0,
+                ordered&&scope.host&&assault_director::director.Ordinal(WaveScope(scope)),0,tracked?identity.handle.slot:0)){
             recordedId=id;
             SpawnEvidence(request.key,id,process,scope.host);
-            if(!wave&&bossCensus.Enabled()==version&&identity.id==id&&enemy_animation::Family(process)==1&&
-               boss_infected::current.load().sub==boss_infected::Theater)
+            if(!wave&&identity.id==id&&bossCensus.Enabled()==version&&boss_infected::current.load().sub!=boss_infected::Rattler&&
+               bossCensus.Accepts(version,enemy_animation::Family(process)))
                 bossCensus.Offer(version,{id,identity.handle.slot,identity.handle.generation},true,game.Tick());
             if(ordered&&scope.host)hostSlot=PublishWaveBirth(request.key,WaveScope(scope),initial[1],id,process,placement);
             if(wave&&!scope.host){r15_context::Scope nativeWork;if(nativeWork)PlaceNewWave(game,request.key,id);}
         }
         if(reserve&&!wave)boss_infected::reservations.Set(version,id,recordedId?
             boss_infected::Registration::Recorded:boss_infected::Registration::Refused);
+        if(tracked)TheaterReceipt(ticket,n,initial[1],process,id,identity.handle.generation,recordedId!=0);
         if(wave&&practice::ActiveRoom())practice::room.Remember(initial[0],process,game.faulted?0:id,base);
     }
+    if(tracked&&(!result||!*result||!request.key.run))
+        theater::arrivals.With([&](auto& s){s.Constructed({ticket,n,initial[1]});});
     if(ordered&&scope.host&&result&&*result){
         const auto s=WaveScope(scope);const auto state=assault_director::director.Current(s);
         if(state&&state->ordinal)waveMembers.Returned(s,state->ordinal,hostSlot,initial[0],VmWaveBody(*result),game.Tick(),
