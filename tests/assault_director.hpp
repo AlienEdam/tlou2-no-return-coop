@@ -154,5 +154,169 @@ inline void Scripts(const char* input,const char* output){
     }
     Check(bool(out),"rewritten manager actions");
 }
-inline void Run(){Replay(Inputs{});Capabilities();std::cout<<"PASS r202 host-authorized Assault transitions and scoped orphan settlement\n";}
+struct Counter {
+    aw::Room room{{17,21,5,1},81,false};
+    ad::Director guest;
+    ad::Wave wave{};
+    aw::Boxes boxes{{{0,0,2,0},{0,0,1,0},{UINT64_MAX,0,2,0}}};
+    Id token{},tick{};
+    Answer Gate(Site site,ad::Release* r=nullptr){
+        return guest.Gate(room.scope,room.map,site,wave.ordinal,128,++tick,token,false,r);
+    }
+    int Show(aw::Kind kind,int n=0,bool fresh=true){
+        return guest.Display(room,token,{kind,n,kind==aw::Kind::Opening?n:-1},&boxes,fresh);
+    }
+    void Update(ad::Phase phase,Id serial){
+        wave.phase=phase;wave.serial=serial;wave.outstanding={};
+        Check(guest.Receive(wave,room.scope),"accepted host state");
+    }
+    void Begin(unsigned ordinal=1,unsigned slot=7){
+        guest.Link({},false);guest.Link(room.scope,false,true);
+        token=guest.Token(room.scope);
+        for(unsigned i=1;i<=ordinal;++i){
+            wave={room.scope,room.map,79,i,ad::Phase::Active};
+            wave.sealed=true;wave.members.Set(slot);wave.outstanding=wave.members;
+            const auto site=i==1?Site::First:Site::Next;
+            Check(Gate(site)==Answer::Wait&&guest.Receive(wave,room.scope)&&Gate(site)==Answer::Allow,"requested sealed wave");
+            if(i<ordinal){Update(ad::Phase::Recovery,82);Check(Gate(Site::Poll)==Answer::Allow,"earlier wave");}
+        }
+    }
+};
+inline void SavedCounters(){
+    struct Case {unsigned serial,ordinal,slot;Id victim,zero;std::array<int,12> raw;};
+    constexpr std::array cases{
+        Case{117,1,7,8419394187464436002ULL,595382968,{8,8,7,5,5,4,3,1,1,0}},
+        Case{133,2,15,14514634894673008242ULL,595442812,{10,10,9,8,7,6,5,4,3,2,1,0}},
+        Case{113,3,26,7311875653395606828ULL,262462046,{11,10,9,8,7,6,5,4,3,2,1,0}}
+    };
+    auto fixture=std::make_unique<Counter>();auto& f=*fixture;
+    for(const auto& c:cases)for(bool gateFirst:{false,true})for(auto exit:{Site::Poll,Site::Died}){
+        f.Begin(c.ordinal,c.slot);
+        const int n=c.serial==117?10:12;
+        f.Show(aw::Kind::Start);f.Show(aw::Kind::Ordinal,static_cast<int>(c.ordinal));f.Show(aw::Kind::Opening,n);
+        for(int i=0;i<n-1;++i)Check(!f.Show(aw::Kind::Population,c.raw[i]),"stock positive forwarded");
+        f.tick=c.zero-1;
+        ad::Release release{};
+        auto died=[&]{Check(f.Gate(Site::Died,&release)==Answer::Wait&&!release.ordinal,"death held");};
+        if(gateFirst)died();
+        const aw::Event event{aw::Kind::Population,c.raw[n-1],-1,c.victim};
+        const auto held=f.guest.Display(f.room,f.token,event,&f.boxes,true);
+        Check(held==1,"saved serial 117, 133 or 113 keeps one");
+        if(!gateFirst)died();
+        if(c.serial!=113){
+            // Signed arrivals are supplied for the older two-PC recordings.
+            f.tick+=c.serial==133?2813:100;
+            Check(f.Gate(Site::Poll,&release)==Answer::Wait&&!release.ordinal,"credit cannot release the count");
+            f.Update(ad::Phase::Active,80);
+            Check(f.Gate(Site::Poll,&release)==Answer::Wait&&!release.ordinal,"empty active wave cannot release");
+        }
+        f.Update(c.serial==113?ad::Phase::Complete:ad::Phase::Recovery,82);
+        f.tick=c.zero+(c.serial==113?250:c.serial==133?3980:590)-1;
+        Check(f.Gate(exit,&release)==Answer::Allow&&release.ordinal==c.ordinal&&f.guest.Claim(release,f.room),"release at allowed exit");
+        unsigned calls{};
+        aw::SendZero([&](Id* out,Id,const Id* args,void*){
+            ++calls;ad::Release nested{};
+            Check(!reinterpret_cast<const encounter_start::Box*>(args[2])->payload&&
+                  f.Gate(Site::Died,&nested)==Answer::Consumed&&!nested.ordinal&&!f.guest.Claim(release,f.room),
+                  "reentrant duplicate has no update");
+            return out;
+        },&f,release.boxes);
+        Check(calls==1&&f.Gate(Site::Poll,&release)==Answer::Consumed&&!release.ordinal,"exactly one release");
+    }
+}
+inline void CounterLifetime(){
+    auto fixture=std::make_unique<Counter>();auto& f=*fixture;
+    for(unsigned which=0;which<12;++which){
+        f.Begin();f.Show(aw::Kind::Opening,4);
+        Check(f.Show(aw::Kind::Population)==4,"held before cancellation");
+        ad::Release r{};
+        switch(which){
+        case 0:f.Show(aw::Kind::Opening,2);break;
+        case 1:f.Show(aw::Kind::Population,1);break;
+        case 2:f.Show(aw::Kind::End);break;
+        case 3:f.guest.EndCount();break;
+        case 4:f.Show(aw::Kind::Start);break;
+        case 5:f.Show(aw::Kind::Ordinal,2);break;
+        case 6:f.guest.Link(f.room.scope,false,true,false);f.guest.Link(f.room.scope,false,true);break;
+        case 7:Check(!f.Show(aw::Kind::Population,0,false),"stale passthrough");break;
+        case 8:f.Update(ad::Phase::Recovery,82);Check(!f.Show(aw::Kind::Population),"stock already sent zero");break;
+        default:break;
+        }
+        f.Update(ad::Phase::Recovery,82);
+        Check(f.Gate(Site::Poll,&r)==Answer::Allow,"cancellation never changes gate");
+        if(which<9){Check(!r.ordinal,"superseded update cleared");continue;}
+        Check(r.ordinal==1,"matching release taken");
+        auto other=f.room;other.scope.guest++;
+        Check(!f.guest.Claim(r,other),"revalidate both boots");
+        if(which==9){f.guest.Link(other.scope,false,true);f.Begin();}
+        if(which==10)f.Show(aw::Kind::Population);
+        if(which==11){
+            f.wave.ordinal=2;Check(f.guest.Receive(f.wave,f.room.scope)&&f.Gate(Site::Next)==Answer::Allow,"next request");
+        }
+        Check(!f.guest.Claim(r,f.room),"replaced room, later stock zero or next wave invalidates dispatch");
+    }
+    f.Begin();
+    Check(!f.Show(aw::Kind::Population),"no invented positive");
+    f.Show(aw::Kind::Opening,3);
+    const aw::Event zero{aw::Kind::Population,0,-1};
+    for(unsigned i=0;i<6;++i){
+        auto room=f.room;
+        if(!i)++room.scope.host;
+        if(i==1)++room.scope.guest;
+        if(i==2)++room.scope.run;
+        if(i==3)++room.scope.encounter;
+        if(i==4)++room.map;
+        if(i==5)room.host=true;
+        Check(!f.guest.Display(room,f.token,zero,&f.boxes,true),"different room or seat");
+    }
+    Check(!f.guest.Display(f.room,f.token-1,zero,&f.boxes,true),"stale manager");
+    f.guest.Link({},false);f.guest.Link(f.room.scope,false);
+    f.token=f.guest.Token(f.room.scope);
+    Check(f.Gate(Site::First)==Answer::Allow&&!f.Show(aw::Kind::Opening,7)&&!f.Show(aw::Kind::Population),"legacy peer");
+}
+inline void CounterOrders(){
+    auto fixture=std::make_unique<Counter>();auto& f=*fixture;
+    std::array<unsigned,8> order{0,1,2,3,4,5,6,7};
+    unsigned permutations{};
+    do{
+        f.Begin();f.Show(aw::Kind::Opening,3);
+        const auto active=f.wave;
+        bool recovered=false,empty=false,pending=false,left=false;
+        int last=3;
+        for(auto op:order){
+            if(!op){
+                auto emptyWave=active;emptyWave.outstanding={};emptyWave.serial=80;
+                Check(f.guest.Receive(emptyWave,f.room.scope),"active with no outstanding members");empty=true;
+            }else if(op==1){
+                f.Update(ad::Phase::Recovery,82);recovered=true;
+            }else if(op==2){
+                Check(f.guest.Receive(active,f.room.scope),"delayed active packet");
+            }else if(op==3||op==4){
+                pending=!recovered&&last>0&&(!empty||pending);
+                Check(f.Show(aw::Kind::Population)==(pending?last:0),"death or repeated read follows latest host state");
+                if(!pending)last=0;
+            }else if(op==5){
+                Check(!f.Show(aw::Kind::Population,1),"new positive is stock");last=1;pending=false;
+            }else{
+                ad::Release r{};
+                const auto expected=left?Answer::Consumed:recovered?Answer::Allow:Answer::Wait;
+                Check(f.Gate(op==6?Site::Died:Site::Poll,&r)==expected,"stock transition answer unchanged");
+                const bool send=pending&&expected==Answer::Allow;
+                Check((r.ordinal!=0)==send&&f.guest.Claim(r,f.room)==send,"release iff first allowed pending exit");
+                if(expected==Answer::Allow){pending=false;left=true;}
+            }
+        }
+        ++permutations;
+    }while(std::next_permutation(order.begin(),order.end()));
+    Check(permutations==40320,"all eight-event permutations");
+}
+inline void Run(){
+    Replay(Inputs{});Capabilities();std::cout<<"PASS r202 host-authorized Assault transitions and scoped orphan settlement\n";
+    const bool previous=standalone::trace_options::wave;
+    for(bool trace:{false,true}){
+        standalone::trace_options::wave=trace;SavedCounters();CounterLifetime();CounterOrders();
+    }
+    standalone::trace_options::wave=previous;
+    std::cout<<"PASS r776 Assault serials 117, 133, 113 and 40320 orders each with wave tracing off and on\n";
+}
 }

@@ -1342,6 +1342,16 @@ public:
         }
         return count;
     }
+    // Capture diagnostics may run inside a stock callback. Never wait for the roster.
+    template<class Visit> bool TryCaptureRoster(unsigned run,unsigned encounter,Visit&& visit)const{
+        std::shared_lock guard(lock_,std::try_to_lock);
+        if(!guard||!following_||!run||seq_!=run||!encounter||epoch_!=encounter)return false;
+        for(unsigned i=0;i<mineCount_;++i){
+            const auto& m=mine_[i];
+            visit(ViewLocked(i),m.spawnGeneration,m.gone,m.diedAt,m.deathReceipt,m.guestRosterCredit);
+        }
+        return true;
+    }
     template<class Visit> void VisitAnimationRoster(Visit&& visit)const{
         std::lock_guard guard(lock_);
         for(unsigned i=0;i<mineCount_;++i){

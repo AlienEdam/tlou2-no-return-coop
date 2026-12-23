@@ -72,6 +72,7 @@
 #include "rendered_stage_native.hpp"
 #include "player_hit_feedback_native.hpp"
 #include "assault_waves.hpp"
+#include "capture_events.hpp"
 #include "assault_clock_native.hpp"
 #include "assault_director_script.hpp"
 #include "encounter_buddy.hpp"
@@ -481,7 +482,7 @@ void ServiceDeparture(void* context,std::uint64_t caller,std::uint64_t symbol,st
     if(guest&&departure.stage==Departure::Stage::Idle&&scene==nj::Scene::Hub&&seq&&seq!=advertised&&
        hooks.latch.Now()==Phase::Armed){
         departure.Begin(ticket,advertised,seq,now,hooks.latch.Index(),hooks.latch.Reroute(),3);
-        actors::departing=true;animation::Bind({});++startWaits;++startRevision;
+        actors::departing=true;assault_director::director.EndCount();animation::Bind({});++startWaits;++startRevision;
     }
     if(departure.stage!=Departure::Stage::Draining)return;
     // The SDK tick and script callback share the actor update lock. Unbinding also
@@ -841,8 +842,29 @@ void __fastcall AssaultTimerTick(assault_clock::Id instance){
     };
     observe();SetLastError(error);
 }
+void ObserveCaptureArgs(capture_events::Source source,std::uint64_t count,const std::uint64_t* argv){
+    const auto version=enemies::scopeVersion.load();
+    if(!capture_events::journal.Active(version)||actors::departing||nj::practiceProfile)return;
+    std::array<std::uint64_t,7> args{};
+    const auto n=(std::min)(count,static_cast<std::uint64_t>(args.size()));
+    const auto ok=nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),n*sizeof(args[0]));
+    const auto signal=capture_events::Decode(source,count,std::span(args).first(ok?n:0),
+        [](auto p,auto& box){return Read(p,box);});
+    if(version==enemies::scopeVersion.load())capture_events::journal.Note(version,GetTickCount64(),signal,enemies::book);
+}
 void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::uint64_t argument=0){
     using Event=encounter_outcome::Event;
+    if(event==Event::RunFailed||event==Event::ObjectiveFailed||event==Event::FailedBanner||
+       event==Event::Abandoned||event==Event::PostFlow)assault_director::director.EndCount();
+    if(event!=Event::Count&&event!=Event::CompleteBanner&&event!=Event::FailedBanner){
+        const auto version=enemies::scopeVersion.load();
+        if(capture_events::journal.Active(version)){
+            capture_events::Signal signal{capture_events::Source::OutcomeEvent,symbol};
+            signal.outcome=event;
+            if(event==Event::Score)signal.values[0]=static_cast<std::int32_t>(argument);
+            capture_events::journal.Note(version,GetTickCount64(),signal,enemies::book);
+        }
+    }
     if(event==Event::Statistics||event==Event::PostFlow||event==Event::Abandoned){
         const auto snapshot=scoreboard::ledger.View();
         if(snapshot.room&&snapshot.token&&snapshot.token==encounter_outcome::journal.ScoreToken(snapshot.room.start)){
@@ -868,8 +890,17 @@ std::uint64_t* __fastcall BannerCipher(std::uint64_t* out,std::uint64_t count,co
     const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
     const auto saved=GetLastError();
     std::array<std::uint64_t,2> args{};
-    if(callbacksReady&&vm&&count==2&&caller==VmCallSite&&argv&&nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),sizeof(args)))
-        ObserveOutcome(encounter_outcome::Banner(args[1]),args[1],args[0]);
+    if(callbacksReady&&vm&&count==2&&caller==VmCallSite&&argv){
+        const bool ok=nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),sizeof(args));
+        const auto event=ok?encounter_outcome::Banner(args[1]):encounter_outcome::Event::Count;
+        const auto version=enemies::scopeVersion.load();
+        if(capture_events::journal.Active(version)){
+            capture_events::Signal signal{capture_events::Source::Banner,ok?args[1]:0};
+            signal.outcome=event;
+            capture_events::journal.Note(version,GetTickCount64(),signal,enemies::book);
+        }
+        if(ok)ObserveOutcome(event,args[1],args[0]);
+    }
     SetLastError(saved);return originalBannerCipher(out,count,argv,vm);
 }
 std::uint64_t* __fastcall OutcomeInt(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* vm){
@@ -881,11 +912,12 @@ std::uint64_t* __fastcall OutcomeInt(std::uint64_t* out,std::uint64_t count,cons
         ObserveOutcome(encounter_outcome::Event::Score,field,static_cast<std::uint32_t>(score));
     SetLastError(saved);return originalOutcomeInt(out,count,argv,vm);
 }
-void RecordAssault(assault_waves::Event event){
-    if(event.kind==assault_waves::Kind::None||actors::departing)return;
+int RecordAssault(assault_waves::Event event,const assault_waves::Boxes* boxes=nullptr){
+    if(event.kind==assault_waves::Kind::None||actors::departing)return 0;
     const auto raw=enemies::channel.Raw();const auto scope=enemies::DirectorScope(raw);
     const auto place=actors::CurrentPlace(nj::Scene::Encounter);
-    if(!scope||place.node!=assault_waves::Mode||place.start!=raw.run||!place.sub)return;
+    if(!scope||place.node!=assault_waves::Mode||place.start!=raw.run||!place.sub)return 0;
+    const auto token=raw.host?0:assault_director::director.Token(scope);
     assault_waves::DeathActors death{};
     if(assaultEventLayout&&event.kind==assault_waves::Kind::Population){
         death=assault_waves::CurrentDeath(AssaultEventFiber(),[](auto address,auto& value){return Read(address,value);},raw.host);
@@ -938,8 +970,25 @@ void RecordAssault(assault_waves::Event event){
         enemies::waveMembers.Service(scope,enemies::book,now,&enemies::waveOrders,&enemies::WaveFrame);
     }
     const auto link=enemies::CurrentLink();
-    if(!enemies::worldActive||!nj::shared.actorAllowed||!link.Fresh(GetTickCount64())||enemies::DirectorScope(link)!=scope)return;
-    assault_waves::journal.Add({{link.hostBoot,link.joinBoot,link.run,link.encounter},place.sub,link.host},event);
+    const bool fresh=enemies::worldActive&&nj::shared.actorAllowed&&!actors::departing&&
+        link.Fresh(GetTickCount64())&&enemies::DirectorScope(link)==scope&&link.host==raw.host;
+    const assault_waves::Room room{scope,place.sub,raw.host};
+    const int substitute=raw.host?0:assault_director::director.Display(room,token,event,boxes,
+        fresh&&raw.Fresh(now)&&!nj::practiceProfile);
+    if(fresh)assault_waves::journal.Add(room,event,now,substitute);
+    return substitute;
+}
+void ReleaseAssault(const assault_director::Release& item,void* context){
+    if(!item.ordinal||!callbacksReady||nj::practiceProfile||actors::departing||
+       !enemies::worldActive||!nj::shared.actorAllowed)return;
+    const auto place=actors::CurrentPlace(nj::Scene::Encounter);
+    const auto link=enemies::CurrentLink();
+    const auto now=GetTickCount64();
+    const assault_waves::Room room{enemies::DirectorScope(link),place.sub,link.host};
+    if(!link.Fresh(now)||place.start!=link.run||place.node!=assault_waves::Mode||
+       !assault_director::director.Claim(item,room))return;
+    assault_waves::SendZero(originalHudEvent,context,item.boxes);
+    assault_waves::journal.Add(room,{assault_waves::Kind::Release},now);
 }
 #include "wave_test_events.inl"
 #include "encounter_scaling_events.inl"
@@ -993,8 +1042,11 @@ std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const 
                 }
                 const auto ordinal=args[1]<=director::Limit?static_cast<unsigned>(args[1]):0u;
                 const auto tick=GetTickCount64();
-                *out=static_cast<unsigned>(director::director.Gate(scope,map,site,ordinal,enemies::waveOrders.Contiguous(scope),tick,args[2],
-                    link.host&&link.Fresh(tick)&&encounter_scaling::effective.At(tick).assault>1));
+                director::Release release{};
+                const auto decision=director::director.Gate(scope,map,site,ordinal,enemies::waveOrders.Contiguous(scope),tick,args[2],
+                    link.host&&link.Fresh(tick)&&encounter_scaling::effective.At(tick).assault>1,&release);
+                if(release.ordinal&&link.Fresh(tick))ReleaseAssault(release,context);
+                *out=static_cast<unsigned>(decision);
                 if((site==director::Site::First||site==director::Site::Next)&&*out==static_cast<unsigned>(director::Answer::Allow)){
                     wave_trace::Row row{};row.event=wave_trace::Event::Request;row.room=wave_trace::Of(scope);
                     row.scope=enemies::scopeVersion.load();row.host=link.host;row.tick=tick;row.ordinal=ordinal;
@@ -1005,13 +1057,21 @@ std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const 
         }
         SetLastError(saved);
     }
-    if(callbacksReady&&out&&context&&argv&&(count==4||count==5)&&
+    if(callbacksReady&&out&&context&&argv&&count&&
        reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase==VmCallSite){
         const auto error=GetLastError();
+        ObserveCaptureArgs(capture_events::Source::Hud,count,argv);
         std::array<std::uint64_t,5> args{};
-        if(nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),static_cast<std::size_t>(count)*8))
-            RecordAssault(assault_waves::DecodeHud(std::span(args).first(static_cast<std::size_t>(count)),
-                [](std::uintptr_t address,Box& box){return Read(address,box);}));
+        if((count==4||count==5)&&nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),count*8)){
+            assault_waves::Boxes boxes{};
+            const auto event=assault_waves::DecodeHud(std::span(args).first(count),
+                [](std::uintptr_t address,Box& box){return Read(address,box);},&boxes);
+            const int substitute=RecordAssault(event,&boxes);
+            if(substitute){
+                SetLastError(error);
+                return assault_waves::ForwardCount(originalHudEvent,out,argv,context,args,boxes[0],substitute);
+            }
+        }
         SetLastError(error);
     }
     return originalHudEvent(out,count,argv,context);
@@ -1020,6 +1080,7 @@ std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const
     const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
     if(out&&context&&callbacksReady&&caller==VmCallSite&&count>=1&&argv){
         const auto error=GetLastError();std::uint64_t symbol{};
+        ObserveCaptureArgs(capture_events::Source::Broadcast,count,argv);
         if(Read(reinterpret_cast<std::uintptr_t>(argv),symbol)){
             if(nj::setup::enabled&&symbol==PlayerNextTask){
                 std::lock_guard lock(nj::shared.mutex);
@@ -1065,7 +1126,7 @@ std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const
                         if(!nj::shared.flow.Paired()||!nj::shared.local.boardKnown||!nj::shared.boardsMatch||
                            !departure.Begin(nj::shared.flow.Attempt(),actors::encounterStart,0,GetTickCount64(),
                                             decoded.index,decoded.reroute,static_cast<std::uint32_t>(count))){*out=0;return out;}
-                        actors::departing=true;nj::shared.local.readyStart=0;
+                        actors::departing=true;assault_director::director.EndCount();nj::shared.local.readyStart=0;
                         postedBoard.known=true;postedBoard.digest=nj::shared.local.board;
                         ObserveStart(hooks,decoded,caller,run,GetTickCount64(),0);
                     }

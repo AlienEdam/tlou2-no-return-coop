@@ -59,7 +59,7 @@ template<class Read> DeathActors CurrentDeath(Id fiber,Read read,bool readKiller
 template<class Read> Id DeathVictim(Id fiber,Read read){
     return CurrentDeath(fiber,read,false).victim;
 }
-enum class Kind { None,Start,Ordinal,Opening,Population,End };
+enum class Kind { None,Start,Ordinal,Opening,Population,End,Release };
 struct Event {
     Kind kind{};
     int value{},total{};
@@ -69,13 +69,14 @@ struct Event {
 inline const char* Name(Kind kind) {
     switch(kind){
     case Kind::Start:return "start";case Kind::End:return "end";case Kind::Ordinal:return "ordinal";
-    case Kind::Opening:return "opening";case Kind::Population:return "population";default:return "unknown";
+    case Kind::Opening:return "opening";case Kind::Population:return "population";case Kind::Release:return "release";default:return "unknown";
     }
 }
 inline Event Broadcast(Id event) {return {event==Start?Kind::Start:event==End?Kind::End:Kind::None};}
 // Native send-event takes two raw StringIds, then pointers to boxed script arguments.
 // Only the two stock Assault widget messages have the semantics recorded here.
-template<class Read> Event DecodeHud(std::span<const Id> args,Read read) {
+using Boxes=std::array<encounter_start::Box,3>;
+template<class Read> Event DecodeHud(std::span<const Id> args,Read read,Boxes* population=nullptr) {
     if(args.size()<2||args[1]!=Widget)return {};
     const bool ordinal=args[0]==UpdateWave;
     if(ordinal?args.size()!=4:(args[0]!=UpdateEnemies||args.size()!=5))return {};
@@ -94,7 +95,24 @@ template<class Read> Event DecodeHud(std::span<const Id> args,Read read) {
         return {Kind::Opening,value,static_cast<int>(last.payload)};
     }
     if(last.payload!=UINT32_MAX&&last.payload!=UINT64_MAX)return {};
+    if(population)*population={first,opening,last};
     return {Kind::Population,value,-1};
+}
+// The VM owns argv and its boxes. Replace only the first pointer during this call.
+template<class Native> Id* ForwardCount(Native original,Id* out,const Id* argv,void* context,
+                                       std::array<Id,5> args,encounter_start::Box first,int substitute){
+    if(substitute>0){
+        first.payload=static_cast<Id>(substitute);
+        args[2]=reinterpret_cast<Id>(&first);
+        argv=args.data();
+    }
+    return original(out,5,argv,context);
+}
+template<class Native> void SendZero(Native original,void* context,Boxes boxes){
+    Id scratch{};
+    const std::array<Id,5> args{UpdateEnemies,Widget,reinterpret_cast<Id>(&boxes[0]),
+        reinterpret_cast<Id>(&boxes[1]),reinterpret_cast<Id>(&boxes[2])};
+    original(&scratch,args.size(),args.data(),context);
 }
 struct Room {
     wave_spawns::Scope scope{};
@@ -102,7 +120,7 @@ struct Room {
     bool host{};
     bool operator==(const Room&)const=default;
 };
-struct Row {Id serial{};Room room{};Event event{};Kind previous{},next{};int alive{-1},ordinal{};};
+struct Row {Id serial{};Room room{};Event event{};Id tick{};int displayed{};Kind previous{},next{};int alive{-1},ordinal{};};
 class Journal {
     static constexpr std::size_t Capacity=128;
     std::array<Row,Capacity> rows_{};
@@ -119,12 +137,12 @@ public:
         std::lock_guard lock(mutex_);
         return guestRoom_==room&&phase_==Kind::Opening;
     }
-    void Add(Room room,Event event){
+    void Add(Room room,Event event,Id tick=0,int substitute=0){
         if(!room.scope||!room.map||event.kind==Kind::None)return;
         std::lock_guard lock(mutex_);
         const Id serial=++count_;
-        rows_[(serial-1)%Capacity]={serial,room,event};
-        if(room.host)return;
+        rows_[(serial-1)%Capacity]={serial,room,event,tick,substitute>0?substitute:event.value};
+        if(room.host||event.kind==Kind::Release)return;
         if(room!=guestRoom_){guestRoom_=room;phase_=Kind::None;ordinal_=0;observedAlive_=-1;}
         const auto previous=phase_;
         const int previousOrdinal=ordinal_;
@@ -156,9 +174,11 @@ public:
             if(serial!=first)out<<',';
             out<<"{\"serial\":"<<serial<<",\"hostBoot\":"<<room.scope.host<<",\"guestBoot\":"<<room.scope.guest
                 <<",\"run\":"<<room.scope.run<<",\"encounter\":"<<room.scope.encounter<<",\"map\":"<<room.map
-                <<",\"host\":"<<(room.host?"true":"false")<<",\"kind\":\""<<Name(r.event.kind)<<"\"";
+                <<",\"host\":"<<(room.host?"true":"false")<<",\"kind\":\""<<Name(r.event.kind)<<"\",\"tick\":"<<r.tick;
             if(r.event.kind==Kind::Ordinal||r.event.kind==Kind::Opening||r.event.kind==Kind::Population)
                 out<<",\"value\":"<<r.event.value<<",\"total\":"<<r.event.total;
+            if(r.event.kind==Kind::Opening||r.event.kind==Kind::Population||r.event.kind==Kind::Release)
+                out<<",\"displayed\":"<<r.displayed;
             if(r.event.kind==Kind::Population&&r.event.npcDiedVictim)out<<",\"npcDiedVictim\":"<<r.event.npcDiedVictim;
             if(r.next!=Kind::None)
                 out<<",\"guestPhaseFrom\":\""<<Name(r.previous)<<"\",\"guestPhaseTo\":\""<<Name(r.next)

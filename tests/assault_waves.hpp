@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/assault_waves.hpp"
+#include <cstring>
 
 namespace r55_wave_tests {
 namespace aw=standalone::assault_waves;
@@ -25,7 +26,49 @@ public:
     }
     std::string Json(){return journal_.Json();}
 };
+inline void Forwarding(){
+    for(Id sentinel:{Id{UINT32_MAX},Id{UINT64_MAX}}){
+        aw::Boxes boxes{{{0,12,2,13},{0,21,1,22},{sentinel,34,2,35}}};
+        const auto before=boxes;
+        std::array<Id,5> args{aw::UpdateEnemies,aw::Widget,reinterpret_cast<Id>(&boxes[0]),
+            reinterpret_cast<Id>(&boxes[1]),reinterpret_cast<Id>(&boxes[2])};
+        const auto input=args;
+        aw::Boxes copy{};unsigned reads{};
+        const auto event=aw::DecodeHud(args,[&](Id at,Box& b){++reads;return native_join::native::Read(at,b);},&copy);
+        Check(event==aw::Event{aw::Kind::Population,0,-1}&&reads==3,"one decode of the original zero");
+        Id result{},alternate{},vm{};
+        auto stock=[&](Id* out,Id count,const Id* argv,void* context){
+            Check(out==&result&&count==5&&context==&vm&&argv!=args.data()&&argv[2]!=args[2],"current HUD call");
+            for(unsigned i:{0u,1u,3u,4u})Check(argv[i]==args[i],"unchanged argument");
+            const auto replacement=*reinterpret_cast<const Box*>(argv[2]);
+            Check(replacement.payload==7&&replacement.metadata==12&&replacement.tag==2&&replacement.tail==13,"only payload changes");
+            *out=23;return &alternate;
+        };
+        Check(aw::ForwardCount(stock,&result,args.data(),&vm,args,copy[0],7)==&alternate&&result==23,"stock result preserved");
+        Check(args==input&&!std::memcmp(boxes.data(),before.data(),sizeof(boxes)),"VM values never written");
+        boxes={};Id later{};
+        aw::SendZero([&](Id* out,Id count,const Id* argv,void* context){
+            Check(out!=&result&&context==&later&&count==5&&argv[0]==input[0]&&argv[1]==input[1],"current release context");
+            for(unsigned i=0;i<3;++i)
+                Check(argv[2+i]!=args[2+i]&&!std::memcmp(reinterpret_cast<const void*>(argv[2+i]),&before[i],sizeof(Box)),
+                      "fresh typed stack arguments preserve sentinel and metadata");
+            *out=98;return out;
+        },&later,copy);
+        Check(result==23,"scratch does not alias gate output");
+    }
+    aw::Journal log;
+    const aw::Room room{{7,8,5,1},9,false};
+    log.Add(room,{aw::Kind::Population,0,-1,42},100,1);
+    log.Add(room,{aw::Kind::Release},350);
+    const auto raw=log.Json();
+    Check(raw.find("\"tick\":100,\"value\":0,\"total\":-1,\"displayed\":1")!=std::string::npos&&
+          raw.find("\"tick\":350,\"displayed\":0")!=std::string::npos&&
+          raw.find("npcDiedVictim")==raw.rfind("npcDiedVictim")&&raw.find("npcDiedVictim")!=std::string::npos,
+          "one raw death and a distinct display release");
+    std::cout<<"PASS r776 Assault HUD preserves typed boxes, raw deaths and stock results\n";
+}
 inline void Units(){
+    Forwarding();
     constexpr Id A=170,B=180,C=190;
     Box alive{1,0,2,0},flag{0,0,1,0},total{UINT64_MAX,0,2,0};
     const auto read=[&](Id at,Box& out){
