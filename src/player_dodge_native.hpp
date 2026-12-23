@@ -3319,6 +3319,7 @@ inline bool Prepare(std::uintptr_t base,std::string_view imageHash){
             enemies::readPhysicalAction.store(&infected_melee_draw::PhysicalAction,std::memory_order_release);
             enemies::readIndependentRunner.store(&infected_melee_draw::IndependentRunner,std::memory_order_release);
             enemies::readRootController.store(&infected_melee_draw::OrdinaryRootController,std::memory_order_release);
+            enemies::host_root::dogController.store(&infected_melee_draw::DogController,std::memory_order_release);
             enemies::host_root::controller.store(&infected_melee_draw::HostRootController,std::memory_order_release);
             host_timing::nativeInfected=+[](std::uintptr_t actor,Id id,unsigned generation){
                 namespace root=enemies::host_root;

@@ -144,7 +144,7 @@ template<class Locate,class Inspect>
 inline bool ReceiverAt(std::uintptr_t actor,Current& c,Draw& result,Id localUs,Locate locate,Inspect inspect){
     result.frame=OrdinaryFrame();result.reason=Reason::Identity;
     const auto refused=[&](Step why){result.step=why;Note(why);return false;};
-    if(!locate(actor,c.body,c.map)||c.body.human||!c.map.actor)return refused(Step::GuestBindingNotFound);
+    if(!locate(actor,c.body,c.map)||c.body.human||c.body.dog||!c.map.actor)return refused(Step::GuestBindingNotFound);
     const auto& m=c.map;
     result.id=m.id;result.peer=m.peerId;result.generation=m.generation;result.scope=m.scope;result.spawner=m.spawner;result.occurrence=m.occurrence;
     if(!result.frame||c.body.slot>=actors.size()||!Bound(m))return refused(Step::GuestBindingRetired);
@@ -294,7 +294,7 @@ inline void GuestProtected(unsigned slot,const Map& map){
 }
 inline void Protected(std::uintptr_t actor){
     Body b{};Map map{};
-    if(!host_root::ForActor(actor,b,map)||!map.actor||b.human)return;
+    if(!host_root::ForActor(actor,b,map)||!map.actor||b.human||b.dog)return;
     GuestProtected(b.slot,map);
 }
 inline bool Admit(Actor& row,const Current& c,Draw& d,const Clip* stock){

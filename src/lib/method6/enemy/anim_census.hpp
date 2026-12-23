@@ -293,9 +293,12 @@ inline bool Observe(unsigned slot,std::uintptr_t list,std::uint32_t cursorIn,std
     const auto decision=[&](unsigned value){if(originalEnemy)nr_replay::originalDecision[slot].store(value,std::memory_order_relaxed);};
     if(originalEnemy)nr_replay::originalJobs[slot].fetch_add(1,std::memory_order_relaxed);
     const auto twin=publisher?publisher:(role==1&&slot<PlayerSlotFirst?nr_replay::ordinaryTwinActors[slot].load(std::memory_order_acquire):0);
+    const auto canine=standalone::dog::Registered(slot,nr_replay::currentCapture.binding);
+    if(canine&&(!twin||!standalone::dog::Live(canine,twin)))return false;
     const auto twinRig=twin?nr_replay::JobRig(ctx):nr_replay::human::Rig{};
     if(twin&&(!twinRig||twinRig.skeleton!=nr_replay::TwinSkeleton(twin))){
         decision(2);
+        if(canine){++standalone::dog::refused;return false;}
         nr_replay::Publish(slot,nullptr,0,static_cast<std::uint32_t>(nr_replay::NowUs()),{epoch,{}});
         return true;
     }
@@ -311,13 +314,26 @@ inline bool Observe(unsigned slot,std::uintptr_t list,std::uint32_t cursorIn,std
     nr_infected_pose::Issue issue{};
     const auto r=Translate(raw,n,out,[&](std::uint64_t pointer,std::uint64_t& nameId,std::uint32_t& skelId){
         if(!ReadClip(remap?OverlayRemap(pointer):pointer,nameId,skelId))return false;
-        if(twin&&!epoch&&!issue&&nr_infected_clips::Index(skelId)!=nr_infected_clips::Count){
+        if(twin&&!canine&&!epoch&&!issue&&nr_infected_clips::Index(skelId)!=nr_infected_clips::Count){
             std::uintptr_t data{};std::uint32_t authored{};
             if(ReadPtr(pointer+nr_replay::ClipData,data)&&data&&ReadU32(data+nr_replay::HierarchyId,authored)&&authored&&authored!=twinRig.hierarchy)
                 issue={twinRig.skeleton,twinRig.hierarchy,authored,nameId};
         }
         return true;},slot<PlayerSlotFirst?Subject::Enemy:Subject::Player);
     decision(r.skip==Skip::None?6u:16u+static_cast<unsigned>(r.skip));
+    if(canine){
+        if(r.skip!=Skip::None||!r.clips||r.unnamedClips||r.jointPose||r.rawPointer||r.pluginsDropped||
+           r.pluginsCarried||r.ops[Op22]||!standalone::dog::Live(canine,twin)){
+            ++standalone::dog::refused;return false;
+        }
+        auto count=r.outDwords;
+        if(r.feathers&&!nr_player_assets::NameMasks(out,count,twinRig.skeleton)){
+            ++standalone::dog::refused;return false;
+        }
+        nr_replay::Publish(slot,out,count,static_cast<std::uint32_t>(nr_replay::NowUs()),{0,twinRig});
+        ++standalone::dog::captures;
+        return true;
+    }
     if(twin&&!epoch)nr_infected_pose::Observe(slot,{twin,nr_replay::currentCapture.binding,now,issue,true});
     if(role==1&&slot<PlayerSlotFirst&&r.skip==Skip::None&&r.ops[Op22])
         enemySnapshotExports[epoch?1:0].fetch_add(r.ops[Op22],std::memory_order_relaxed);
@@ -510,6 +526,9 @@ template<class Lookup,auto Clock=nr_replay::NowUs>inline std::uintptr_t BuildJob
     // Keep a verified enemy's r49 path when an old player AnimControl address is recycled.
     nr_replay::CaptureJob capture(index);
     const auto token=nr_replay::currentCapture.binding;
+    const auto dogJob=standalone::dog::ForJob(index,token);
+    const auto canine=dogJob.token;
+    if(canine)standalone::dog::ObserveJob(dogJob,standalone::dog::Of(nr_replay::JobRig(ctx)));
     if(observed){observed->Sample(index,epoch);observed->check=hcj::Registration;}
     const bool signedPublisher=publishers[index].epoch.load()!=0;
     const auto publisher=signedPublisher?PublisherBody(index,ac,token):0;
@@ -574,7 +593,7 @@ template<class Lookup,auto Clock=nr_replay::NowUs>inline std::uintptr_t BuildJob
         nr_infected_pose::Issue issue{};
         const bool ordinaryWound=preferNative&&!epoch&&registered&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==registered;
         matcher::Draw decision{};
-        const bool consider=!epoch&&matcher::enabled.load(std::memory_order_relaxed)&&matcher::probe&&current;
+        const bool consider=!canine&&!epoch&&matcher::enabled.load(std::memory_order_relaxed)&&matcher::probe&&current;
         std::uintptr_t matcherJob{};
         bool nativeOwner=false;
         if(consider){
@@ -632,7 +651,8 @@ template<class Lookup,auto Clock=nr_replay::NowUs>inline std::uintptr_t BuildJob
             else if(replayed)recordGuest(decision,decision.reason==matcher::Reason::Protected?matcher::Route::Protected:matcher::Route::Host,true);
             else{pendingDecision=decision;recordStock=true;}
         }
-        if(current&&!epoch&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==registered&&
+        if(canine&&!replayed)++standalone::dog::fallback;
+        if(!canine&&current&&!epoch&&nr_replay::ordinaryTwinActors[index].load(std::memory_order_acquire)==registered&&
            nr_replay::streamRevision[index].load(std::memory_order_acquire)==stream){
             if(matcherJob){
                 nr_infected_pose::LocalDraw(index,copy,deathBinding,stream,now);
@@ -670,7 +690,7 @@ template<class Lookup,auto Clock=nr_replay::NowUs>inline std::uintptr_t BuildJob
     if(answer&&deathFrame)deathFrame(index,deathActor,deathBinding,now,fallback?EnemyJob::NativeFallback:EnemyJob::Native);
     if(signedPublisher?PublisherBody(index,ac,token)==publisher:HumanJobCurrent(index,ac,epoch)){
         bool published=false;
-        if(publisher&&!epoch&&ref.role.load()==1&&matcher::enabled.load(std::memory_order_relaxed)&&matcher::publish){
+        if(!canine&&publisher&&!epoch&&ref.role.load()==1&&matcher::enabled.load(std::memory_order_relaxed)&&matcher::publish){
             unsigned end{};matcher::publish(publisher,MatcherOutput(list,cursorIn,end,ac,ctx,answer!=0,haveIn));
         }
         if(haveIn){++matched;published=Observe(index,list,cursorIn,now,ctx,epoch,publisher);}

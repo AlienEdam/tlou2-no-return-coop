@@ -24,11 +24,13 @@ struct Body {
     nr_enemy::Key key{};
     std::uint64_t scope{},hostBoot{},guestBoot{},peer{},handle{};
     unsigned generation{},slot{};bool human{};
+    dog::Token dog{};
     bool operator==(const Body&)const=default;
 };
 struct State {
     std::mutex mutex;
     Body body{};
+    dog::Pairing canine{};
     History stream;
     carry::Return released{};
     infected_matcher::History matcherInputs;
@@ -63,7 +65,7 @@ struct State {
     }
     void NewBody(Body next,Time now,Reset reason=Binding){
         resetMask=0;NoteReset(OrdinaryFrame(),reason);
-        body=next;released={};stance={};boundAt=now;stream.Reset();render={};timed.Reset();host_timing::retired.Add(timed.handback);timed={};meter={};feet={};afterProtectedDraw=timedFrame=ordinaryTiming=false;lastSubmittedCapture=0;sourceGeneration=sourceSkeleton=0;
+        body=next;canine={};released={};stance={};boundAt=now;stream.Reset();render={};timed.Reset();host_timing::retired.Add(timed.handback);timed={};meter={};feet={};afterProtectedDraw=timedFrame=ordinaryTiming=false;lastSubmittedCapture=0;sourceGeneration=sourceSkeleton=0;
         lastSequence=look=written=writtenFrame=teleports=births=lastDraw=missed=maxMissed=maxAge=requested=reacquired=yields=ends=offerFrame=offers=duplicates=0;
         phases={};latestOwner=Owner::Unknown;lastSite=Site::None;beforeJump.reset();outage=wasOwned=awaitOrdinary=false;signedEnds=lastEndWire=firstOrdinaryDraw=0;
         chosenSource={};offerWires={};observedFrame=refusals=guestLook=rigAt=refusedSender=receiverSkeleton=0;
@@ -96,6 +98,7 @@ inline bool HumanCandidate(const nr_enemy::View& v){
     return v.key&&s.id==v.key.id&&s.scope==scopeVersion.load()&&s.generation&&s.tick;
 }
 inline bool Eligible(const nr_enemy::View& v){
+    if(dog::Recipe(v.key.spawner))return v.slot<dog::entries.size()&&dog::entries[v.slot].load().life.Matches(v);
     return v.key&&v.paired&&v.peerId&&v.alive&&v.peerAlive&&!v.friendly&&!v.killed&&!v.peerKilled&&!v.guestDeathReported&&
         (infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(v.key.spawner))||HumanCandidate(v));
 }
@@ -105,7 +108,13 @@ inline bool DeathHandoff(const Body& b,const nr_enemy::View& v){
         v.key==b.key&&v.slot==b.slot&&v.paired&&v.peerId==b.peer&&v.alive&&!v.killed&&!v.friendly&&v.peerKilled&&!v.peerAlive;
 }
 inline bool Matches(const Body& b,const nr_enemy::View& v){
-    return v.slot==b.slot&&v.key==b.key&&v.peerId==b.peer&&v.AdmitsBody(b.key.id,b.handle,b.generation)&&
+    if(dog::Recipe(v.key.spawner)){
+        const auto e=dog::Get(b.dog);
+        return e.token&&v.slot==b.slot&&b.slot==b.dog.slot&&e.life.Matches(v)&&!e.life.host&&
+            e.life.room.hostBoot==b.hostBoot&&e.life.room.guestBoot==b.guestBoot&&e.life.scope==b.scope&&
+            e.life.handle==b.handle&&e.life.generation==b.generation&&b.peer==v.peerId&&b.key==v.key;
+    }
+    return !b.dog&&v.slot==b.slot&&v.key==b.key&&v.peerId==b.peer&&v.AdmitsBody(b.key.id,b.handle,b.generation)&&
         (Eligible(v)||DeathHandoff(b,v));
 }
 inline std::optional<Map> Resolve(const Body& b){
@@ -116,6 +125,10 @@ inline std::optional<Map> Resolve(const Body& b){
     std::uint64_t look{};
     if(who.id!=b.key.id||who.handle!=h||!who.Matches(actor)||(b.human&&enemy_animation::Family(actor)!=2))return {};
     nr_enemy::Read(actor+0x180,look);
+    if(b.dog){
+        const auto e=dog::Get(b.dog);
+        if(!e.token||e.life.actor!=actor||e.life.look!=look||!dog_native::Stable(e.life))return {};
+    }
     return Map{actor,who.id,look,b.key.spawner,b.scope,b.generation,b.key.occurrence,b.peer,b.handle};
 }
 inline void Publish(unsigned slot,Body next,Time us){
@@ -137,7 +150,11 @@ inline void Roster(Adapter& native,const nr_enemy::Link& link,std::uint64_t scop
                 }
             }
             if(v.peerKilled){Publish(i,{},us);BindRig(i,{});continue;}
-            if(v.enrolledHandle){
+            if(dog::Recipe(v.key.spawner)){
+                const auto e=dog::entries[i].load();
+                const Body candidate{v.key,scope,link.hostBoot,link.joinBoot,v.peerId,e.life.handle,e.life.generation,i,false,e.token};
+                if(Matches(candidate,v)&&Resolve(candidate))next=candidate;
+            }else if(v.enrolledHandle){
                 // Never reacquire a named slot by ID. Resolve only its original handle.
                 const Body enrolled{v.key,scope,link.hostBoot,link.joinBoot,v.peerId,v.enrolledHandle,v.enrolledGeneration,i,false};
                 if(Resolve(enrolled))next=enrolled;
@@ -170,6 +187,14 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
        received<s.boundAt||received-s.boundAt<Time(sample.age)*1000){refusal(Step::GuestMotionRejectedRoomOrAge);return;}
     // A packet can arrive after the script published its binding and before
     // the next roster pass. Do not seed history for an expired local life.
+    if(s.body.dog){
+        const auto e=dog::Get(s.body.dog);
+        if(!e.token||!sample.sourceId||!sample.targetId||!sample.capturedUs||!sample.sourceSkeleton||
+           sample.sourceSkeleton!=e.life.visible||sample.attack.episode||!Resolve(s.body)||
+           (s.sourceGeneration&&s.sourceGeneration!=sample.sourceGeneration)){
+            ++dog::refused;return;
+        }
+    }
     if(view.enrolledHandle){
         if(!Resolve(s.body)){
             s.NewBody({},received);bodies[view.slot].store({});
@@ -181,6 +206,7 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
     }
     const auto epoch=channel.MotionEpoch();
     if(s.motionEpoch!=epoch){
+        if(s.body.dog)s.canine={};
         s.stream.Reset();s.render={};s.timed.Reset();host_timing::retired.Add(s.timed.handback);s.timed={};s.meter={};s.feet={};s.afterProtectedDraw=s.timedFrame=false;s.beforeJump.reset();s.lastSequence=0;s.motionEpoch=epoch;s.stance={};
     }
     if(sample.sequence<=s.lastSequence){refusal(Step::GuestMotionRejectedSequence);return;}
@@ -205,7 +231,7 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
     if(s.stream.Push({sample.pose,sample.sequence,received,Time(sample.age)*1000,sample.capturedUs})){
         s.timed.clock.Packet(*s.stream.Latest());
         if(s.timed.locomotion.Active())s.timed.locomotion.Push(*s.stream.Latest());
-        if(!s.body.human&&infected_matcher::enabled.load(std::memory_order_relaxed)){
+        if(!s.body.human&&!s.body.dog&&infected_matcher::enabled.load(std::memory_order_relaxed)){
             if(s.matcherSpatial!=s.spatialEpoch||s.matcherMotion!=epoch||s.look!=sample.look||
                s.sourceSkeleton!=sample.sourceSkeleton)s.matcherInputs={};
             s.matcherSpatial=s.spatialEpoch;s.matcherMotion=epoch;
@@ -239,10 +265,10 @@ inline bool ForActor(std::uintptr_t actor,Body& body,Map& map){
     if(v.slot>=bodies.size())return false;
     body=bodies[v.slot].load();
     if(!infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(v.key.spawner))&&
-       !(body.human&&body.key==v.key&&HumanCandidate(v)))return false;
+       !body.dog&&!(body.human&&body.key==v.key&&HumanCandidate(v)))return false;
     const auto m=Resolve(body);
     if(m&&m->actor==actor&&Matches(body,v))map=*m;
-    return !body.human||map.actor!=0; // A known infected must never fall through to a competing ordinary writer.
+    return (!body.human&&!body.dog)||map.actor!=0; // A known infected must never fall through to a competing ordinary writer.
 }
 inline bool ForRig(Time rig,Body& b,Map& m){
     if(!Enabled()||!rig)return false;
@@ -259,7 +285,7 @@ inline bool ForRig(Time rig,Body& b,Map& m){
     return false;
 }
 using Controller=enemy_motion::RootAction(*)(std::uintptr_t,std::uint64_t,std::uint32_t);
-inline std::atomic<Controller> controller{};
+inline std::atomic<Controller> controller{},dogController{};
 inline constexpr char Directing[]="confirmed guest melee pair";
 inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinaryTiming=nullptr,bool* terminal=nullptr,const char** signedBy=nullptr,bool* timingUnknown=nullptr){
     const auto protect=[&](const char* reason){
@@ -274,7 +300,8 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
     const auto view=book.TrialAt(b.slot);
     if(!Matches(b,view))return Owner::Identity;
     if(terminal)*terminal=DeathHandoff(b,view);
-    const auto life=enemy_death::retail::ReadBound(enemy_animation::game,m.actor,m.id,m.generation);
+    const auto life=b.dog?(dog::Live(b.dog,m.actor)?enemy_death::Life::Alive:enemy_death::Life::Unknown):
+        enemy_death::retail::ReadBound(enemy_animation::game,m.actor,m.id,m.generation);
     if(life!=enemy_death::Life::Alive)return life==enemy_death::Life::Dead?Owner::Dead:Owner::Unknown;
     const auto physics=ReadPuppetPhysics(m.actor);
     if(!physics)return Owner::Unknown;
@@ -299,12 +326,14 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
     if(owns(r97_melee::defense))return protect("defense phase");
     if(const auto physical=readPhysicalAction.load();physical&&physical(m).attached)return Owner::Attached;
     if(!IndependentRootSpace(m.actor))return Owner::Space;
-    const auto reader=controller.load();
+    if(b.dog&&(!enemy_animation::GuestControls(m)||r97_melee::Owns(m.scope,m.id,now)))return Owner::Attached;
+    const auto reader=b.dog?dogController.load():controller.load();
     if(!reader)return Owner::Unknown;
     const auto native=reader(m.actor,m.id,m.generation);
     if(native.reason==enemy_motion::RootAuthority::Participant)return protect("native participant");
     if(native.reason==enemy_motion::RootAuthority::Signed)return protect("native signed action");
     if(native.Unknown())return Owner::Unknown;
+    if(b.dog&&native.reason!=enemy_motion::RootAuthority::AI)return Owner::Attached;
     if(thrown_stun::guest.Holds({m.scope,m.actor,m.id,m.generation},OrdinaryFrame()))return Owner::Reaction;
     if(native.move&&r97_melee::RecordedInfectedReaction(native.move))return Owner::Reaction;
     Track t{};t.key=b.key;
@@ -334,7 +363,7 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
             *ordinaryTiming=true;
             return Owner::Ordinary;
         }
-        if(*ordinaryTiming&&Matched(b)){
+        if(*ordinaryTiming&&!b.dog&&Matched(b)){
             const auto inspect=readRootController.load();
             const auto strict=inspect?inspect(m.actor,m.id,m.generation):enemy_motion::RootAction{};
             if(timingUnknown)*timingUnknown=strict.Unknown()&&!(terminal&&*terminal);
@@ -349,7 +378,14 @@ inline std::atomic<Stamp> presentation{};
 inline bool Acquired(Owner o){return o==Owner::Signed||o==Owner::Reaction||o==Owner::Attached||o==Owner::Physics;}
 // The first native writer or animation job selects the clock for this render.
 // An intervening owner change revokes that choice, including within a render.
-inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,Time us,bool terminal=false,const char* signedBy=nullptr){
+inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,Time us,bool terminal=false,const char* signedBy=nullptr,
+                     unsigned dogCapture=0,Time arrived=0){
+    if(s.body.dog){
+        if(owner!=Owner::Ordinary||!ordinary||terminal){
+            s.canine.Relinquish(us);s.stream.Reset(s.lastSequence);s.render={};return {};
+        }
+        return s.canine.Select(s.stream,frame,us,dogCapture,arrived);
+    }
     s.render.signedBy=owner==Owner::Signed?signedBy:nullptr;
     s.timed.CheckChannel(pair_direction::channel.Epoch());
     if(signedBy==Directing&&owner==Owner::Signed&&pair_direction::channel.MayOwn(s.body.key.id))s.timed.pairReturn=true;
@@ -440,7 +476,7 @@ inline Time ReplayClock(std::uintptr_t actor,Time id,unsigned gen,bool& projecte
     return static_cast<Time>(host_timing::Near(s.timed.clock.latest,choice.capture));
 }
 template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint64_t now,Write write){
-    if(!m.actor||b.slot>=slots.size()||!root_write::Current(root_write::Writer::EnemyWorld,native_join::native::Resolve({m.handle,m.generation,0})==m.actor,m.actor))return false;
+    if(b.dog||!m.actor||b.slot>=slots.size()||!root_write::Current(root_write::Writer::EnemyWorld,native_join::native::Resolve({m.handle,m.generation,0})==m.actor,m.actor))return false;
     const auto frame=OrdinaryFrame(),us=enemy_animation::Micros();if(!frame)return false;
     const char* signedBy=nullptr;
     bool ordinary=false,terminal=false;const auto owner=Inspect(b,m,now,&ordinary,&terminal,&signedBy);auto& s=slots[b.slot];Choice selected{};
@@ -536,7 +572,7 @@ inline void Proposal(const Body& b,const RootPose& p){
 }
 inline void ObservedWrite(const enemy_motion::WriterCall& w){
     if(w.actor.host)return;
-    if(w.actor.kind!=enemy_motion::Human && w.firstFrame==w.lastFrame){
+    if(w.actor.kind!=enemy_motion::Human && w.actor.kind!=enemy_motion::Dog && w.firstFrame==w.lastFrame){
         const bool streamed=w.replaced && w.disposition && std::string_view(w.disposition)=="host body setter";
         infected_render::journal.Writer({scopeVersion.load(),w.actor.spawner,w.actor.occurrence},w.lastFrame,
             w.actor.guestId,w.actor.hostId,w.actor.generation,streamed?"host stream":w.replaced?w.disposition:w.site,w.after);
@@ -604,6 +640,7 @@ inline void Draw(const nr_enemy::View& v,enemy_motion::Draw& d,const Pose* drawn
     metrics.started=blend.started;metrics.finished=blend.finished;metrics.cut=blend.cut;
     metrics.large=blend.large;metrics.missing=blend.missing;
 }
+#include "dog_root.inl"
 inline bool Present(const Body& b,const Map& m,std::uint64_t now){
     return Drive(b,m,Site::Presenter,now,[&](const RootPose& pose,const auto& current){return SetFrameLocator(m,pose,current);});
 }
@@ -611,7 +648,7 @@ inline void Frame(std::uint64_t now){
     presentation.store({OrdinaryFrame(),enemy_animation::Micros()});
     for(auto& cell:bodies){
         const auto b=cell.load();
-        if(const auto m=Resolve(b))Present(b,*m,now);
+        if(!b.dog)if(const auto m=Resolve(b))Present(b,*m,now);
     }
 }
 }

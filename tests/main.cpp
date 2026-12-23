@@ -1360,7 +1360,11 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "standing_preparation.hpp"
 #include "camera_history.hpp"
 #include "trace_writing.hpp"
+#include "dog_presentation.hpp"
 int main(int argc,char** argv){
+    if(argc==2&&std::string_view(argv[1])=="dog-presentation"){
+        try{dog_tests::Run();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
     if(argc==2&&std::string_view(argv[1])=="trace-writing"){
         try {trace_writing_tests::Run();return 0;}
         catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
@@ -2111,6 +2115,7 @@ int main(int argc,char** argv){
     r203_tests::Run();
     r204_tests::Run();
     r205_tests::Run();
+    dog_tests::Run();
     camera_fault_tests::Run();
     ground_probe_tests::Run();
     r206_tests::Run();

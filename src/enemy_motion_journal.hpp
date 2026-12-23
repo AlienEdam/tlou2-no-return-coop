@@ -46,7 +46,7 @@ inline human_melee_trace::Life TraceLife(const Actor& a){
     return {a.room.hostBoot,a.room.guestBoot,a.room.run,a.room.encounter,a.spawner,a.occurrence,a.hostId,a.guestId};
 }
 // The infected registry uses 6 for an ambiguous recipe. Only the native actor class proves a human.
-inline constexpr unsigned Human=7;
+inline constexpr unsigned Human=7,Dog=8;
 struct HumanSample {
     Id scope{},id{},tick{},behavior{},melee{};
     unsigned generation{},flags{};
@@ -209,7 +209,7 @@ inline float Distance(const Point& a,const Point& b){
 }
 inline const char* Kind(unsigned kind){
     constexpr const char* names[]{"untyped","runner","stalker","clicker","shambler","bloater"};
-    return kind==Human?"human":kind<std::size(names)?names[kind]:"untyped";
+    return kind==Dog?"dog":kind==Human?"human":kind<std::size(names)?names[kind]:"untyped";
 }
 inline void WriteRoom(std::ostream& out,const Room& r){
     out<<r.hostBoot<<','<<r.guestBoot<<','<<r.run<<','<<r.encounter;

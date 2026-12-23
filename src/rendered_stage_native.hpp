@@ -137,9 +137,14 @@ inline bool VisibilityOf(mem::Handle h,nr_enemy::View& row,VisibilitySample& s,b
     const auto actor=mem::Resolve(h);
     Id id{},model{},rig{},again{};
     if(!actor||!mem::Read(actor+0xc0,id)||!id)return false;
-    const auto family=enemy_animation::Family(actor);
+    auto family=enemy_animation::Family(actor);
+    if(!family&&observedFamily&&!requirePair&&enemies::book.TryLocal(id,row)&&dog::Recipe(row.key.spawner)){
+        const auto e=dog::entries[row.slot].load();
+        if(e.token&&e.life.Matches(row)&&e.life.handle==h.slot&&e.life.generation==h.generation&&
+           e.life.actor==actor&&e.life.scope==scope)family=enemy_motion::Dog;
+    }
     if(observedFamily)*observedFamily=family;
-    if(family!=1&&!(observedFamily&&family==2))return false;
+    if(family!=1&&family!=enemy_motion::Dog&&!(observedFamily&&family==2)){row={};return false;}
     const bool tracingHuman=family==2&&!requirePair&&human_melee_trace::enabled.load(std::memory_order_relaxed);
     const auto readRoster=[&]{
         if(!tracingHuman)return enemies::book.TryLocal(id,row);
@@ -200,7 +205,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
     const auto& b=s.body;
     enemy_motion::Draw d{};
     d.actor={room,s.spawner,s.host?b.id:s.peer,s.host?s.peer:b.id,s.occurrence,h.generation,
-             human?enemy_motion::Human:static_cast<unsigned>(infected_archetype::registry.Find(s.spawner)),s.host,actor,h.slot,b.rig,b.model};
+             human?enemy_motion::Human:dog::Recipe(s.spawner)?enemy_motion::Dog:static_cast<unsigned>(infected_archetype::registry.Find(s.spawner)),s.host,actor,h.slot,b.rig,b.model};
     d.frame=s.frame;d.us=enemy_motion::Micros(tw_movement::NowMs());
     if(human){
         d.humanDrawTick=now;d.humanViewMask=b.mask;d.humanActiveViews=b.views;d.humanObjectVisible=s.visible;
@@ -267,6 +272,12 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
     Id rigAgain{},modelAgain{};
     if(s.frame==enemies::WaveFrame()&&b.scope==enemies::scopeVersion.load()&&Current({actor,h.slot,h.generation},b.id)&&
        mem::Read(actor+0x1c0,rigAgain)&&rigAgain==b.rig&&mem::Read(actor+0x1b0,modelAgain)&&modelAgain==b.model){
+        if(d.actor.kind==enemy_motion::Dog){
+            if(d.visible&&d.rig)++dog::visible;
+            if(!s.host)enemies::host_root::Draw(row,d,drawnRoot?&*drawnRoot:nullptr);
+            enemy_motion::journal.Observe(d);
+            return;
+        }
         if(!human&&!s.host){
             d.infectedRender=true;
             d.animation=infected_render::journal.Read({b.scope,row.key.spawner,row.key.occurrence},d.frame,b.id,s.peer,h.generation);
@@ -329,6 +340,7 @@ inline void ObserveVisibility(mem::Handle h,Id now,bool signedStage){
     if(signedStage&&!g)return;
     unsigned family{};
     if(!VisibilityOf(h,row,s,signedStage,signedStage?nullptr:&family)){
+        if(family==enemy_motion::Dog){++dog::rejectedJobs;return;}
         if(!signedStage&&family==2&&shield_trace::enabled)++shield_trace::invalid;
         if(!signedStage&&row.key&&!row.friendly){
             if(g)g.unlock();
@@ -344,6 +356,11 @@ inline void ObserveVisibility(mem::Handle h,Id now,bool signedStage){
                 enemy_motion::journal.Observe(missing);
             }
         }
+        return;
+    }
+    if(family==enemy_motion::Dog){
+        if(g)g.unlock();
+        ObserveMotionDraw(h,row,s,now);
         return;
     }
     if(family==2){
@@ -1347,6 +1364,29 @@ inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
     // recording switch; only the trace row is optional.
     const auto scope=enemies::scopeVersion.load();
     const bool census=scope&&boss_infected::census.Enabled()==scope;
+    // A refusal is not an invisible draw. Keep the first matching job even when
+    // the model visibility query below cannot run. Never call the type API here.
+    if(type==0x10&&scope&&h.slot&&h.generation&&enemies::worldActive&&dog::observed.load()){
+        const auto actor=mem::Resolve(h);
+        Id id{};nr_enemy::View v{};
+        if(actor&&mem::Read(actor+0xc0,id)&&id&&enemies::book.TryLocal(id,v)&&dog::Recipe(v.key.spawner)){
+            const auto first=dog::first[v.slot].load().life;
+            if(first.scope==scope&&first.key==v.key&&first.handle==h.slot&&first.generation==h.generation){
+                const auto e=dog::entries[v.slot].load();
+                const bool accepted=e.token&&e.life.Matches(v)&&e.life.actor==actor&&e.life.handle==h.slot&&
+                    e.life.generation==h.generation&&e.life.scope==scope;
+                if(!accepted)++dog::rejectedJobs;
+                if(!dog::jobs[v.slot].load().scope){
+                    const auto inspect=enemies::host_root::dogController.load();
+                    const auto owner=accepted&&inspect?inspect(actor,id,h.generation):enemy_motion::RootAction{};
+                    const dog::Rig rig{}; // BuildJob supplies the actual job rig, including on a rejected draw.
+                    dog::Job empty{};
+                    if(mem::Resolve(h)==actor)dog::jobs[v.slot].compare_exchange_strong(empty,
+                        {scope,h.slot,owner.move,h.generation,unsigned(owner.reason),rig,accepted});
+                }
+            }
+        }
+    }
     if((trace_options::wave||census)&&h.slot&&h.generation&&enemies::worldActive.load(std::memory_order_relaxed)){
         const auto actor=mem::Resolve(h);
         Id id{};

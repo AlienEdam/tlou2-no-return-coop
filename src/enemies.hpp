@@ -26,6 +26,7 @@
 #include <mutex>
 #include <iomanip>
 #include "enemy_transport.hpp"
+#include "enemy_ping_stock_pins.hpp"
 #include "enemy_wound_pins.hpp"
 #include "enemy_wound_fiber.hpp"
 #include "enemy_death_native.hpp"
@@ -1323,10 +1324,12 @@ inline HumanStance HumanStanceAt(unsigned slot,std::uintptr_t actor,std::uint64_
     return stance;
 }
 #include "human_root.inl"
+#include "dog_native.inl"
 #include "host_motion_native.inl"
 #include "infected_matcher_native.inl"
 inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source,
                         const r97_commands::Actor* frameActor,const RootPose* setterProposal=nullptr){
+    if(dog::Recipe(map.spawner))return false;
     if(host_root::Enabled()&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(map.spawner))){
         host_root::Body body{};enemy_animation::Map resolved{};
         return host_root::ForActor(map.actor,body,resolved)&&resolved.actor&&host_root::Present(body,resolved,now);
@@ -1670,6 +1673,7 @@ inline void OrdinaryMovementFrame(std::uint64_t now){
 // Twelve Weeks issues the ordinary world locator in the game-frame receiver.
 // The post-animation callback can then replay locals against that locator.
 inline bool AfterOrdinaryRoot(const enemy_animation::Map& m,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source){
+    if(dog::Recipe(m.spawner))return host_root::DogPresented(m);
     if(host_root::Enabled()&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(m.spawner)))return PresentRoot(m,visual,now,source);
     if(visual||!enemy_animation::nativeCommands||native_join::practiceProfile)return PresentRoot(m,visual,now,source);
     Track track{};if(!LookupTrack(m,now,track))return false;
@@ -1980,6 +1984,9 @@ struct PoseAdapter : nr_enemy::Adapter {
         if(!writeNativeRoot||!enemy_animation::nativeCommands||
            std::find(rootCandidates.begin(),rootCandidates.end(),binding.id)==rootCandidates.end())return false;
         bool readable{};const auto family=enemy_animation::ReadFamily(binding.actor,readable);
+        nr_enemy::View dogView{};
+        if(dog::observed&&book.TryLocal(binding.id,dogView)&&dog::Recipe(dogView.key.spawner))
+            return host_root::DogOwns(binding);
         if(readable)return family!=0;
         // The lease must not issue a stock walk between its family read and render admission.
         if(native_join::practiceProfile)return false;
@@ -1991,9 +1998,11 @@ struct PoseAdapter : nr_enemy::Adapter {
         }
         return false;
     }
+    bool BeforeFallback(const nr_enemy::Binding& b)const{return host_root::DogFallback(b);}
     bool PrepareRoot(const nr_enemy::Reading& reading,const nr_enemy::View& view,const nr_enemy::Sample& target,std::uint64_t now){
         const auto& binding=reading.binding;
         if(!nr_enemy::Controlled(reading)||Foreign(binding)||LocalVictim(binding,view,now))return false;
+        if(dog::Recipe(view.key.spawner))return host_root::DogOwns(binding);
         if(nr_enemy::Distance2(reading.pose,target.pose)<1.f)return true;
         // An offscreen body can already have a completed rig. The first ordinary
         // frame uses that origin too. Signed birth has its own verified setter.
@@ -2038,7 +2047,9 @@ inline bool Game::HostWillDriveRoot(std::uint64_t id,std::uint64_t now){
     PoseAdapter adapter(base,context);
     adapter.rootCandidates=rootCandidates;
     const auto binding=adapter.IdentityBinding(id);
-    return binding&&adapter.HostRootFamily(binding)&&!adapter.Foreign(binding);
+    const bool hostOwned=binding&&adapter.HostRootFamily(binding)&&!adapter.Foreign(binding);
+    if(!hostOwned&&binding&&!host_root::DogFallback(binding))return true;
+    return hostOwned;
 }
 
 using PoseActors=std::array<enemy_animation::Map,enemy_animation::Slots>;
@@ -2114,8 +2125,13 @@ inline void CaptureHost(Adapter& native,const nr_enemy::Link& link,std::uint64_t
             guest_combat::hostReach.Record(link,view,reading,partner,now);
             observed[observedCount++]=SourceOf(view.key,reading.binding);++count;
         }
-        if(mapped<actors.size()&&enemy_animation::Family(reading.binding.actor))
-            actors[mapped++]=enemy_animation::Mapping(reading.binding,view.key,scope,view.peerId);
+        if(mapped<actors.size()){
+            if(dog::Recipe(view.key.spawner)){
+                const auto m=enemy_animation::Mapping(reading.binding,view.key,scope,view.peerId);
+                if(dog::Live(dog::Match(view,m),m.actor))actors[mapped++]=m;
+            }else if(enemy_animation::Family(reading.binding.actor))
+                actors[mapped++]=enemy_animation::Mapping(reading.binding,view.key,scope,view.peerId);
+        }
         nr_enemy::Sample sample;
         sample.hostBoot=link.hostBoot;sample.joinBoot=link.joinBoot;sample.run=view.key.run;sample.encounter=view.key.encounter;
         sample.sequence=++hostRootSequence;sample.capturedUs=static_cast<std::uint32_t>(enemy_animation::Micros());sample.spawner=view.key.spawner;sample.occurrence=view.key.occurrence;sample.look=reading.binding.look;
@@ -2162,6 +2178,8 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
     PoseAdapter native(base,context);
     static std::uint64_t scriptFrame{};
     native.scriptFrame=++scriptFrame;
+    dog_native::Refresh(native,link,version,active&&authority&&link.Fresh(now)&&!native_join::practiceProfile&&
+        enemy_animation::nativeCommands&&requestHostMotion.load());
     if(requestHostMotion.load()&&!link.host)host_root::Roster(native,link,version,active&&authority&&!native_join::practiceProfile);
     if(active&&!link.host)r97_look::VerifyPairs(&native,+[](void* adapter,std::uint64_t hostBoot,std::uint64_t guestBoot,std::uint32_t run,
             std::uint32_t encounter,std::uint64_t spawner,unsigned occurrence)->r97_look::PairBody{
@@ -2277,6 +2295,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
                 return;
             }
             bool human=false;
+            const bool canine=dog::Recipe(key.spawner);
             const auto verify=[&]{
                 const auto live=book.TrialView(key.spawner,key.occurrence);
                 nr_enemy::Binding current{};std::uint8_t script{},priority{},perception{};
@@ -2290,12 +2309,19 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
             auto read=[&]()->ordinary_binding::Probe{
                 bool readable{};const auto family=enemy_animation::ReadFamily(b.actor,readable);
                 if(!readable)return {ordinary_binding::Read::MissingFamily};
+                if(canine){
+                    const auto t=dog::Match(v,m);
+                    const auto rig=r97_commands::ReceiverSkeleton(b.actor);
+                    if(!rig)return {ordinary_binding::Read::MissingRig};
+                    if(family||!dog::Live(t,b.actor)||dog::Get(t).life.visible!=rig)return {ordinary_binding::Read::Other};
+                    return {ordinary_binding::Read::Dog,rig};
+                }
                 human=family==2;
                 if(family!=1)return {ordinary_binding::Read::Other};
                 const auto rig=r97_commands::ReceiverSkeleton(b.actor);
                 return {rig?ordinary_binding::Read::Infected:ordinary_binding::Read::MissingRig,rig};
             };
-            if(!same&&enemy_animation::Family(b.actor)==2){actors[mapped++]=m;return;}
+            if(!canine&&!same&&enemy_animation::Family(b.actor)==2){actors[mapped++]=m;return;}
             unsigned rig=lease.rig;
             auto decision=ordinary_binding::Admit(same?rig:0,verify,read,rig);
             if(lease.originalRig&&rig&&rig!=lease.originalRig)decision=ordinary_binding::Decision::RigChanged;
@@ -2349,6 +2375,12 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
                 }
                 if(v.key&&production[v.slot].life==ordinary_animation::Life::Local)job.ownedHere=true;
             }
+            if(dog::Recipe(m.spawner)){
+                const auto v=book.TrialView(m.spawner,m.occurrence);
+                job.dog=dog::Match(v,m);
+                if(!job.dog||(!link.host&&(!job.admission.Read()||job.ownedHere))){job={};continue;}
+                job.human=false;
+            }
             job.humanAiHandoff=!link.host&&i>=firstCommandOnly&&job.human;
             job.ordinaryTwin=active&&authority&&m.peerId&&!native_join::practiceProfile;
             if(link.host&&job.ordinaryTwin&&link.Fresh(now)){
@@ -2367,6 +2399,7 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
             deathRoster.Submit(jobs,mapped,version,link.hostBoot,link.joinBoot,link.run,link.encounter,
                 [&](const auto& a){return book.TrialView(a.key.spawner,a.key.occurrence);},
                 [&](const auto& a,const nr_enemy::View& v)->std::uint64_t{
+                    if(a.dog)return 0;
                     const auto b=native.IdentityBinding(a.id);
                     if(!b||b.actor!=a.actor||b.generation!=a.generation||b.look!=a.look||!native.physical.id||
                        native.fightingEnemy==a.id||native.LocalVictim(b,v,now)||native.Foreign(b))return 0;
@@ -2430,6 +2463,10 @@ inline bool Install(std::uintptr_t game){
         ep::PlayerHealthEntry,ep::TakeDamageEntry,ep::ContextEnter,ep::ContextLeave,melee_query::ActionName,melee_query::Attacker,
         melee_query::Defender,encounter_start_pin::Target{"start-melee-action",0xe79ec0,40,0x716ef03ff791eac9ULL}};
     for(const auto& t:required)if(!Matches(game,t))return false;
+    dog::pins=enemy_ping_stock::retail::VerifyDog(game);
+    dog::validate=&dog_native::Live;
+    dog::clock=&host_root::DogClock;
+    dog::place=&host_root::PlaceDog;
     rosterPins=Matches(game,RosterSet)&&Matches(game,RosterLevel)&&Matches(game,RosterSpawner);
     for(const auto& t:nr_enemy::pin::All)if(!Matches(game,t))return false;
     constexpr encounter_start_pin::Target animPins[]={{"PerformAnimDataCallback",0x17b9980,0x60,0x0cca54df0f5ed9baULL},

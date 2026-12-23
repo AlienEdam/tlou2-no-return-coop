@@ -1,5 +1,11 @@
 # Status
 
+## Dog animation
+
+r779 pairs ordinary animation frames with movement for living dogs from the two dog recipes. Both seats must verify the Dog type, identity, health and rig. Only a compatible local clip with a fresh matching root can take over the draw. Local fights, physical reactions, signed actions, unsupported jobs and stale input leave control with the game. Attack selection, damage, death settlement and packet layouts stay unchanged.
+
+Offline checks use the four armored dogs from r766 play 1. Plain dogs have synthetic coverage. Paired play still needs to establish the real dog rig, controller ownership, motion at contact and visible death transitions. Compare the first recorded type and job rig with submitted roots and visible draws in dogPresentation.
+
 ## Theater Infestation
 
 r761 uses the existing animation job and constructor observations to find living hostile infected in this boss room. The script thread verifies the handle, ID, generation and recognized archetype. Named bodies enter the ordinary roster once. Scripted arrivals retain their original spawner and ordinal. A guest that missed the live binding can use a previously witnessed living host occurrence and its later death to enter the regular guarded death queue.

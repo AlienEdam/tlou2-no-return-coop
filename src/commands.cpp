@@ -360,7 +360,7 @@ nr_pose_transport::Codec codec;
 std::vector<std::uint8_t> scratch;
 bool SameIdentity(const Actor& a,const Actor& b){
     return a.key==b.key&&a.actor==b.actor&&a.peerId==b.peerId&&a.id==b.id&&a.look==b.look&&a.generation==b.generation&&
-           a.admission==b.admission&&a.human==b.human&&a.room==b.room&&a.ordinaryTwin==b.ordinaryTwin&&a.nativeHandle==b.nativeHandle&&a.waitForPeer==b.waitForPeer;
+           a.admission==b.admission&&a.dog==b.dog&&a.human==b.human&&a.room==b.room&&a.ordinaryTwin==b.ordinaryTwin&&a.nativeHandle==b.nativeHandle&&a.waitForPeer==b.waitForPeer;
 }
 bool CanKeep(const Current& row,const Actor& actor){
     return SameIdentity(row.body,actor)&&(!actor.deathEpoch||(!row.host&&!row.phase.key.episode&&!actor.ownedHere&&row.epoch==actor.deathEpoch));
@@ -377,6 +377,7 @@ void Revoke(unsigned slot,unsigned why){
     nr_replay::twinReceivers[slot].binding.store(0);
     nr_replay::twinReceivers[slot].gate.store(nullptr);
     // Revoke drawing before releasing the appearance check on the retiring body.
+    dog::registrations[slot].store({});
     nr_replay::ordinaryTwinActors[slot].store(0,std::memory_order_release);
     nr_replay::humanEpochs[slot].store(0,std::memory_order_release);
     nr_replay::ResetEnemyQueue(slot);nr_replay::ClearHistory(slot,true);
@@ -385,6 +386,13 @@ void Revoke(unsigned slot,unsigned why){
     if(rows[slot].watchingLife)deathFrames.Clear(slot,GetTickCount64());
     rows[slot]={};
 }
+}
+dog::Rig ReceiverRig(std::uintptr_t actor){
+    std::uintptr_t instance{},resource{},hierarchy{};
+    if(!actor||!nr_replay::ReadQ(actor+nr_replay::InstanceOffset,instance)||!instance||
+       !nr_replay::ReadQ(instance+nr_replay::ResourceOffset,resource)||!resource||
+       !nr_replay::ReadQ(resource+nr_replay::SkelHierarchy,hierarchy))return {};
+    return dog::Of(nr_replay::BodyRig(resource,hierarchy));
 }
 unsigned ReceiverSkeleton(std::uintptr_t actor){return nr_replay::ProbeTwinSkeleton(actor).id;}
 bool OwnsThrownStunJob(unsigned slot,std::uintptr_t actor,std::uint64_t binding){
@@ -495,7 +503,7 @@ unsigned OrdinaryFrameActors(std::uint64_t scope,std::span<Actor> out){
     if(posted.scope==scope&&!posted.host&&!posted.roster.unavailable){
         for(unsigned i=0;i<posted.count&&count<out.size();++i){
             const auto& a=posted.list[i];
-            if(a.ordinaryTwin&&!a.human&&!a.ownedHere&&a.room&&a.nativeHandle&&a.admission.Read())out[count++]=a;
+            if(a.ordinaryTwin&&!a.human&&!a.dog&&!a.ownedHere&&a.room&&a.nativeHandle&&a.admission.Read())out[count++]=a;
         }
     }
     ReleaseSRWLockShared(&lock);return count;
@@ -679,7 +687,7 @@ static bool CurrentGuestBody(unsigned slot,const Actor& a,std::uint64_t now,cons
         nr_replay::BodyRig(base,hierarchy)==rig&&nr_replay::ReadQ(instance+0x1b0,visibleResource)&&
         nr_replay::ReadD((visibleResource?visibleResource:base)+0x34,skin)&&skin==rig.skeleton&&
         nr_census::ReadPtr(a.actor+nr_census::AnimControlOffset,control)&&control>=0x10000&&
-        enemy_death::retail::ReadBound(lifeBase,a.actor,a.id,a.generation)==enemy_death::Life::Alive&&
+        (a.dog?dog::Bound(a,false):enemy_death::retail::ReadBound(lifeBase,a.actor,a.id,a.generation)==enemy_death::Life::Alive)&&
         nr_replay::ReadQ(a.actor+nr_replay::InstanceOffset,again)&&again==instance&&
         nr_census::LivePublisher(a.nativeHandle,a.id,a.look,a.generation,control)==a.actor&&
         (a.human||receiver.input==nr_replay::RigInput::Ready)&&receiver.Live(a.actor,row.epoch)&&
@@ -718,7 +726,7 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
     // Only the working copy follows a verified move. The script still owns enrollment.
     for(unsigned j=0;j<latest.count;++j){
         auto& a=latest.list[j];
-        if((a.human&&(latest.host||!host_timing::humanAllStates.load()))||!a.ordinaryTwin||!a.room||
+        if(a.dog||(a.human&&(latest.host||!host_timing::humanAllStates.load()))||!a.ordinaryTwin||!a.room||
            !a.peerId||a.waitForPeer||a.ownedHere||
            a.deathEpoch||!a.nativeHandle||phase.Matches(a,latest.host))continue;
         const auto& previous=rows[rosterSlots[j]].body;
@@ -798,6 +806,8 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
     for(unsigned j=0;j<latest.count;++j){
         const auto& actor=latest.list[j];
         if(!actor.actor||!actor.id||!actor.generation||!actor.key.spawner||actor.key.scope!=scope)continue;
+        if(actor.dog&&(!actor.ordinaryTwin||actor.human||actor.ownedHere||actor.waitForPeer||actor.deathEpoch||
+           !dog::Bound(actor,latest.host)||(!latest.host&&!actor.admission.Read())))continue;
         unsigned slot=rosterSlots[j];
         if(!rows[slot].body.actor||!SameIdentity(rows[slot].body,actor)){
             unsigned free=Count;slot=Count;
@@ -862,22 +872,24 @@ void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase,bool trace
                 receiver.binding.store(row.epoch,std::memory_order_release);
             }else receiver.binding.store(0,std::memory_order_release);
         }
-        if(ordinaryGuest&&(!row.watchingLife||row.holdingForDeath!=held))deathFrames.Bind(slot,enemy_death::OnGuest(actor),row.epoch,held,now);
+        if(ordinaryGuest&&!actor.dog&&(!row.watchingLife||row.holdingForDeath!=held))deathFrames.Bind(slot,enemy_death::OnGuest(actor),row.epoch,held,now);
         else if(!ordinaryGuest&&row.watchingLife)deathFrames.Clear(slot,now);
-        row.watchingLife=ordinaryGuest;row.holdingForDeath=held;
+        row.watchingLife=ordinaryGuest&&!actor.dog;row.holdingForDeath=held;
         auto& identity=visible[slot];identity.scope=scope;identity.id=actor.id;identity.generation=actor.generation;identity.episode=next.key.episode;
         identity.peer=actor.peerId;identity.completed=row.completed;
         identity.spawner=actor.key.spawner;identity.occurrence=actor.key.occurrence;
         identity.humanAiHandoff=actor.humanAiHandoff;
         identity.ordinaryHuman=ordinaryGuest&&actor.human&&actor.ordinaryTwin&&!actor.waitForPeer&&!held&&!next.key.episode;
-        identity.ordinaryVictim=ordinaryGuest&&actor.ordinaryTwin&&!actor.human;
-        identity.coreRole=actor.ordinaryTwin&&actor.room&&!actor.human&&!actor.ownedHere&&!held&&!next.key.episode?(row.host?1u:2u):0u;
+        identity.ordinaryVictim=ordinaryGuest&&actor.ordinaryTwin&&!actor.human&&!actor.dog;
+        identity.coreRole=!actor.dog&&actor.ordinaryTwin&&actor.room&&!actor.human&&!actor.ownedHere&&!held&&!next.key.episode?(row.host?1u:2u):0u;
         identity.epoch.store(row.epoch,std::memory_order_release);
         const auto humanEpoch=actor.human?row.epoch:0;
         nr_replay::humanEpochs[slot].store(humanEpoch,std::memory_order_release);
         nr_replay::ordinaryTwinActors[slot].store(actor.ordinaryTwin&&!next.key.episode?actor.actor:0,std::memory_order_release);
+        dog::registrations[slot].store({row.epoch,actor.dog,dog::Get(actor.dog).life.rig,
+            actor.key.scope,actor.nativeHandle,actor.generation});
         nr_replay::captureBindings[slot].store(row.epoch,std::memory_order_release);
-        const bool followHost=row.host&&row.Publishes()&&identity.coreRole==1&&!actor.waitForPeer&&actor.nativeHandle&&actor.peerId;
+        const bool followHost=row.host&&row.Publishes()&&(actor.dog||identity.coreRole==1)&&!actor.waitForPeer&&actor.nativeHandle&&actor.peerId;
         nr_census::BindPublisher(slot,followHost?row.epoch:0,actor.nativeHandle,actor.id,actor.look,actor.generation);
         if(staleHuman[j]){
             // An unverified destination grants nothing. Do not walk the old controller or rig.
@@ -944,7 +956,7 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
         }
         return false;
     };
-    if(!row.Publishes())return blocked(Gate::Ownership);
+    if(!row.Publishes()||(actor.dog&&!dog::Bound(actor,true)))return blocked(Gate::Ownership);
     if(!row.phase.key.episode&&actor.waitForPeer)return blocked(Gate::PairPending);
     if(current){
         const auto floor=row.host&&current->key.episode?(std::max)(row.completed,ClosedThrough(scope)):row.completed;
@@ -964,10 +976,14 @@ bool Take(unsigned i,std::uint64_t scope,std::uint64_t nowUs,Record& r,const Pha
     nr_replay::Decoded encoded;
     if(!nr_replay::NextPayload(i,actor.key.spawner,actor.key.occurrence,nowUs,r.payload,r.sequence,r.captureUs,actor.human?row.epoch:0,row.epoch,actor.ordinaryTwin&&!row.phase.key.episode,&encoded))
         return blocked(generation==consumed?Gate::NoPublication:Gate::Payload);
+    if(actor.dog&&(r.payload.empty()||r.payload.front()!=nr_replay::human::Frame||!encoded.rig||
+       dog::Of(encoded.rig)!=ReceiverRig(actor.actor)||!r.captureUs||std::uint32_t(nowUs-r.captureUs)>host_motion::FreshUs))
+        return blocked(Gate::Payload);
     constexpr std::size_t maxPayload=1100;
     if(r.payload.size()>maxPayload&&r.payload.front()==nr_replay::human::Frame){
         auto result=codec.Pack(r.payload,nr_player_replay::MaxPlayerPayload);
         if(!result.empty()&&result.size()<=maxPayload){r.payload.swap(result);++packed;}
+        else if(actor.dog)return blocked(Gate::Oversize);
         else{r.payload.assign(1,nr_replay::human::Native);nr_replay::tx[i].sinceChange=0;++nr_replay::humanNativeSent;}
     }
     if(r.payload.empty()||r.payload.size()>maxPayload){++oversize;return blocked(Gate::Oversize);}
@@ -1002,6 +1018,7 @@ void RefreshSendTable(unsigned slot){
     if(slot<Count)nr_replay::tx[slot].sinceTable=nr_replay::TableRefreshInterval;
 }
 void Sent(const Record& r){
+    if(!r.episode&&dog::Recipe(r.spawner))++dog::sent;
     if(!r.episode&&!runner_trace::Hot()&&!enemy_animation_samples::Selected(r.sequence))return;
     for(unsigned i=0;i<Count;++i){
         const auto& row=rows[i];
@@ -1066,6 +1083,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
     std::uint32_t receiverSkeleton{};
     bool receiverRead=false;
     const auto refuse=[&](Refusal reason,const char* detail){
+        if(dog::Recipe(r.spawner))++dog::refused;
         receipt.Refused(reason);
         if(!detail)detail="replay decoder refused input";
         if(decision)decision->detail=detail;
@@ -1105,9 +1123,12 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         return rejected();
     };
     if(!pair_alignment::ValidRecord(r))return false;
+    if(dog::Recipe(r.spawner)&&!anchoredTime)++dog::received;
     for(unsigned i=0;i<Count;++i){
         auto& row=rows[i];const auto& registered=row.body;
         if(!registered.actor||registered.key!=r97_roots::Key{scope,r.spawner,r.ordinal})continue;
+        if(dog::Recipe(r.spawner)&&(r.episode||!r.captureUs||!dog::Bound(registered,false)))
+            return refuse(Refusal::Ownership,"dog pair expired");
         // A packet can arrive between the handle update and the next roster pass.
         // A verified packet can fill the queue even while a stale post keeps drawing closed.
         Actor moved{};
@@ -1181,6 +1202,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
         if(!expanded)return refuse(Refusal::Payload,"transport expansion failed");
         if(a.ordinaryTwin&&!r.episode&&(payload.empty()||(payload.front()!=nr_replay::human::Frame&&payload.front()!=nr_replay::human::Native)))
             return refuse(Refusal::Payload,"ordinary packet tag rejected");
+        if(a.dog&&payload.front()!=nr_replay::human::Frame)return refuse(Refusal::Payload,"dog needs a rig-tagged frame");
         if(a.ordinaryTwin&&!a.human&&!r.episode&&payload.front()==nr_replay::human::Frame){
             const auto* data=payload.data();auto size=payload.size();
             nr_replay::human::Rig sender{};
@@ -1202,7 +1224,7 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                 }
                 return refuse(Refusal::Unreadable,probe.failure);
             }
-            if(sender.skeleton!=receiverSkeleton){
+            if(sender.skeleton!=receiverSkeleton||(a.dog&&(!sender||dog::Of(sender)!=ReceiverRig(a.actor)))){
                 if(stream){stream->Fence(r.sequence);nr_replay::twinReceivers[i].input=nr_replay::RigInput::Different;}
                 return refuse(Refusal::Mismatch,"sender and receiver body skeleton differ");
             }
@@ -1265,12 +1287,13 @@ static bool StoreAt(std::uint64_t scope,const Record& r,const Phase& phase,std::
                     return refuse(Refusal::Ownership,"producer lease changed during store");
                 nr_replay::twinReceivers[i].input=nr_replay::RigInput::Ready;
             }
-            if((stream||(host_timing::humanEnabled.load()&&a.human&&a.ordinaryTwin&&!r.episode))&&!payload.empty()&&payload.front()==nr_replay::human::Frame)
+            if(a.dog)++dog::stored;
+            if(!a.dog&&(stream||(host_timing::humanEnabled.load()&&a.human&&a.ordinaryTwin&&!r.episode))&&!payload.empty()&&payload.front()==nr_replay::human::Frame)
                 if(const auto save=host_timing::storeStamp.load(std::memory_order_relaxed))
                     save(scope,r.spawner,r.ordinal,a.id,a.peerId,a.generation,row.epoch,nr_replay::streamRevision[i].load(),r.captureUs);
             if(RecordReceipts(row)){
                 const Mark mark{r.sequence,r.captureUs,Fingerprint(r.payload),r.payload.size()==1&&r.payload.front()==nr_replay::human::Native};
-                if(!r.episode&&!a.human)infected_render::journal.Stored({scope,r.spawner,r.ordinal},ordinary_transition::Frame(),
+                if(!r.episode&&!a.human&&!a.dog)infected_render::journal.Stored({scope,r.spawner,r.ordinal},ordinary_transition::Frame(),
                     a.id,a.peerId,a.generation,{r.sequence,r.captureUs,mark.fingerprint});
                 row.marks[row.markCount++%row.marks.size()]=mark;
                 Save(2,i,row,mark);
@@ -1433,7 +1456,7 @@ InfectedPoseWindow InfectedPoseFor(std::uint64_t scope,std::uintptr_t actor,std:
 std::string Status(){
     const auto playback=r97_roots::PlaybackCounts();
     return "{\"hook\":"+std::string(nr_census::armed?"true":"false")+",\"publishedLists\":"+std::to_string(nr_replay::counters.published.load())+
-        ",\"infectedPoseJobs\":{\"sourceHierarchyJobs\":"+std::to_string(nr_infected_pose::sourceJobs.load())+",\"guestHierarchyFallbackJobs\":"+std::to_string(nr_infected_pose::guestJobs.load())+
+        ",\"dogPresentation\":"+dog::Json()+",\"infectedPoseJobs\":{\"sourceHierarchyJobs\":"+std::to_string(nr_infected_pose::sourceJobs.load())+",\"guestHierarchyFallbackJobs\":"+std::to_string(nr_infected_pose::guestJobs.load())+
         ",\"candidateName\":"+std::to_string(nr_infected_pose::nameRefusals.load())+",\"candidateSource\":"+std::to_string(nr_infected_pose::sourceRefusals.load())+
         ",\"candidateData\":"+std::to_string(nr_infected_pose::dataRefusals.load())+",\"candidateHierarchy\":"+std::to_string(nr_infected_pose::hierarchyRefusals.load())+"}"+
         ",\"humanClipLookup\":"+human_clip::journal.Json()+",\"infectedClipResolver\":"+nr_infected_clips::resolverJournal.Json()+

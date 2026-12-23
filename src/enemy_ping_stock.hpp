@@ -40,7 +40,7 @@ inline bool Draw(void* vm,Handle actor,Id sid,Child& child){
     if(!vm||!sid||!mem::game)return false;
     const auto body=mem::Resolve(actor);Id entity{};Ptr type{};
     if(!body||!mem::Read(body+0xc0,entity)||entity!=sid||!mem::Read(body+0x40,type)||!type)return false;
-    const Id joint=reinterpret_cast<bool(__fastcall*)(Ptr,Id)>(mem::game+retail::HasType)(type,enemy_ping_stock::sid("Dog"))?DogJoint:OrdinaryJoint;
+    const Id joint=retail::IsDog(mem::game,type)?DogJoint:OrdinaryJoint;
     const auto root=Hud(),canvas=Widget(Canvas);
     if(!root||!canvas)return false;
     Id art{},widgetSid{};
