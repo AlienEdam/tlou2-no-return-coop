@@ -46,6 +46,10 @@ struct Sample {
     Seat player{},partner{};
 };
 struct Point { Sample first{},last{}; unsigned count{}; };
+struct ReturnKey {
+    Id token{},ticket{},start{};
+    bool operator==(const ReturnKey&)const=default;
+};
 struct Encounter {
     Id sequence{},ticket{},map{};
     bool joinedGuest{},postFinished{};
@@ -75,6 +79,25 @@ class Journal {
     }
 public:
     Id Active()const{return active_.load(std::memory_order_acquire);}
+    // A quiet peer can suspend the producer between removal and destruction.
+    // Only the latest local record is eligible. The caller also checks that
+    // the live flow still owns this attempt (including its offline results).
+    bool ScoredReturn(ReturnKey key,Id partner,unsigned generation,Id local,unsigned localGeneration)const{
+        if(!key.token||!key.ticket||!key.start||!partner||!generation||!local||!localGeneration||local==partner)return false;
+        std::unique_lock guard(mutex_,std::try_to_lock);
+        if(!guard||key.token!=count_)return false;
+        const auto& e=records_[(count_-1)%records_.size()];
+        if(e.ticket!=key.ticket||e.sequence!=key.start||e.postFinished)return false;
+        auto point=[&](Event kind)->const Point&{return e.points[static_cast<unsigned>(kind)];};
+        for(auto kind:{Event::RunFailed,Event::ObjectiveFailed,Event::FailedBanner,Event::Abandoned,Event::PostFlow})
+            if(point(kind).count)return false;
+        const auto& score=point(Event::Score).last;
+        const auto& hub=point(Event::Hideout).first;
+        auto carried=[&](const Seat& s){return s.handle==partner&&s.generation==generation;};
+        return score.tick&&score.tick<hub.tick&&score.liveSequence==key.start&&
+            (!hub.liveSequence||hub.liveSequence==key.start)&&carried(score.partner)&&carried(hub.partner)&&
+            hub.player.handle==local&&hub.player.generation==localGeneration;
+    }
     Id ScoreToken(Id sequence)const{
         std::lock_guard guard(mutex_);
         if(!count_)return 0;

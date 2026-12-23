@@ -1,5 +1,7 @@
 #pragma once
 #include "failed_results_return.hpp"
+#include "post_flow_release.hpp"
+#include <future>
 
 namespace detached_score_tests {
 using namespace failed_results_tests;
@@ -120,7 +122,226 @@ inline void PartnerHudCleanup() {
     std::puts("PASS r428 retiring the second playable preserves only the live local score HUD");
 }
 
+namespace won_board {
+namespace trace=fb::retirement;
+namespace re=trace::run_end;
+using H=trace::Handle;
+using E=eo::Event;
+using won_return_tests::Timeline;
+
+struct Process {
+    alignas(16) std::array<std::byte,0x5530> data{};
+    std::array<Id,8> slot{};
+    Id Body()const{return reinterpret_cast<Id>(data.data());}
+    H Bind(unsigned generation,unsigned seat=0){
+        slot[1]=Body();
+        H h{reinterpret_cast<Id>(slot.data()),generation};
+        std::memcpy(data.data()+0x80,&h.slot,sizeof(h.slot));
+        std::memcpy(data.data()+0x94,&generation,sizeof(generation));
+        std::memcpy(data.data()+0x5528,&seat,sizeof(seat));
+        return h;
+    }
+};
+
+enum class Trial { Baseline, Normal, Cleared, Quiet, Expired, Finished, NoKill, NoCleanup,
+    WrongBody, ClearedLive, NewBody, Recycled, OtherRoot, DeadRoot, MissingRoot, ReplacedLocal,
+    DeadLocal, ReplacedSecond, OtherCaller, OtherStart, NewAttempt, StaleToken, Abandoned,
+    Failed, ObjectiveFailed, Completed, MidRun, Menu, SceneExit, Duplicate, Twice, BusyKill,
+    BusyDestroy, BusyCleanup, ChangedAtKill, Unreadable, Count };
+
+struct Board {
+    static inline Board* live{};
+    static inline Id serial{};
+    Process oldLocal,local,partner,other,oldHud,newHud,stack;
+    Flow flow;
+    H hud{},menu{},seat{},copy{};
+    Trial trial{};
+    unsigned forwarded{},destructors{},trees{},presses{};
+    Id token{},ticket{};
+    bool hub{};
+    static re::View View(){
+        return {re::ResultsTicket(live->flow),live->seat,live->copy,re::Root(),live->hub};
+    }
+    static bool Stack(H& h){h=live->menu;return h.slot!=0;}
+    static void __fastcall Cleanup(){
+        ++live->forwarded;
+        live->hud={};live->menu={};
+        SetLastError(117);
+    }
+    static void __fastcall Kill(Id body){
+        Check(body==live->partner.Body(),"unexpected tree");
+        ++live->trees;
+        live->partner.data[0xc]=std::byte{1};
+    }
+    template<class F> static void Busy(F operation){
+        // A different thread owns the watch while this callback runs.
+        std::promise<void> locked,release;
+        auto worker=std::async(std::launch::async,[&]{
+            std::lock_guard hold(re::guard.mutex);
+            locked.set_value();release.get_future().wait();
+        });
+        locked.get_future().wait();
+        operation();
+        release.set_value();worker.get();
+    }
+    static Id __fastcall Destroy(Id body){
+        ++live->destructors;
+        const bool old=body==live->oldLocal.Body();
+        const auto mode=old?Trial::Normal:live->trial;
+        const auto caller=trace::mem::game+standalone::retail::destroyHudReturn+(mode==Trial::OtherCaller?1:0);
+        auto clean=[&]{trace::DispatchHud(caller,View);};
+        if(mode==Trial::BusyCleanup)Busy(clean);
+        else if(mode!=Trial::NoCleanup)clean();
+        if(mode==Trial::Twice)clean();
+        return body;
+    }
+    void Notice(E event,Id now){
+        eo::Sample s{now,6};
+        s.player.handle=seat.slot;s.player.generation=seat.generation;
+        s.partner.handle=copy.slot;s.partner.generation=copy.generation;
+        re::Event(event,eo::journal.Active());
+        eo::journal.Note(token,event,s);
+    }
+    bool StockResults(const Timeline& t){
+        // Modeled stock sequence. A missing root leaves the board without a
+        // background, a Statistics page or a handler for either physical Next.
+        fb::ResultInputs r{};
+        r.post=Sid("show-score");
+        if(!re::Root().slot)return fb::ResultForeground(r)==Foreground::Scores;
+        menu=stack.Bind(85);
+        Check(fb::ResultForeground(r)==Foreground::Stranded,"empty background accepted Next");
+        Notice(E::Statistics,t.hub+1000);
+        r.scoreVisible=true;r.hasRunTab=true;r.waitingAnimation=true;
+        Check(fb::ResultForeground(r)==Foreground::Stranded,"Next before the animations");
+        r.waitingAnimation=false;r.allowContinue=true;
+        fb::DetachedScoreInput detached;
+        detached.Sample(fb::ScoreSurface::Scores);
+        for(int i=0;i<2;++i){
+            Check(fb::ResultForeground(r)==Foreground::Scores&&!fb::lifetime.Active()&&
+                !detached.Press(true,true,[]{return true;}),"stock Next unavailable or stolen");
+            ++presses;
+            if(!r.postRun){r.hasRunTab=false;r.postRun=true;}
+            else Notice(E::PostFlow,t.hub+3000);
+        }
+        flow.Observe(Scene::Menu,false,false);
+        re::SceneChanged(Scene::Menu,re::ResultsTicket(flow),0,eo::journal.Active());
+        return r.postRun&&!flow.Paired()&&!re::observing.load();
+    }
+    void Run(const Timeline& t,bool guest,bool setup,Trial mode){
+        live=this;trial=mode;
+        flow=won_return_tests::Joined(guest,setup);
+        ticket=flow.Attempt();
+        trace::mem::game=reinterpret_cast<Id>(&hud)-standalone::retail::sharedHudHandle;
+        seat=oldLocal.Bind(t.oldLocal);copy=partner.Bind(t.partner,1);hud=oldHud.Bind(75);
+        eo::journal.Begin(ticket,6,++serial,{t.score-100,6},guest);
+        token=eo::journal.Active();
+        Notice(E::Score,t.score);
+        if(mode==Trial::MidRun){Notice(E::Statistics,t.score+50);Notice(E::PostFlow,t.score+100);}
+        Check(trace::DestroyPlayer(oldLocal.Body())==oldLocal.Body()&&forwarded==1&&!hud.slot&&GetLastError()==117,
+            "unloading the old local player lost stock cleanup");
+        seat=local.Bind(t.local);hud=newHud.Bind(76);hub=true;
+        flow.Observe(Scene::Hub,true,mode!=Trial::Quiet);
+        Notice(E::Hideout,t.hub);
+        const auto key=re::FirstRelease(true,false,ticket,6,{token,ticket,6},copy,seat,eo::journal);
+        Check((mode==Trial::MidRun)==!key.token,"wrong scored return admission");
+        if(mode!=Trial::Baseline&&key.token)re::Arm({key,partner.Body(),copy,seat},View());
+        Check(!menu.slot&&!fb::lifetime.Active(),"fixture already showed a failed score page");
+        if(mode==Trial::Expired||mode==Trial::Finished){
+            if(mode==Trial::Expired)flow.Tick(t.hub+1,true);else flow.RemoteLeave(false,true);
+            eo::journal.Suspend();
+            re::SceneChanged(Scene::Hub,re::ResultsTicket(flow),0,0);
+        }
+        if(mode==Trial::MissingRoot)hud={};
+        if(mode==Trial::ChangedAtKill)partner.Bind(t.partner+1,1);
+        auto kill=[&]{trace::RetireTree(partner.Body(),View);};
+        if(mode==Trial::BusyKill)Busy(kill);
+        else if(mode!=Trial::NoKill)kill();
+        Check(trees==(mode==Trial::NoKill?0u:1u),"tree removal suppressed or repeated");
+        if(mode==Trial::MissingRoot)hud=newHud.Bind(76);
+        if(mode==Trial::Cleared||mode==Trial::ClearedLive||mode==Trial::NewBody){
+            partner.Bind(0,1);partner.slot[1]=0;copy={};
+            if(mode==Trial::ClearedLive)partner.data[0xc]=std::byte{};
+            if(mode==Trial::NewBody)partner.slot[1]=other.Body();
+        }
+        if(mode==Trial::Recycled)partner.Bind(t.partner+1,1);
+        if(mode==Trial::OtherRoot)hud=newHud.Bind(77);
+        if(mode==Trial::DeadRoot)newHud.data[0xc]=std::byte{1};
+        if(mode==Trial::ReplacedLocal)seat=other.Bind(t.local+1);
+        if(mode==Trial::DeadLocal)local.data[0xc]=std::byte{1};
+        if(mode==Trial::ReplacedSecond)copy=other.Bind(t.partner+1,1);
+        if(mode==Trial::Unreadable)partner.slot[1]=1;
+        if(mode==Trial::OtherStart)re::SceneChanged(Scene::Hub,ticket,7,token);
+        if(mode==Trial::NewAttempt)flow.NewRun();
+        if(mode==Trial::StaleToken)eo::journal.Begin(ticket,6,++serial,{t.hub+1,6},guest);
+        if(mode==Trial::Abandoned)Notice(E::Abandoned,t.hub+1);
+        if(mode==Trial::Failed)Notice(E::RunFailed,t.hub+1);
+        if(mode==Trial::ObjectiveFailed)Notice(E::ObjectiveFailed,t.hub+1);
+        if(mode==Trial::Completed)Notice(E::PostFlow,t.hub+1);
+        if(mode==Trial::Menu){flow.Observe(Scene::Menu,false,false);re::SceneChanged(Scene::Menu,0,0,token);}
+        if(mode==Trial::SceneExit)re::SceneChanged(Scene::Loading,ticket,6,token);
+        const auto player=mode==Trial::WrongBody?local.Body():partner.Body();
+        auto destroy=[&]{trace::DestroyPlayer(player);};
+        SetLastError(113);
+        if(mode==Trial::BusyDestroy)Busy(destroy);else destroy();
+        Check(destructors==2,"destructor suppressed");
+        if(mode==Trial::Duplicate){
+            Check(forwarded==1,"first exact destructor lost its one use");
+            destroy();
+        }
+        if(mode==Trial::Baseline){
+            Check(forwarded==2&&!StockResults(t)&&!presses,"unprotected second teardown did not reproduce stuck board");
+        }else if(mode>=Trial::Normal&&mode<=Trial::Finished){
+            Check(GetLastError()==113&&forwarded==1&&hud.generation==76&&!menu.slot,
+                "verified pre-page partner destruction cleared the returning HUD");
+            Check(StockResults(t)&&presses==2,"local Statistics, Run or completion missing");
+            trace::DestroyPlayer(local.Body());
+            Check(forwarded==2&&!hud.slot,"menu teardown retained HUD");
+        }else if(mode==Trial::NoCleanup){
+            Check(forwarded==1&&hud.slot,"destructor without cleanup changed the HUD");
+            trace::DispatchHud(trace::mem::game+standalone::retail::destroyHudReturn,View);
+            Check(forwarded==2,"destructor leaked permission to another caller");
+        }else Check(forwarded==2&&!hud.slot,"unverified cleanup did not forward exactly once");
+        re::End();eo::journal.Suspend();
+    }
+};
 inline void Run(){
+    const auto savedBase=trace::mem::game;
+    const auto destroy=trace::originalPlayerDestroy;
+    const auto cleanup=trace::originalHudCleanup;
+    const auto kill=trace::originalKillTree;
+    const auto stack=re::readStack;
+    const auto ownership=standalone::animation::retained.exchange({});
+    const auto history=standalone::interaction_history::enabled.exchange(true);
+    trace::originalPlayerDestroy=Board::Destroy;
+    trace::originalHudCleanup=Board::Cleanup;
+    trace::originalKillTree=Board::Kill;
+    re::readStack=Board::Stack;
+    for(bool guest:{false,true})for(bool setup:{false,true})for(unsigned i=0;i<2;++i){
+        for(int n=0;n<static_cast<int>(Trial::Count);++n)
+            std::make_unique<Board>()->Run(won_return_tests::cases[i],guest,setup,static_cast<Trial>(n));
+        standalone::interaction_history::enabled=false;
+        std::make_unique<Board>()->Run(won_return_tests::cases[i],guest,setup,Trial::Cleared);
+        standalone::interaction_history::enabled=true;
+    }
+    std::make_unique<Board>()->Run(won_return_tests::cases[0],true,false,Trial::Normal);
+    std::ostringstream report;
+    re::Write(report);
+    Check(report.str().find("\"decision\":\"preserved\"")!=std::string::npos&&
+          report.str().find("\"decision\":\"forwarded\"")!=std::string::npos&&
+          report.str().find("\"decision\":\"first Statistics\"")!=std::string::npos&&
+          report.str().find("\"decision\":\"post complete\"")!=std::string::npos,"return diagnostics missing");
+    Board::live=nullptr;re::readStack=stack;
+    trace::originalKillTree=kill;trace::originalHudCleanup=cleanup;trace::originalPlayerDestroy=destroy;
+    trace::mem::game=savedBase;
+    standalone::animation::retained.store(ownership);
+    standalone::interaction_history::enabled=history;
+    std::puts("PASS r775 both seats reproduce the unprotected board stall and retain one verified HUD through stock Statistics, Run and menu");
+    std::puts("PASS r775 wrong lifetimes, reused slots, lost reads, lock contention and duplicate cleanup forward to stock");
+}
+}
+
+inline void Run(){
+    won_board::Run();
     RecordedStackLoss();
     PartnerHudCleanup();
     constexpr Id background=14588459698629383795ull,scores=11848029217151156755ull,cross=17004011091803891288ull;

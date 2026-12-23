@@ -9,6 +9,8 @@ inline bool Signal(Id event){
            event==Sid("done-animating-post-scores")||event==Sid("started-score-info")||event==Sid("done-score-info");
 }
 inline void Signal(Id event,Id now){
+    if(event==Sid("started-animating-post-scores"))
+        retirement::run_end::Event(encounter_outcome::Event::Statistics,encounter_outcome::journal.Active());
     const auto token=lifetime.Active();
     if(!token)return;
     if(event==Sid("jump-focus-to-run-tab")){signals.Record(token,Notice::Next,now);++nextSignals;}
