@@ -28,6 +28,12 @@ constexpr std::array Names{"first-request","next-request","active-poll","npc-die
                            "event-success","entered-recovery","entered-success"};
 enum class Phase : unsigned { None, Requested, Active, Recovery, Complete };
 enum class Answer : unsigned { Wait, Allow, Consumed };
+struct Release {
+    assault_waves::Room room{};
+    Id generation{},revision{};
+    unsigned ordinal{};
+    assault_waves::Boxes boxes{};
+};
 struct Members {
     std::array<Id,2> words{};
     bool operator==(const Members&) const = default;
@@ -100,6 +106,18 @@ class Director {
     mutable std::mutex lock_;
     Scope scope_{};bool host_{},negotiated_{};Id map_{},seq_{},rows_{},tries_{},generation_{1};
     unsigned request_{},left_{},success_{},sendCursor_{},settleCursor_{};
+    // Owned by the current (scope_, generation_, map_, request_) under lock_.
+    // A newer HUD call can supersede a release between Gate and native dispatch.
+    int positive_{};
+    bool ended_{},wrongOrdinal_{};
+    Id displayRevision_{};
+    std::optional<assault_waves::Boxes> pending_;
+    void ClearCount(){
+        ++displayRevision_;positive_=0;pending_.reset();
+    }
+    void NewCount(){
+        ClearCount();ended_=wrongOrdinal_=false;
+    }
     std::array<Wave,Limit> waves_{};
     std::array<std::optional<unsigned>,Limit> openingTotals_{};
     std::array<unsigned,Limit> pendingScaled_{};
@@ -150,10 +168,12 @@ class Director {
         Note("host",phase==Phase::Recovery?"entered-recovery":"entered-success",w.ordinal,w,now);
     }
 public:
-    void Link(Scope scope,bool host,bool reliable=false){
+    void Link(Scope scope,bool host,bool reliable=false,bool connected=true){
         std::lock_guard g(lock_);
         reliable_=reliable;
+        if(!connected&&(pending_||positive_||left_))ClearCount();
         if(scope==scope_&&host==host_){if(reliable_)negotiated_=true;return;}
+        NewCount();
         ++generation_;scope_=scope;host_=host;map_=seq_=0;request_=left_=success_=sendCursor_=settleCursor_=0;
         waves_={};openingTotals_={};pendingScaled_={};scaledWaves_={};ids_={};sent_={};locals_={};humanRequests_={};negotiated_=reliable_;
         acknowledged_={};reply_={};
@@ -166,6 +186,46 @@ public:
         return waves_[request_-1];
     }
     Id Token(Scope scope)const{std::lock_guard g(lock_);return scope&&scope==scope_?generation_:0;}
+    void EndCount(){
+        std::lock_guard g(lock_);ClearCount();ended_=true;
+    }
+    // Zero means forward the original arguments, including stock zeros.
+    int Display(assault_waves::Room room,Id token,assault_waves::Event event,
+                const assault_waves::Boxes* boxes,bool fresh){
+        using Kind=assault_waves::Kind;
+        std::lock_guard g(lock_);
+        if(host_||room.host||!room.scope||room.scope!=scope_||!room.map||room.map!=map_||
+           token!=generation_||!request_||!negotiated_)return 0;
+        if(event.kind==Kind::End){ClearCount();ended_=true;return 0;}
+        if(!fresh){ClearCount();return 0;}
+        if(event.kind==Kind::Start){ClearCount();return 0;}
+        if(event.kind==Kind::Ordinal){
+            wrongOrdinal_=event.value!=static_cast<int>(request_);
+            if(wrongOrdinal_)ClearCount();
+            return 0;
+        }
+        if(event.kind!=Kind::Opening&&event.kind!=Kind::Population)return 0;
+        const auto& w=waves_[request_-1];
+        if(ended_||wrongOrdinal_||left_>=request_||!w.serial||w.ordinal!=request_||
+           !w.sealed||w.phase!=Phase::Active){ClearCount();return 0;}
+        if(event.kind==Kind::Opening||event.value>0){
+            ClearCount();positive_=event.value;return 0;
+        }
+        // Once held, an active-but-empty snapshot is still not permission to exit.
+        if(event.value==0&&boxes&&positive_>0&&(pending_||w.outstanding.Last())){
+            pending_=*boxes;return positive_;
+        }
+        ClearCount();return 0;
+    }
+    bool Claim(const Release& item,assault_waves::Room current){
+        std::lock_guard g(lock_);
+        if(!item.ordinal||item.ordinal!=request_||left_!=request_||item.room!=current||
+           current.scope!=scope_||current.map!=map_||current.host||host_||!negotiated_||
+           item.generation!=generation_||item.revision!=displayRevision_||ended_||
+           waves_[request_-1].phase<Phase::Recovery)return false;
+        ++displayRevision_;
+        return true;
+    }
     unsigned BeginScaled(Scope scope){
         std::lock_guard g(lock_);
         if(!host_||!scope||scope!=scope_||!request_||waves_[request_-1].sealed)return 0;
@@ -176,8 +236,10 @@ public:
         if(!host_||scope!=scope_||!ordinal||ordinal!=request_||!pendingScaled_[ordinal-1])return;
         --pendingScaled_[ordinal-1];SealIfReady(waves_[ordinal-1],now,false);
     }
-    Answer Gate(Scope scope,Id map,Site site,unsigned ordinal,unsigned receivedSlots,Id now,Id token=0,bool scalingLive=false){
+    Answer Gate(Scope scope,Id map,Site site,unsigned ordinal,unsigned receivedSlots,Id now,Id token=0,bool scalingLive=false,
+                Release* release=nullptr){
         std::lock_guard g(lock_);
+        if(release)*release={};
         if(token&&token!=generation_){Note(Names[static_cast<unsigned>(site)],"scope retired",ordinal,{},now);return Answer::Consumed;}
         if(host_&&scope&&scope==scope_&&!map&&ordinal&&ordinal<=Limit&&(site==Site::First||site==Site::Next)){
             auto& early=waves_[ordinal-1];
@@ -221,11 +283,16 @@ public:
             else if(ordinal==request_+1 && (ordinal==1||left_==ordinal-1) &&
                     (w.phase>=Phase::Recovery ||
                      (w.sealed && w.phase==Phase::Active && receivedSlots>=w.members.Last()))){
-                request_=ordinal;a=Answer::Allow;
+                NewCount();request_=ordinal;a=Answer::Allow;
             }
         }else if(leave){
             if(left_>=ordinal)a=Answer::Consumed;
-            else if(request_==ordinal&&w.phase>=Phase::Recovery){left_=ordinal;a=Answer::Allow;}
+            else if(request_==ordinal&&w.phase>=Phase::Recovery){
+                left_=ordinal;a=Answer::Allow;
+                if(release&&pending_&&token==generation_)
+                    *release={{scope_,map_,false},generation_,displayRevision_,ordinal,*pending_};
+                pending_.reset();positive_=0;
+            }
         }else{
             if(success_)a=Answer::Consumed;
             else if(request_==ordinal&&w.phase==Phase::Complete){success_=ordinal;a=Answer::Allow;}

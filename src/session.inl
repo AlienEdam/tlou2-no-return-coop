@@ -191,6 +191,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"dodgeChallengeCredits\":"<<dodge_challenge::credits.Json()
        <<",\"assaultTimers\":"<<assault_clock::clocks.Json()
        <<",\"assaultWaves\":"<<assault_waves::journal.Json()
+       <<",\"captureEvents\":"<<capture_events::journal.Json()
        <<",\"encounterOutcome\":"<<encounter_outcome::journal.Json()
        <<",\"statisticsSection\":"<<scoreboard::section::trace.Json()
 <<",\"assaultDirector\":"<<assault_director::director.Json()

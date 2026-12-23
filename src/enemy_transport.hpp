@@ -226,7 +226,7 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
     if(link.connected||(!r97_melee::playerDodges.HoldoutPaused(scopeVersion.load())&&
        !(reliable&&assault_director::director.Ordinal(DirectorScope(link)))))
         waveOrders.Link(WaveScope(link),host,paired&&session.SupportsExtendedWaveClaims(),scopeVersion.load());
-    assault_director::director.Link(DirectorScope(link),host,reliable);
+    assault_director::director.Link(DirectorScope(link),host,reliable,link.connected&&link.enabled);
     waveMembers.Link(DirectorScope(link),host);
     r15_audio::Link(link,now);
     r97_look::Link({scopeVersion.load(),link.hostBoot,link.joinBoot,link.run,link.encounter,link.enabled&&link.connected,link.host});

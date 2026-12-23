@@ -161,6 +161,12 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     };
     if(cmd==es::Width&&a.size()==2){
         *out=width(a[1]);
+        if(a[1]==3&&trace_options::wave&&!nj::practiceProfile&&enemies::worldActive&&
+           !capture_events::journal.Active(version)){
+            const auto place=actors::CurrentPlace(nj::Scene::Encounter);
+            if(version==enemies::scopeVersion.load())
+                capture_events::journal.Mark(version,{enemies::DirectorScope(link),place.start==link.run?place.sub:0,link.host},now);
+        }
         if(a[1]==0||a[1]==2||a[1]==3)es::history.Consume(
             a[1]==0?es::Consumer::Assault:a[1]==2?es::Consumer::Holdout:es::Consumer::Capture,
             *out?double(*out):1,1,*out?double(*out):1,now);

@@ -22,6 +22,12 @@ r779 pairs ordinary animation frames with movement for living dogs from the two 
 
 Offline checks use the four armored dogs from r766 play 1. Plain dogs have synthetic coverage. Paired play still needs to establish the real dog rig, controller ownership, motion at contact and visible death transitions. Compare the first recorded type and job rig with submitted roots and visible draws in dogPresentation.
 
+## Assault and Capture counters
+
+On a guest with a negotiated Assault director, a local population zero can precede the host's final death. While the sealed active wave still has outstanding host members, the display keeps the last positive stock number. It can be stale until the host permits the wave to end. A stock zero after recovery supersedes the queued display update. Compare the raw value, displayed number and release tick in assaultWaves during paired play.
+
+Capture still uses the stock display. With wave tracing enabled, captureEvents records changed messages and roster samples at possible zeros, completion and credit. A zero argument alone does not identify the counter. Its widget and meaning still need paired evidence.
+
 ## Theater Infestation
 
 r761 uses the existing animation job and constructor observations to find living hostile infected in this boss room. The script thread verifies the handle, ID, generation and recognized archetype. Named bodies enter the ordinary roster once. Scripted arrivals retain their original spawner and ordinal. A guest that missed the live binding can use a previously witnessed living host occurrence and its later death to enter the regular guarded death queue.

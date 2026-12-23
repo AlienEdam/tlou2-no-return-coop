@@ -1063,6 +1063,7 @@ void TestInfectedClipBanks();
 #include "relocated_infected.hpp"
 #include "attribution.hpp"
 #include "assault_director.hpp"
+#include "capture_events.hpp"
 #include "assault_members.hpp"
 #include "rendered_participants.hpp"
 #include "ordinary_animation.hpp"
@@ -1859,7 +1860,8 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="coop-time"){coop_time_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="assault-time"){r70_assault_tests::Units();return 0;}
         if(argc==2&&std::string_view(argv[1])=="wave-stages"){wave_stage_tests::Run();return 0;}
-        if(argc==2&&std::string_view(argv[1])=="wave-director"){r202_tests::Run();r203_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="wave-director"){r202_tests::Run();r203_tests::Run();capture_event_tests::Units();return 0;}
+        if(argc==4&&std::string_view(argv[1])=="capture-events"){capture_event_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="holdout-start"){holdout_start_tests::Run(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="encounter-spawn"){encounter_spawn_tests::Run(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="encounter-scaling-scripts"){encounter_scaling_tests::Scripts(argv[2],argv[3]);return 0;}
@@ -2122,6 +2124,7 @@ int main(int argc,char** argv){
             r200_tests::Run();
             r201_tests::Run();
             r202_tests::Run();
+            capture_event_tests::Units();
     r203_tests::Run();
     r204_tests::Run();
     r205_tests::Run();
