@@ -62,13 +62,18 @@ bool CurrentBoardValue(Reader& read,std::uint64_t game,const Encounter& e,const 
 // its previous list without modifying any existing array or releasing its data.
 template<class Reader,class Setter,class NewModifiers,class Guard>
 BoardOutcome ImportBoard(Reader& read,Setter& set,NewModifiers& create,Guard& guard,std::uint64_t game,
-    std::uint64_t structure,const Settings& live,const Target& target,BoardWork& work) {
+    std::uint64_t structure,const Settings& live,const Target& target,BoardWork& work,
+    const Graph* firstRouteSource=nullptr) {
     BoardOutcome out;
     auto refuse=[&](BoardReason reason){out.reason=reason;return out;};
     if(!guard())return refuse(BoardReason::Context);
     if(!Valid(target))return refuse(BoardReason::Board);
     if(live!=target.settings)return refuse(BoardReason::Settings);
-    if(Capture(read,game,structure,work.before)!=Error::None)return refuse(BoardReason::Board);
+    // A local first-route edit must never import a stale copy of the rest of
+    // the board. Bind its plan to the exact source, including personal fields.
+    if(firstRouteSource)work.before=*firstRouteSource;
+    if(Capture(read,game,structure,work.before)!=Error::None ||
+       (firstRouteSource && work.before!=*firstRouteSource))return refuse(BoardReason::Board);
     work.observed=work.before;
     if(Capture(read,game,structure,work.observed)!=Error::None || work.observed!=work.before)return refuse(BoardReason::Board);
     if(Matches(work.before,target)){out.state=BoardResult::AlreadyMatched;return out;}
@@ -96,6 +101,8 @@ BoardOutcome ImportBoard(Reader& read,Setter& set,NewModifiers& create,Guard& gu
     work.expected=work.before;
     work.count=0;
     for(std::uint32_t i=0;i<work.before.count;++i) {
+        // Even an empty native skulls array on a later route must survive.
+        if(firstRouteSource && i!=0)continue;
         out.route=i;
         const auto& e=work.before.encounters[i];
         const auto& want=target.encounters[i];

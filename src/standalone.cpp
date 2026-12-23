@@ -34,6 +34,7 @@
 #include "lib/run-join/start-boundary/boundary_core.hpp"
 #include "lib/run-join/start-boundary/support.hpp"
 #include "lib/join-run/network.hpp"
+#include "boss_test.hpp"
 #include "lib/join-run/lobby_http.hpp"
 #include "actors.hpp"
 #include "player_progress.hpp"
@@ -386,7 +387,8 @@ void __fastcall RunInfo(void* manager,std::uint64_t runTemplate,std::uint64_t st
     const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
     const auto rules=activeRules.load();
     const auto target=nj::network.PendingBoard();
-    if((joinRole==Role::Join&&rules&&target)||practice::room.enabled) {
+    const int test=joinRole==Role::Host&&!practice::room.enabled?boss_test::requested:0;
+    if((joinRole==Role::Join&&rules&&target)||practice::room.enabled||test) {
         const auto before=NowContext();world_import::Settings live{};
         if(world_runtime::Eligibility(before,reinterpret_cast<std::uintptr_t>(manager),gameBase+start_boundary::ManagerRva,caller,runTemplate,live)==world_runtime::Gate::Eligible) {
             static world_import::BoardWork work;
@@ -401,6 +403,7 @@ void __fastcall RunInfo(void* manager,std::uint64_t runTemplate,std::uint64_t st
                     boardImport=static_cast<unsigned>(outcome.state);boardReason=static_cast<unsigned>(outcome.reason);
                     return outcome.state==world_import::BoardResult::Applied||outcome.state==world_import::BoardResult::AlreadyMatched;
                 };
+                static boundary_graph::Graph graph;static world_import::Target candidate;
                 if(joinRole==Role::Join&&rules&&target){
                     const auto id=RulesId(*rules);
                     // Flow cancellation changes its ticket before the network thread clears its retained board.
@@ -427,13 +430,27 @@ void __fastcall RunInfo(void* manager,std::uint64_t runTemplate,std::uint64_t st
                     }
                 }else if(joinRole==Role::Host&&practiceFresh){
                     auto current=[&]{return joinRole==Role::Host&&NowContext()==before;};
-                    static boundary_graph::Graph graph;static world_import::Target candidate;run_settings::Board board;
+                    run_settings::Board board;
                     run_settings::Inspect(read,gameBase,structure,live,graph,candidate,board);
                     if(board.portable&&practice::GasBoard(candidate)&&
                         status(world_import::ImportBoard(read,set,create,current,gameBase,structure,live,candidate,work)))practice::room.Bind(structure);
+                }else if(test){
+                    const auto owner=[]{
+                        std::lock_guard lock(nj::shared.mutex);
+                        return boss_test::Owner(nj::shared,nj::direct::service,nj::setup::enabled,
+                                                joinRole==Role::Host,practice::room.enabled,GetTickCount64());
+                    };
+                    const auto ticket=owner();
+                    if(boss_test::journal.Begin(ticket,test)){
+                        auto current=[&]{
+                            return owner()==ticket&&Read(gameBase+run_settings::ResumedRva,resumed)&&!resumed&&NowContext()==before;
+                        };
+                        boss_test::journal.Finish(boss_test::Apply(test,read,set,current,gameBase,structure,live,
+                                                                  graph,candidate,work),structure);
+                    }
                 }
-            }
-        }
+            }else if(test)boss_test::journal.Finish({test,"writer busy"},structure);
+        }else if(test)boss_test::journal.Finish({test,"ineligible run"},structure);
     }
     originalSetter(manager,runTemplate,structure);
 }
@@ -1791,6 +1808,7 @@ DWORD WINAPI RunWorker(void* module) {
         if(!flag.empty()&&flag.back()=='\r')flag.pop_back();
         const bool withPractice=flag=="gas-station-single-runner-v1"||flag=="gas-station-single-runner-r13";
         nj::practiceProfile=withPractice;
+        boss_test::requested=withPractice?0:boss_test::Option(iniPath.c_str());
         nj::setup::enabled=nj::setup::Enabled(iniPath.c_str());
         nj::join_observation::enabled=nj::setup::enabled&&GetPrivateProfileIntW(
             L"NoReturnStandalone",L"TraceJoinTransport",1,iniPath.c_str())!=0;

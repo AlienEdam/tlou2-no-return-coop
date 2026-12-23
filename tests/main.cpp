@@ -645,6 +645,7 @@ static void Units() {
     R15PlayerSessionUnits();
 }
 #include "join_run_board.hpp"
+#include "boss_start.hpp"
 struct Script {
     endpoint_run::Game& run;
     unsigned calls{};
@@ -1369,6 +1370,10 @@ static void CombinedReplay(const std::filesystem::path& ini){
 int main(int argc,char** argv){
     if(argc==2&&std::string_view(argv[1])=="dog-presentation"){
         try{dog_tests::Run();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
+    if((argc==2||argc==3)&&std::string_view(argv[1])=="boss-start"){
+        try{boss_start_tests::Run(argc==3?argv[2]:nullptr);return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
     if(argc==2&&std::string_view(argv[1])=="trace-writing"){
         try {trace_writing_tests::Run();return 0;}
@@ -2376,6 +2381,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="partner-burst"){partner_input_tests::Burst();return 0;}
         if(argc==2&&std::string_view(argv[1])=="partner-inputs"){partner_input_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="post-anim-velocity"){post_anim_velocity_tests::Run();return 0;}
+        if(argc==1)boss_start_tests::Run();
         if(argc==1){host_join_tests::Run();punch_routes::Run();host_reply_tests::Run();Units();partner_health_tests::Run();partner_input_tests::Run();post_anim_velocity_tests::Run();leg_ground_tests::Run();replica_bound_frame_tests::Run();infected_render_tests::Run();boss_infected_tests::motion::Run();boss_infected_tests::channels::Run();std::cout<<"PASS attachment overlap and pose continuity, retail clock and player-damage call contracts, partner entry wait, enemy replication and inherited standalone regressions\n";}
         else if(argc==4&&std::string_view(argv[1])=="tw-root-hardware")tw_root_hardware_tests::ReplayFile(argv[2],argv[3]);
         else if(argc==3&&std::string_view(argv[1])=="tw-duplex-trace")tw_duplex_tests::TracePair(argv[2]);

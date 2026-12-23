@@ -7,6 +7,7 @@ struct BoardReader {
     Digest digest{};
     BoardState Inspect(const LiveRun& run) {
         BoardState state{};run_settings::Board board;
+        if(boss_test::requested&&joinRole==Role::Host&&boss_test::journal.Blocked(run.structure))return state;
         auto read=BytesRead;
         run_settings::Inspect(read,gameBase,run.structure,run.settings,graph,target,board);
         if(board.capture==boundary_graph::Error::None&&board.portable&&DigestFromHex(board.sha256,state.digest)) {
@@ -51,6 +52,9 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"previous\":"<<r16_difficulty::previous<<",\"requested\":"<<r16_difficulty::requested
        <<",\"observed\":"<<r16_difficulty::observed<<"},\"lobbySettings\":";
     lobbyComparison.Write(out);
+    if(boss_test::requested&&role==Role::Host){
+        out<<",\"bossTest\":";boss_test::Write(out,boss_test::journal.Last());
+    }
     out<<",\"sporeClouds\":";spores::journal.Json(out);
     out<<",\"enemyPlacements\":";evidence::spawns.Json(out);
     out<<",\"physicalPositionWrites\":";evidence::physical.Json(out);

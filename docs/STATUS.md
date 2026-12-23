@@ -1,5 +1,12 @@
 # Status
 
+For private host tests, set `BossTest` under `[NoReturnStandalone]` before a new run.
+Omit it or use 0 for stock play. Use 1 for Theater or 2 for Resort Farm, including the Rattler captain.
+Value 3 leaves the board alone because the captain has no separate entry.
+Open INVITE before New Run or use the paired HOST setup.
+The guest imports the signed board. Solo, practice and resumed runs keep their normal behavior.
+Verify the first win, rewards, score, return to the hideout and final fight on both PCs.
+
 During Hunted preparation only the host advances the countdown and backpack allowance. The first open holds the countdown until the last close or the allowance runs out. A silent guest loses its claim after 2.5 seconds. Both displays use the same revision as their local manager. The host retries its latest full state until acknowledged, including the final state. A guest waits through a temporary loss of contact. Once the pairing ends, either PC can finish preparation alone. The local backpack controls take effect immediately. The script finishes the current interval before its next stock debit. Rejoining cannot restart sharing until a new preparation begins. An incomplete local reading delays application on that PC. A missing room or player during loading also blocks room traffic. The host keeps time. The first valid poll applies the latest accepted revision to both clocks and the HUD together, even after a completion receipt. A verified room change, session change or encounter end retires the old action. Set SharedHuntedPreparation to 0 on either PC for the local script. Active-wave survival and reinforcement clocks are independent.
 
 CoopLivePauseMenu requests a normal HUD page for an identified, loaded pause menu during paired play. A failed lookup or unconfirmed push leaves stock input intact. A requested page keeps its navigation and Pause toggle until the stack confirms removal, even if discovery or peer presence lapses. Check discovery of the native page, navigation and world progression on both PCs. The offline menu fixture uses a synthetic document.
