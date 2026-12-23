@@ -4,6 +4,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <cstring>
+#include <deque>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -13,6 +14,7 @@ using Wire=std::vector<unsigned char>;
 Time now{},readAt{};
 sockaddr_in from{};
 Wire pending,expectedPong;
+std::deque<Wire> following;
 unsigned pongs{};
 Time Now(){return now;}
 int Send(SOCKET,const char* data,int n,int,const sockaddr*,int){
@@ -24,7 +26,9 @@ int Read(SOCKET,char* data,int capacity,int,sockaddr* addr,int* len){
     const auto n=int(pending.size());
     if(capacity<n||*len<int(sizeof(from)))throw std::runtime_error("receive capacity");
     *len=sizeof(from);std::memcpy(addr,&from,sizeof(from));std::memcpy(data,pending.data(),n);
-    pending.clear();now=readAt;return n;
+    pending.clear();
+    if(!following.empty()){pending=std::move(following.front());following.pop_front();}
+    now=readAt;return n;
 }
 }
 #define GetTickCount64 sim::Now
@@ -267,6 +271,79 @@ void Pending(Time t,bool trace,unsigned control,unsigned prefix,unsigned read,un
     shared.Cancel();Pass(retry+1);guest.Stop(Failure::None);
 }
 
+// Real competing trials on one invitation. Both paths have the same source
+// IP, so a clock step between sockets must not buy extra admission credits.
+void Compete(Time t,bool trace,unsigned d,unsigned c,unsigned mask,unsigned gap){
+    using direct_internet_tests::hostEp;
+    using direct_internet_tests::guestEp;
+    Reset(t,trace);
+    setup::Session host;
+    host.Host(7,28771);host.directStarted=true;
+    auto none=[](auto,const auto&){throw std::runtime_error("unexpected send");};
+    Need(host.Poll(t,{},false,none)==Failure::None,"listen");
+    const Endpoint pub{hostEp.ip,28771};
+    const Endpoint hosts[]={pub.ControlEndpoint(),hostEp},guests[]={{guestEp.ip,28778},guestEp};
+    setup::Invite invite{pub,{},host.code,false,hostEp,13};
+    shared.Apply(shared.flow.EnterAddress(true));
+    setup::internetAllowed=true;
+    Need(shared.BeginJoining(shared.flow.Attempt(),invite,t+1),"guest");
+    auto& guest=shared.preRun;
+    auto& svc=direct::service;
+    const auto key=setup::MenuCapability(host.code);
+    svc.Begin(true,{false,hostEp,key},guest.ticket,t+1,true);
+    svc.path.peer=hostEp;guest.directStarted=true;guest.targets.verifiedPeer=hostEp;
+    direct::Path remote;remote.Begin(false,key,t+1);
+    Datagram sent[2],reply[2],accept[2];
+    auto gs=[&](Endpoint,const Datagram& b,obs::Route lane,bool){sent[lane==obs::Punch]=b;};
+    auto hs=[&](Endpoint,const Datagram& b,obs::Route lane,bool){reply[lane==obs::Punch]=b;};
+    Need(guest.Poll(t+10,{},false,gs)==Failure::None,"probe");
+    for(unsigned stage=0;stage<3;++stage)for(unsigned i=0;i<2;++i){
+        const auto at=t+20+stage*10;
+        Need(host.Receive(guests[i],sent[i],at,hs,i!=0)==Failure::None,"host handshake");
+        if(stage<2)Need(guest.Receive(hosts[i],reply[i],at+1,gs,i!=0)==Failure::None,"guest handshake");
+        else accept[i]=reply[i];
+    }
+    Need(host.Poll(t+50,{},false,hs)==Failure::None,"offers");
+    for(unsigned i=0;i<2;++i)Need(accept[i].at(5)==unsigned(join_flow::Type::Accept)&&
+        reply[i].at(5)==unsigned(setup::Kind::Offer),"competing trials");
+    const Time entered=t+200;
+    sim::now=entered-gap;
+    auto queue=[&](const Datagram& message){
+        const auto wire=remote.Wrap(message,true);
+#ifdef NR_UNSTAMPED_JOIN
+        Need(network.DirectDatagram(Address(hostEp),wire),"queue guest");
+#else
+        Need(network.DirectDatagram(Address(hostEp),wire,sim::now),"queue guest");
+#endif
+    };
+    for(unsigned i=0;i<d;++i)queue(reply[1]);
+    if(mask&1)queue(accept[1]);
+    sim::from=Address(hosts[0]);sim::readAt=entered+gap;
+    auto control=[](const Datagram& b){
+        if(sim::pending.empty())sim::pending=b;
+        else sim::following.push_back(b);
+    };
+    for(unsigned i=0;i<c;++i)control(reply[0]);
+    if(mask&2)control(accept[0]);
+    Pass(entered);
+    Need(sim::pending.empty()&&sim::following.empty(),"control backlog");
+    // Count actual datagrams before each Accept, excluding empty reads.
+    // The first 16 consume the shared burst allowance at pass entry.
+    const unsigned rankD=mask&1?d+(std::min)(d,c+((mask>>1)&1)):16;
+    const unsigned rankC=mask&2?c+(std::min)(c+1,d+(mask&1)):16;
+    const bool bound=(std::min)(rankD,rankC)<16;
+    Need(guest.link.Bound()==bound,"retry admission");
+    if(bound){
+        const bool direct=rankD<rankC;
+        Need(guest.link.punched==direct&&guest.link.peer==hosts[direct],"retry selection");
+#ifndef NR_UNSTAMPED_JOIN
+        Need(guest.link.seen==(direct?entered-gap:entered+gap),"winning read time");
+#endif
+    }
+    shared.Cancel();Pass(entered+gap+1);host.Stop(Failure::None);
+    setup::internetAllowed=false;
+}
+
 void Run(){
     WSADATA ws{};Need(!WSAStartup(MAKEWORD(2,2),&ws),"startup");
     setup::enabled=true;setup::internetAllowed=false;
@@ -286,6 +363,12 @@ void Run(){
         t+=30000;
     }
     std::cout<<"PASS r762 62496 ordered mixes and 1800 provisional joins with retries\n";
+    unsigned races{};
+    for(bool trace:{false,true})for(unsigned d=0;d<=16;++d)for(unsigned c=0;c<=16;++c)
+    for(unsigned mask=0;mask<4;++mask)for(unsigned gap:{0u,16u,100u}){
+        Compete(t,trace,d,c,mask,gap);t+=30000;++races;
+    }
+    std::cout<<"PASS r762 "<<races<<" guest retry batches with competing Accepts, losses and shared source budgets\n";
 }
 }
 int main(){

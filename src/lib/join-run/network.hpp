@@ -17,6 +17,12 @@
 
 namespace native_join {
 namespace player_anim=standalone::animation;
+// While a guest can still retry, the first authenticated Accept wins.
+// Give control a turn after each of the first 64 queued direct reads.
+// Hosts must finish earlier reads before a later Hello can expire a trial.
+inline bool TakeQueuedDirect(bool guestRetry,unsigned turn,bool queued){
+    return queued&&(!guestRetry||turn>=128||turn%2==0);
+}
 // Pin only after mutual setup confirmation. Neither a challenge nor a
 // provisional acceptance can stop the other candidates from racing.
 inline void KeepSetupRoute(const setup::Session& s,direct::Path& path,std::uint64_t ticket){
@@ -541,10 +547,12 @@ public:
         }
         udp_.AcknowledgeRead();
         std::vector<std::uint8_t> bytes;join_flow::Endpoint from;
+        // Poll can reopen selection after a provisional binding times out.
+        // Keep one ordering and one admission budget for the whole retry pass.
+        const bool guestRetry=setup::enabled&&shared.preRun.guest&&!shared.preRun.link.verified;
+        const auto passStart=now;
         for(unsigned count=0;count<256;++count) {
-            // All queued datagrams were read before the next control read.
-            // A later Hello can expire a trial needed by an earlier Ready.
-            const bool punched=!directInbox_.empty();
+            const bool punched=TakeQueuedDirect(guestRetry,count,!directInbox_.empty());
             std::uint64_t readAt{};
             if(punched){
                 auto packet=std::move(directInbox_.front());directInbox_.pop_front();
@@ -554,15 +562,18 @@ public:
                 }
                 from=packet.from;bytes=std::move(packet.wire);readAt=packet.readAt;
                 if(!svc.path.Verified(from)){obs::Drop(obs::Punch,"drop_unverified",from.ip,from.port);continue;}
-            }else if(!udp_.Receive(from,bytes,readAt,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram)))break;
-            // Packet decisions use only the socket stamp. The pass clock is
+            }else if(!udp_.Receive(from,bytes,readAt,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram))){
+                if(directInbox_.empty())break;
+                continue;
+            }
+            // Packet deadlines use only the socket stamp. The pass clock is
             // for polling after the batch and cannot predate a control read.
             now=(std::max)(now,readAt);
             const auto drop=[&](const char* why){obs::Drop(punched?obs::Punch:obs::Control,why,from.ip,from.port);};
             if(control_.Active()&&from==peer_&&punched!=directPair_){drop("drop_other_route");continue;}
             const bool currentPeer=control_.Active()&&from==peer_;
             if(!from.Unicast()){drop("drop_unicast");continue;}
-            if(!ingress_.Allow(from.ip,readAt,currentPeer)){drop("drop_rate");continue;}
+            if(!ingress_.Allow(from.ip,guestRetry?passStart:readAt,currentPeer)){drop("drop_rate");continue;}
             if(bytes.size()<4){drop("drop_short");continue;}
             if(setup::enabled&&(!std::memcmp(bytes.data(),"NRJS",4)||!std::memcmp(bytes.data(),"NRJP",4)||
                                 !std::memcmp(bytes.data(),"NJA2",4))){

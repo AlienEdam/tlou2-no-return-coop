@@ -73,6 +73,48 @@ inline void Schedules(){
              <<" exact replies, "<<delivered<<" returns\n";
 }
 
+// Enumerate every pair of FIFO prefixes in a receive pass. Only the first
+// eligible Accept on each socket can win. Earlier packets consume turns
+// even if they are stale, duplicated or not Accepts. A prefix can also
+// end without an Accept, including when the other socket wins by default.
+inline void RetryOrder(){
+    constexpr unsigned budget=256;
+    unsigned cases{},directWins{},controlWins{},undecided{};
+    for(unsigned d=0;d<=budget;++d)for(unsigned c=0;c<=budget;++c){
+        // Independent rank model. Each earlier direct read has a control
+        // slot behind it, even if empty, up to 64 such slots. A control
+        // packet after the shared slots has the entire direct FIFO ahead.
+        const unsigned dRank=d?d-1+(std::min)(d-1,64u):budget;
+        const unsigned cRank=c?c-1+(c<=64?(std::min)(c,d):d):budget;
+        unsigned left=d,waiting=c,gotD=budget,gotC=budget;
+        for(unsigned turn=0;turn<budget&&(left||waiting);++turn){
+            if(TakeQueuedDirect(true,turn,left!=0)){
+                Check(left!=0,"empty direct read");
+                if(!--left)gotD=turn;
+            }else if(waiting&&!--waiting)gotC=turn;
+        }
+        Check(gotD==(std::min)(dRank,budget)&&gotC==(std::min)(cRank,budget),"retry service order");
+        for(unsigned mask=0;mask<4;++mask){
+            const auto winner=[&](unsigned direct,unsigned control){
+                if(!(mask&1))direct=budget;
+                if(!(mask&2))control=budget;
+                return direct<budget&&direct<control?1u:control<budget?2u:0u;
+            };
+            const auto chosen=winner(gotD,gotC);
+            Check(chosen==winner(dRank,cRank),"retry winner");
+            ++cases;
+            if(chosen==1)++directWins;
+            else if(chosen==2)++controlWins;
+            else ++undecided;
+        }
+    }
+    for(unsigned turn=0;turn<budget;++turn)
+        Check(TakeQueuedDirect(false,turn,true)&&!TakeQueuedDirect(false,turn,false),"host queue order");
+    Check(cases==264196&&directWins&&controlWins&&undecided,"retry coverage");
+    std::cout<<"PASS r762 "<<cases<<" retry schedules against FIFO ranks, "<<directWins
+             <<" direct, "<<controlWins<<" control, "<<undecided<<" without a winner this pass\n";
+}
+
 // Drive three simultaneous authenticated handshakes. The first delivered
 // Accept wins. Use identical translated senders as well as distinct ports.
 inline void Race(bool same,const std::array<unsigned,3>& order,unsigned lost){
@@ -426,6 +468,7 @@ inline void Deadlines(){
 inline void Run(){
     const bool enabled=setup::enabled;setup::enabled=true;
     Schedules();
+    RetryOrder();
     std::array<unsigned,3> order{0,1,2};
     do{
         for(bool same:{false,true})for(unsigned lost=0;lost<8;++lost)Race(same,order,lost);
