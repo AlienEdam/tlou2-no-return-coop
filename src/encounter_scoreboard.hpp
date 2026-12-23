@@ -22,12 +22,26 @@ struct Personal {
     unsigned fired{},hit{},head{},restored{};
     bool operator==(const Personal&)const=default;
 };
+// Hundredths of one percent. Zero is a result, so absence has its own wire value.
+inline constexpr unsigned UnknownAccuracy=UINT32_MAX;
+constexpr bool ValidAccuracy(unsigned count){return count<=10000||count==UnknownAccuracy;}
+struct AccuracyRead {
+    Id statistics{},last{};
+    unsigned attempts{},refusals{},count{UnknownAccuracy};
+    const char* refusal{};
+    bool Due(Id now)const{
+        return statistics&&now>=statistics&&now-statistics<4000&&attempts<40&&count==UnknownAccuracy&&
+               (!last||(now>=last&&now-last>=100));
+    }
+    bool operator==(const AccuracyRead&)const=default;
+};
 struct Board {
     std::array<Personal,2> player{};
     std::array<unsigned,2> kills{},grabs{};
+    std::array<unsigned,2> accuracy{UnknownAccuracy,UnknownAccuracy};
     bool operator==(const Board&)const=default;
     // Revives are completed downed revives only: the patient confirms its own
-    // restoration. Grab rescues stay in grabs (wire unchanged) and are not shown.
+    // restoration. Grab rescues stay in grabs and are not shown.
     unsigned Revives(Seat who)const{return player[Index(Other(who))].restored;}
 };
 struct Life {
@@ -35,7 +49,7 @@ struct Life {
     unsigned occurrence{};
     bool operator==(const Life&)const=default;
 };
-struct Display {Room room{};unsigned boardIndex{};Board board{};bool ready{},ending{},capable{};Id token{};bool retired{};Seat local{};};
+struct Display {Room room{};unsigned boardIndex{};Board board{};bool ready{},ending{},capable{};Id token{};bool retired{};Seat local{};AccuracyRead read{};};
 inline bool SameShooter(Id slot,unsigned generation,Id localSlot,unsigned localGeneration){
     return slot&&generation&&slot==localSlot&&generation==localGeneration;
 }
@@ -50,7 +64,7 @@ struct ResultLease {
     bool Allows(Room r,Id now)const{return room&&r==room&&now<until;}
 };
 enum class Kind : unsigned { Offer=1, Personal, Board };
-struct Packet {Kind kind{};Seat sender{};Room room{};Id seq{};Board board{};bool ended{};};
+struct Packet {Kind kind{};Seat sender{};Room room{};Id seq{};Board board{};bool ended{};unsigned boardIndex{};};
 // The network thread exchanges cumulative totals. A hit can precede or follow
 // the host roster's death callback, including synchronous death inside damage.
 class Ledger {
@@ -61,9 +75,10 @@ class Ledger {
     std::array<Id,2> savedHold_{};Id lastRestore_{};
     Id received_{},sent_{},lastSend_{},token_{};
     bool retired_{};
+    AccuracyRead read_{};
     bool peerCap_{},peerReport_{},ended_{},peerEnded_{},receivedFinal_{};
     void Clear(){
-        board_={};victims_={};savedHold_={};lastRestore_=0;
+        board_={};read_={};victims_={};savedHold_={};lastRestore_=0;
         received_=sent_=lastSend_=token_=0;retired_=peerCap_=peerReport_=ended_=peerEnded_=receivedFinal_=false;
     }
     bool Ready()const{return local_==Seat::Host?ended_&&peerEnded_&&peerReport_:receivedFinal_;}
@@ -86,6 +101,26 @@ public:
     // An unrelated peer or new signed board start explicitly retires it.
     void Forget(){std::lock_guard guard(lock_);Clear();room_={};}
     void End(Room r){std::lock_guard guard(lock_);if(r&&r==room_&&!ended_){ended_=true;lastSend_=0;}}
+    // A verified tab may End the raw counters early. Only the Statistics event
+    // arms native reads, including on a disconnected result with a retained token.
+    void Statistics(Room room,Id token,Id now){
+        std::lock_guard guard(lock_);
+        if(!room||room!=room_||!token||token!=token_||retired_||read_.statistics)return;
+        read_.statistics=now;
+        if(!ended_){ended_=true;lastSend_=0;}
+    }
+    void RecordAccuracy(const Display& d,Id now,Id currentToken,unsigned count,const char* refusal){
+        std::lock_guard guard(lock_);
+        if(!room_||d.room!=room_||!token_||d.token!=token_||d.boardIndex!=boardIndex_||d.local!=local_||
+           !ended_||retired_||!read_.Due(now)||d.read.statistics!=read_.statistics)return;
+        read_.last=now;++read_.attempts;
+        if(currentToken!=token_)refusal="result changed";
+        if(refusal||count>10000){++read_.refusals;read_.refusal=refusal?refusal:"count out of range";return;}
+        read_.count=count;
+        // The guest publishes its own value only once the host echoes it.
+        if(local_==Seat::Host)board_.accuracy[0]=count;
+        lastSend_=0;
+    }
     void Retire(Room r){std::lock_guard guard(lock_);if(r&&r==room_)retired_=true;}
     void Shot(Room r,bool fired,bool head){
         std::lock_guard guard(lock_);if(!r||r!=room_||ended_)return;
@@ -123,33 +158,54 @@ public:
             savedHold_[Index(helper)]=press;++board_.grabs[Index(helper)];
         }
     }
-    Display View()const{std::lock_guard guard(lock_);return {room_,boardIndex_,board_,Ready(),ended_,peerCap_,token_,retired_,local_};}
+    Display View()const{std::lock_guard guard(lock_);return {room_,boardIndex_,board_,Ready(),ended_,peerCap_,token_,retired_,local_,read_};}
     std::optional<Packet> Send(Room r,Id now){
         std::lock_guard guard(lock_);
         if(!r||r!=room_||(lastSend_&&now>=lastSend_&&now-lastSend_<(peerCap_?200u:1500u)))return {};
         lastSend_=now;Packet p{Kind::Offer,local_,r,++sent_};
+        p.boardIndex=boardIndex_;
         if(peerCap_){
-            if(local_==Seat::Host){p.kind=Kind::Board;p.board=board_;p.ended=Ready();}
-            else{p.kind=Kind::Personal;p.board.player[1]=board_.player[1];p.ended=ended_;}
+            if(local_==Seat::Host){
+                p.kind=Kind::Board;p.board=board_;p.ended=Ready();
+                if(!p.ended)p.board.accuracy=Board{}.accuracy;
+            }else{
+                p.kind=Kind::Personal;p.board.player[1]=board_.player[1];p.ended=ended_;
+                p.board.accuracy[1]=read_.count;
+            }
         }
         return p;
     }
     bool Receive(const Packet& p){
         std::lock_guard guard(lock_);
-        if(!room_||p.room!=room_||p.sender==local_||!p.seq||p.seq<=received_)return false;
-        if(p.kind==Kind::Personal&&local_!=Seat::Host)return false;
+        if(!room_||p.room!=room_||p.boardIndex!=boardIndex_||p.sender!=Other(local_)||!p.seq||p.seq<=received_)return false;
+        const auto& b=p.board;
+        for(auto count:b.accuracy)if(!ValidAccuracy(count)||(!p.ended&&count!=UnknownAccuracy))return false;
+        if(p.kind==Kind::Personal&&(local_!=Seat::Host||b.accuracy[0]!=UnknownAccuracy))return false;
         if(p.kind==Kind::Board&&local_!=Seat::Guest)return false;
         if(!peerCap_)lastSend_=0;
+        // Keep the signed sequence watermark even when the final echo fails.
         received_=p.seq;peerCap_=true;
-        if(p.kind==Kind::Personal&&!Ready()){
-            board_.player[1]=p.board.player[1];peerEnded_=p.ended;peerReport_=true;
-        }else if(p.kind==Kind::Board&&!p.ended&&!receivedFinal_){
-            // A signed live look can identify the absent host. Never publish live totals.
-            if(p.board.player[0].look)board_.player[0].look=p.board.player[0].look;
-        }else if(p.kind==Kind::Board&&p.ended&&!receivedFinal_){
-            // Publish exactly the host's finished board, including our echoed report.
-            if(!ended_||p.board.player[1]!=board_.player[1])return false;
-            board_=p.board;receivedFinal_=true;
+        if(p.kind==Kind::Personal){
+            if(peerEnded_&&(!p.ended||b.player[1]!=board_.player[1]))return false;
+            if(board_.accuracy[1]!=UnknownAccuracy&&b.accuracy[1]!=board_.accuracy[1])return false;
+            if(!peerEnded_){board_.player[1]=b.player[1];peerEnded_=p.ended;peerReport_=true;}
+            if(b.accuracy[1]!=board_.accuracy[1]){board_.accuracy[1]=b.accuracy[1];lastSend_=0;}
+        }else if(p.kind==Kind::Board){
+            if(!p.ended){
+                if(receivedFinal_)return false;
+                if(b.player[0].look)board_.player[0].look=b.player[0].look;
+            }else{
+                // A final already in flight can still omit a just-submitted
+                // count. Verify every actual echo and never change settled totals.
+                if(!ended_||b.player[1]!=board_.player[1]||
+                   (b.accuracy[1]!=UnknownAccuracy&&b.accuracy[1]!=read_.count))return false;
+                if(receivedFinal_){
+                    if(b.player!=board_.player||b.kills!=board_.kills||b.grabs!=board_.grabs)return false;
+                    for(unsigned i=0;i<2;++i)
+                        if(board_.accuracy[i]!=UnknownAccuracy&&board_.accuracy[i]!=b.accuracy[i])return false;
+                }
+                board_=b;receivedFinal_=true;
+            }
         }
         return true;
     }

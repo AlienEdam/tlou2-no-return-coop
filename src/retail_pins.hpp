@@ -126,6 +126,31 @@ inline constexpr pin_match::Pin DisableFocus{"score section DisableFocus",0x1ff9
 inline constexpr std::uintptr_t NameTable=0x36b3070;
 inline constexpr pin_match::Pin NameLookup{"score character name table and lookup",0x201891c,32,0x7735298600ecdd81ULL};
 inline constexpr std::array SectionPins{DisableFocus,ChildNameSearch,CheckedFind,TextCast,ComponentCast,HoverBinding};
+// Optional. The scoreboard can still publish a final with unavailable accuracy.
+inline constexpr pin_match::Pin ReadSymbol{"typed script symbol",0x1e1cb50,0x5c,0x504ec55f88b6c0cfULL};
+inline constexpr pin_match::Pin ResolveArray{"script darray resolution",0x1bca4a0,0xc9,0xc284b3dbd7ad39ffULL};
+inline constexpr std::array AccuracyPins{
+    ReadSymbol,ResolveArray,
+    pin_match::Pin{"script service",0x1270a80,0x1f,0xc81ea5af8bb0d5e9ULL},
+    pin_match::Pin{"script field lookup",0x1e1c9c0,0x69,0xa56f98016778c728ULL},
+    pin_match::Pin{"get-symbol parent fallback",0x1ffc767,0x39,0xd72aef11b9a4f8d0ULL},
+    pin_match::Pin{"darray count",0x1bcc680,0xfa,0xc263f9b90367b9fdULL},
+    pin_match::Pin{"darray at",0x1bcbd80,0x193,0x6c5c5679d130f6e2ULL},
+    pin_match::Pin{"darray operand",0x1bcf540,0xcc,0x62ff28eca47afb13ULL},
+    pin_match::Pin{"darray storage dispatch",0x1bce5e0,0xd2,0xd56e88ab7f72045eULL},
+    pin_match::Pin{"dynamic box read",0x1bce6c0,0x193,0xdbba85ae6b8d547eULL},
+    pin_match::Pin{"dynamic count and capacity",0x1bca8ac,0xe,0x260adcf8722f9241ULL},
+    pin_match::Pin{"direct storage of tags through 13",0x1bcfb70,0x1b6,0x23e6fb01b025c117ULL}
+};
+inline constexpr pin_match::Pin FormatNumber{"localized number into caller buffer",0x14b0730,0x3c7,0xc36eb6fbcc8fb7caULL};
+inline constexpr std::array PercentPins{
+    FormatNumber,NameLookup,
+    pin_match::Pin{"score number registration",0x14c7d0,0x50,0xd82010f20be1cdbcULL},
+    pin_match::Pin{"score number arguments",0xd39630,0x124,0xf9fdd3ed05c3e7f1ULL},
+    pin_match::Pin{"score number options",0x14adc40,0x2d,0x17e26c79d448c0eULL},
+    pin_match::Pin{"score number table and dispatch",0x14ada00,0xf6,0xf34efeb6f8dc3623ULL},
+    pin_match::Pin{"score number digits",0x14da760,0x199,0x98f86208c122c925ULL}
+};
 inline constexpr std::uintptr_t Fired=0x3409c0,Impact=0x340ba0;
 inline constexpr pin_match::Pin ReadInt{"checked score-tab integer field",0x1e1ca30,90,0x2357f7cf79439029ULL};
 inline constexpr std::array<std::uintptr_t,7> Calls{0xb97799,0x11900b7,0x11a0692,0x905e52,0x1156472,0x5057b1,0x505307};

@@ -1,3 +1,5 @@
+#include "encounter_accuracy.inl"
+
 // Only GameFrame accesses Menu2. All five rows belong to a single private
 // subtree of stats-group, outside the stock list, its data source and focus walk.
 namespace scoreboard::section {
@@ -150,7 +152,7 @@ inline bool Passive(const Path& path){
 // per player, hiding all unused cells in each copy.
 inline constexpr float LocalRight=.81f,PartnerLeft=.83f;
 struct Cell {const char* text{};float left{},right{};};
-inline bool Row(const Path& path,bool header,Cell label,Cell stat,Cell score,Path* labelPath=nullptr){
+inline bool Row(const Path& path,bool header,Cell label,Cell stat,Cell score,Path* labelPath=nullptr,Path* scorePath=nullptr){
     const auto node=path.Body();
     if(!Passive(path)||!menu::Object(pins::ComponentCast,node))return false;
     std::uint8_t flags{};
@@ -176,6 +178,7 @@ inline bool Row(const Path& path,bool header,Cell label,Cell stat,Cell score,Pat
         if(!value.text)continue;
         const auto& cell=header?caption:field;
         if(!col&&labelPath)*labelPath=cell;
+        if(col==2&&scorePath)*scorePath=cell;
         if(!cell.Fill(value.left,top,value.right,bottom)||!cell.Text(value.text))return false;
     }
     return true;
@@ -221,6 +224,8 @@ struct Visit {
     float gap{};
     Headers headers{};
     Ref spawnedRoot{};
+    AccuracyCells accuracy{};
+    std::array<Path,2> percentPath{};
     bool Matches(const Tree& tree,Id result)const{
         return token==result&&group.Body()==tree.group.Body()&&list.Body()==tree.list.Body()&&
                contents.Body()==tree.contents.Body()&&contents.Live()&&(!shown||root.Live());
@@ -384,11 +389,13 @@ inline const char* Present(const Display& d,const Grid& values,const Layout& l){
         const float top=(i+1)*Pitch/Height,bottom=top+100.f/Height;
         const auto local=Child(root,LocalNames[i],true);
         if(!local.count||!local.Fill(.43f,top,LocalRight,bottom)||
-           !Row(local,false,{},{},{values[i][0].c_str(),0,1}))return "local value unavailable";
+           !Row(local,false,{},{},{values[i][0].c_str(),0,1},nullptr,
+                i==2?&visit.percentPath[Index(d.local)]:nullptr))return "local value unavailable";
         const auto row=Child(root,RowNames[i],true);
         if(!row.count||!row.Fill(0,top,1,bottom))return "row creation failed";
         Path label{};
-        if(!Row(row,false,{Titles[i],0,.41f},{},{values[i][1].c_str(),PartnerLeft,1},&label))return "row unavailable";
+        if(!Row(row,false,{Titles[i],0,.41f},{},{values[i][1].c_str(),PartnerLeft,1},&label,
+                i==2?&visit.percentPath[Index(Other(d.local))]:nullptr))return "row unavailable";
         const auto rb=MeasuredBounds(row),lb=MeasuredBounds(label);
         event.rowBox[2*i]=rb.top;event.rowBox[2*i+1]=rb.bottom;
         event.labelBox[2*i]=lb.top;event.labelBox[2*i+1]=lb.bottom;
@@ -405,6 +412,21 @@ inline const char* Present(const Display& d,const Grid& values,const Layout& l){
 inline const char* Draw(const Display& d,const Grid& values,const Layout& l){
     __try{return Present(d,values,l);}
     __except(EXCEPTION_EXECUTE_HANDLER){return "native section fault";}
+}
+// Late counts only touch the original, still-attached text cells. Losing a
+// field must not release the viewport or recreate the paired result.
+inline void Refresh(const Display& d){
+    __try{
+        for(unsigned seat=0;seat<2;++seat){
+            const auto count=d.board.accuracy[seat];
+            if(count==UnknownAccuracy||visit.accuracy[seat].count==count)continue;
+            const auto cell=accuracy::Format(count);
+            const auto& field=visit.percentPath[seat];
+            if(!SameResult(d,ledger.View(),encounter_outcome::journal.ScoreToken(d.room.start))||
+               !field.Text(cell.text.data())||!field.Live()){Skip("accuracy update refused");continue;}
+            visit.accuracy[seat]=cell;
+        }
+    }__except(EXCEPTION_EXECUTE_HANDLER){Skip("accuracy update fault");}
 }
 struct Rejection {Ref group;Id token{};const char* why{};};
 inline Rejection rejected;
@@ -463,15 +485,19 @@ inline const char* Tick(const Display& d){
         event.headers=visit.headers;
         const auto band=MeasuredBounds(visit.root);
         if(band.Valid()&&!Near(band.bottom,l.list.top))return "viewport changed";
+        Refresh(current);
         return nullptr;
     }
-    const auto reason=Draw(current,Values(current.board,current.local),l);
+    for(unsigned seat=0;seat<2;++seat)visit.accuracy[seat]=accuracy::Format(current.board.accuracy[seat]);
+    const auto reason=Draw(current,Values(current.board,current.local,visit.accuracy),l);
     if(reason)rejected={tree.group.nodes[tree.group.count-1],current.token,reason};
     return reason;
 }
 inline void Frame(Id now){
-    const auto d=ledger.View();
+    auto d=ledger.View();
+    if(d.read.Due(now)&&!d.retired){accuracy::Observe(d,now);d=ledger.View();}
     event={now,d.token,d.boardIndex,d.local};
+    event.read=d.read;
     verifiedPage=holding=false;
     __try{event.reason=Tick(d);}
     __except(EXCEPTION_EXECUTE_HANDLER){event.reason="native page fault";}
@@ -479,6 +505,7 @@ inline void Frame(Id now){
     if(event.reason&&!holding&&verifiedPage)Release();
     event.pending=HasPending();event.reserved=visit.reserved;
     event.shown=visit.shown&&!event.reason;
+    if(event.shown)event.accuracy=visit.accuracy;
     trace.Record(event);
 }
 }

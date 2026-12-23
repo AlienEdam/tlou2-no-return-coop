@@ -886,7 +886,7 @@ void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::u
     if(event==Event::Statistics||event==Event::PostFlow||event==Event::Abandoned){
         const auto snapshot=scoreboard::ledger.View();
         if(snapshot.room&&snapshot.token&&snapshot.token==encounter_outcome::journal.ScoreToken(snapshot.room.start)){
-            if(event==Event::Statistics)scoreboard::ledger.End(snapshot.room);
+            if(event==Event::Statistics)scoreboard::ledger.Statistics(snapshot.room,snapshot.token,GetTickCount64());
             else scoreboard::ledger.Retire(snapshot.room);
         }
     }

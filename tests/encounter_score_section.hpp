@@ -9,10 +9,13 @@ inline void Run(){
     const auto require=[](bool ok){if(!ok)throw std::runtime_error("fixed Statistics section");};
     Board b{};
     b.player[0]={1,10,8,4,2};b.player[1]={2,3,4,1,3};b.kills={10,7};b.grabs={1,0};
+    require(Values(b,Seat::Host)[2]==std::array<std::string,2>{"-","-"});
+    b.accuracy={6666,0};
+    const AccuracyCells text{{{6666,{'6','6','.','6','6','%'}},{0,{'0','.','0','0','%'}}}};
     const auto original=b;
-    const auto h=Values(b,Seat::Host),g=Values(b,Seat::Guest);
+    const auto h=Values(b,Seat::Host,text),g=Values(b,Seat::Guest,text);
     require(h[0][0]=="10"&&h[0][1]=="7"&&h[1][0]=="4"&&h[1][1]=="1");
-    require(h[2][0]=="80.0%"&&h[2][1]=="133.3%"&&h[3][0]=="3"&&h[3][1]=="2");
+    require(h[2][0]=="66.66%"&&h[2][1]=="0.00%"&&h[3][0]=="3"&&h[3][1]=="2");
     for(unsigned i=0;i<Rows;++i)require(h[i][0]==g[i][1]&&h[i][1]==g[i][0]);
     require(b==original&&Values({},Seat::Guest)[2][0]=="-");
     Display d{{1,2,3,4},2,b,true,true,true,19};
