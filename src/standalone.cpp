@@ -1171,6 +1171,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
             e.activeMove=a.move;e.actionGeneration=a.generation;
         }
     };
+    guest_combat::hitReceipts.enabled=option(L"TraceHitReceipts")!=0;
     continuous_fire::enabled=option(L"TraceContinuousFire")!=0;
     limb_record::enabled=option(L"TraceLimbLoss")!=0;
     enemies::ReadRootLocatorOption(ini);

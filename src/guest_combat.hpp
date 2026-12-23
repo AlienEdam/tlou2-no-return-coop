@@ -62,7 +62,8 @@ inline constexpr std::uintptr_t ObjectHealthReturn=0x426595;
 static_assert(ObjectHealthReturn>=encounter_join_pin::SetHealth.rva&&
               ObjectHealthReturn-encounter_join_pin::SetHealth.rva<encounter_join_pin::SetHealth.length);
 inline Throw originalThrow{};
-inline hits::Channel channel;
+inline hits::ReceiptTrace hitReceipts;
+inline hits::Channel channel{hits::Origin::Guest,&hitReceipts};
 namespace captive {inline bool Protected(const Copy&);}
 inline ProtectedCopies copies{captive::Protected};
 inline std::atomic<bool> activeGuest{},activeHost{},captureLethalContacts{},captureStockProjectile{},captureHostThrow{};
@@ -942,6 +943,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
             if(e.cause==hits::Cause::ThrownImpact)return BindThrownWound(context,e,true);
             lethal_timing::history.DebitEvent(lethal_timing::Event::Debit,e,p.service.received);
             NativeHost game{context};const auto result=ResolveGuestMelee(e,p,game);
+            if(result==hits::Result::Refused&&!p.receipt.attempt.fault)p.receipt.attempt.fault=game.lastObservation.reason;
             if(e.cause==hits::Cause::HealthOnly&&result==hits::Result::Applied){
                 ++healthOnlyReceipts;
                 if(!p.issued)++healthOnlySettledReceipts;
@@ -1101,7 +1103,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
     }
 }
 inline std::string Status() {
-    return "{\"thrownImpactTrace\":"+thrown_impact_trace::Json()+",\"relayByTarget\":"+channel.RelayJson()+",\"requests\":"+std::to_string(channel.queued.load())+",\"processed\":"+std::to_string(channel.applied.load())+
+    return "{\"thrownImpactTrace\":"+thrown_impact_trace::Json()+",\"relayByTarget\":"+channel.RelayJson()+",\"hitReceipts\":"+channel.ReceiptJson()+",\"requests\":"+std::to_string(channel.queued.load())+",\"processed\":"+std::to_string(channel.applied.load())+
         ",\"acknowledged\":"+std::to_string(channel.acknowledged.load())+",\"refused\":"+std::to_string(channel.refused.load())+
         ",\"expired\":"+std::to_string(channel.expired.load())+",\"overflow\":"+std::to_string(channel.overflow.load())+
         ",\"duplicates\":"+std::to_string(channel.duplicates.load())+",\"replicaContactsBlocked\":"+std::to_string(blocked.load())+
