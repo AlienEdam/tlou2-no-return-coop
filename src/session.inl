@@ -655,12 +655,14 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                     theater::arrivals.SendDue(*signer,now,send);
                 }
             }else theater::arrivals.Link({},0,false,1,0,true);
-            if(bossSession&&boss_rooms::Uses(bossMap,boss_rooms::Arrivals::Original)&&link.Fresh(now)&&
-               arcade::installed&&expiry&&attempt){
-                const bool open=!actors::departing&&encounter_outcome::journal.OpenForBirths(link.run,bossMap,attempt);
+            if(bossSession&&boss_rooms::Uses(bossMap,boss_rooms::Arrivals::Original)&&arcade::installed&&attempt){
+                // Keep the attempt identifiable during a gap. A zero lease
+                // allows local list selection but no traffic or pairing.
+                const bool current=link.Fresh(now)&&expiry;
+                const bool open=current&&!actors::departing&&encounter_outcome::journal.OpenForBirths(link.run,bossMap,attempt);
                 arcade::arrivals.Link({link.hostBoot,link.joinBoot,link.run,link.encounter},enemies::scopeVersion.load(),
-                    attempt,link.host,open?expiry:0,!open&&encounter_outcome::journal.ScoreToken(link.run)!=0);
-                arcade::arrivals.SendDue(*signer,now,send);
+                    attempt,link.host,open?expiry:0,current&&!open&&encounter_outcome::journal.ScoreToken(link.run)!=0);
+                if(open)arcade::arrivals.SendDue(*signer,now,send);
             }else arcade::arrivals.Link();
             scoring=scoreRoom();
             if(scoring&&peer.Ready()&&scoreboard::ledger.View().capable&&session->PeerPresent(now)){

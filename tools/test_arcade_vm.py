@@ -49,7 +49,7 @@ class Arcade(Vm):
         if name == sid("send-event"):
             cmd, *a = args
             if cmd == sid("nr-arcade-select"):
-                assert a == [4, self.local]
+                assert a == [4, self.local] or (not self.fields[WAVE] and a == [4, self.local, 0])
                 return 1 + self.host if self.active else 0
             if cmd == sid("nr-arcade-gate"):
                 assert a[0] == self.fields[WAVE]
@@ -153,7 +153,7 @@ class TimedArcade(Arcade):
                 return self.go if self.guest else a[1]
             self.events.append(cmd)
             if cmd == sid("nr-arcade-select"):
-                assert a == [4, self.local]
+                assert a == [4, self.local] or (not wave and a == [4, self.local, 0])
                 return self.selected
             if cmd == sid("nr-arcade-begin"):
                 assert a == [wave, 4, self.selected]
@@ -232,9 +232,92 @@ def recovery_pair(row, select, trigger, loop, timer):
     return seats
 
 
+class ScheduleArcade(Arcade):
+    """One guest VM across all waves, including a late first signed decision."""
+
+    def __init__(self, row):
+        host, local, delay, order, frames, elapsed, *self.replies = row
+        super().__init__(local, host if delay <= 2500 else local, True, False, False, None)
+        self.polls = frames
+        self.expected_frames = frames
+        self.cooldowns = []
+        self.before = self.paired = 0
+        self.begins = []
+        self.selecting = False
+        assert elapsed >= min(delay, 2500) and (elapsed <= 2500 or order == 1)
+        assert bool(frames) == (delay != 0)
+
+    def call(self, name, args):
+        if name == sid("send-event"):
+            cmd, *a = args
+            wave = self.fields[WAVE]
+            choice, token, mask, timer = self.replies[4*wave:4*wave+4]
+            if cmd == sid("nr-arcade-gate"):
+                assert a == [wave, 1]
+                return 1
+            if cmd == sid("nr-arcade-select"):
+                assert a == [4, self.local] + ([0] if self.selecting and not wave else [])
+                if self.selecting:
+                    if self.polls:
+                        assert not self.calls and not self.begins and self.frames + self.polls == self.expected_frames
+                        self.polls -= 1
+                        return 3
+                    return choice
+                return 0 if not wave and not self.begins else timer
+            if cmd == sid("nr-arcade-begin"):
+                assert a == [wave, 4, choice] and self.frames == self.expected_frames
+                self.begins.append(wave)
+                return token
+            assert a[:2] == [token, wave] and token == 39
+            index = a[2]
+            assert a[3] == sid(LISTS[self.host][wave][index])
+            if cmd == sid("nr-arcade-before"):
+                self.before += 1
+                return int(bool(mask & (1 << index)))
+            assert cmd == sid("nr-arcade-append") and mask & (1 << index)
+            assert a[4:] == [self.arrays[LIVE][-1], 1]
+            self.paired += 1
+            return 1
+        if name == sid("start-timer"):
+            self.cooldowns.append(args[1])
+        return super().call(name, args)
+
+    def replay(self, select, trigger, loop, timer):
+        expected, occurrences = [], Counter()
+        callbacks = pairs = 0
+        for wave, names in enumerate(LISTS[self.host]):
+            self.fields[WAVE], self.fields[COUNT] = wave, 0
+            self.run(select, 0)
+            threshold = self.host if wave else self.local
+            assert self.floats[THRESHOLD] == ((.85, .625, .4), (.95, .75, .4))[threshold][wave]
+            self.timer, self.percent = False, (.8, .6, .4)[wave]
+            self.run(trigger, 0)
+            self.selecting = True
+            self.run(loop, 0)
+            self.selecting = False
+            self.run(timer, 0)
+            assert self.fields[COUNT] == len(names)
+            _, token, mask, _ = self.replies[4*wave:4*wave+4]
+            callbacks += len(names) if token else 0
+            pairs += mask.bit_count()
+            for source in names:
+                entity = sid(f"{source}-{occurrences[source]}")
+                occurrences[source] += 1
+                expected.extend([("spawn", sid(source), entity), ("drop", entity), ("zone", entity),
+                                 ("append", entity), ("wait", 1.5)])
+            assert self.calls == expected and self.arrays[LIVE] == [c[2] for c in expected if c[0] == "spawn"]
+            self.local ^= 1  # Later save queries cannot replace the first choice.
+        assert self.transitions == 3 and self.begins == [0, 1, 2] and occurrences[R2] == 1
+        assert self.cooldowns == [12. if self.host else 22.] * 3
+        assert self.frames == self.expected_frames and not self.polls
+        assert (self.before, self.paired) == (callbacks, pairs)
+        return sum(occurrences.values())
+
+
 def timing(executable, select, trigger, loop, timer):
     output = subprocess.check_output([executable, "arcade-timing"], text=True)
-    ages, orders, recovery = [], [], []
+    ages, orders, recovery, schedules = [], [], [], []
+    originals = 0
     for line in output.splitlines():
         if line.startswith("B1 "):
             age, host_token, go, guest_token, first, second = map(int, line.split()[1:])
@@ -249,12 +332,20 @@ def timing(executable, select, trigger, loop, timer):
             row = tuple(map(int, line.split()[1:]))
             recovery.append(row[:5])
             recovery_pair(row, select, trigger, loop, timer)
+        elif line.startswith("B4 "):
+            row = tuple(map(int, line.split()[1:]))
+            schedules.append(row[:4])
+            originals += ScheduleArcade(row).replay(select, trigger, loop, timer)
     assert ages == [499, 500, 501, 550, 575]
     assert orders == [(h, g, d) for h in (0, 1) for g in (0, 1) for d in (0, 1, 16, 32)]
     print("PASS r793 Arcade 10 final-wave and 16 first-wave VM replays with C++ replies and exact side effects")
     assert recovery == [(a, r, h, g, w) for a in (499, 500, 501, 516, 550, 575) for r in (0, 1)
                         for h in (0, 1) for g in (0, 1) for w in range(3)]
     print("PASS r793 Arcade 144 recovery pairs, exact spawn IDs, drops, zones, appends, waits and cooldowns")
+    assert schedules == [(h, g, d, order) for h in (0, 1) for g in (0, 1)
+                         for d in (0, 8, 2400, 2500, 2600, 60000) for order in range(4)]
+    assert originals == 528
+    print("PASS r793 Arcade 96 three-wave VM schedules, one Runner 2 each, 528 originals with all effects")
 
 
 def check(directory, executable=None):
@@ -271,6 +362,17 @@ def check(directory, executable=None):
             vm.run(setup, 22)
         expected = [[target, 0., 0., 3600, 2565]] if mode == 4 else [[target, 0., 0., 1200, 855]] * 2
         assert vm.health == expected and vm.commands[0][1][:3] == [sid("t2r-arcade-fight"), mode, target]
+    # With no pairing token, a death during every wait can clear the
+    # counter. The original array still ends after its last real member.
+    for save, waves in enumerate(LISTS):
+        vm = Arcade(save, save, True, False, True, None)
+        for wave, names in enumerate(waves):
+            vm.fields[WAVE] = wave
+            vm.run(loop, 0)
+            assert not vm.fields[COUNT] and not vm.arrays[LIVE]
+        assert [SOURCES[c[1]] for c in vm.calls if c[0] == "spawn"] == [s for names in waves for s in names]
+        assert [c[0] for c in vm.calls] == ["spawn", "drop", "zone", "append", "wait"] * (5 + save)
+    print("PASS r793 Arcade both unpaired schedules keep each original once when deaths reset the counter")
     cases = 0
     for host in (0, 1):
         for active, guest in ((False, False), (True, False), (True, True)):

@@ -116,6 +116,176 @@ inline void Protocol(){
     Check(receiver.With([](auto& s){return !s.Ready(211)&&!s.plan.branch;}),"same boots, run and epoch but stale local attempt");
     std::puts("PASS r793 Arcade opposite saves, signed five and six member schedules, retries, order, room and closure");
 }
+inline void Schedules(std::ostream* out){
+    ej::Digest key{};key[0]=11;ej::Signer signer(key);
+    constexpr Id trigger=9990,absent=60000;
+    // Normal frames, a frame spanning the deadline, a stale selection
+    // followed by recovery before Begin, and a signed local-only start.
+    for(bool unlockedHost:{false,true})for(bool save:{false,true})
+    for(Id delay:{0ULL,8ULL,2400ULL,2500ULL,2600ULL,60000ULL})for(unsigned order=0;order<4;++order){
+        const auto remote=unlockedHost?ar::Unlocked:ar::Locked;
+        const auto own=save?ar::Unlocked:ar::Locked;
+        const bool timely=delay<=2500;
+        const auto expected=timely?remote:own;
+        const auto source=timely?ar::Choice::SignedHost:ar::Choice::GuestSave;
+        ar::Channel g;g.Link(room,39,42,false,100000);
+        ar::Plan plan{remote};
+        Id serial{};
+        auto publish=[&](Id now){
+            auto wire=ar::Encode(signer,{room,++serial,true,order==3,plan,hostEpoch,guestEpoch});
+            g.Receive(signer,wire,now);
+            Check(g.With([&](const auto& s){return s.seen==serial&&s.peerAt==now;}),"first agreement delivery");
+        };
+        g.Receive(signer,ar::Encode(signer,{room,1,true,false,{},hostEpoch,{}}),9600);
+        g.With([&](auto& s){
+            Check(!s.SelectList(guest,true,save,9800)&&!s.GateWave(0,false,true,9850)&&!s.firstTrigger,
+                  "threshold and timer do not start the deadline");
+            Check(s.GateWave(0,true,true,trigger)&&s.firstTrigger==trigger,"first local trigger");
+        });
+        Check(plan.Push(plan.Next()),"host Runner 1 at 9960");
+        Id elapsed=2,choice{};
+        unsigned frames{};
+        for(;;){
+            if(!serial&&delay<=elapsed)publish(trigger+delay);
+            choice=g.With([&](auto& s){
+                return s.SelectList(guest,order!=2,save,trigger+elapsed,true);
+            });
+            if(choice!=ar::PendingList)break;
+            Check(elapsed<2500&&!serial&&g.With([](auto& s){return !s.schedule&&!s.local.count&&!s.armed.id;}),
+                  "yield before choosing or requesting anything");
+            ++frames;
+            if(order==1&&elapsed>=2392)elapsed=2608;
+            else elapsed=elapsed==2?8:std::min<Id>(2500,elapsed+16);
+        }
+        Check((choice&~ar::LocalOnly)==expected&&elapsed>=std::min<Id>(2500,delay)&&
+              (order==1||elapsed<=2500),"one first list by receipt time");
+        if(out)*out<<"B4 "<<unlockedHost<<' '<<save<<' '<<delay<<' '<<order<<' '<<frames<<' '<<elapsed;
+        for(unsigned wave=0;wave<3;++wave){
+            Id now=wave?trigger+30000*wave:trigger+elapsed;
+            if(wave){
+                if(delay!=absent){
+                    Check(plan.Push(plan.Next()),"next host wave");
+                    publish(now);
+                }
+                g.With([&](auto& s){
+                    Check(s.GateWave(wave,true,true,now),"host result or local trigger");
+                    choice=wave==1?s.SelectList(guest,true,!save,now):0;
+                });
+            }
+            const auto token=g.With([&](auto& s){return s.BeginWave(guest,true,wave,4,choice,now);});
+            const bool compatible=delay!=absent&&remote==expected&&order!=3;
+            const bool track=compatible&&(wave?(!timely||order!=2):(serial&&order!=2));
+            Check(token==(track?guest.scope:0),"only matching, current choices can track");
+            unsigned mask{};
+            for(unsigned i=0;i<ar::Width(expected,wave);++i){
+                if(i&&ar::Width(remote,wave)>1){
+                    Check(plan.Push(plan.Next()),"second host result");
+                    if(delay!=absent)publish(now);
+                }
+                if(token)g.With([&](auto& s){
+                    const auto name=ar::Expected(expected,wave,i);
+                    const auto action=s.Prepare(token,wave,i,name,unsigned(wave==2&&!i),ar::Witness::Live,now);
+                    if(wave==2&&!i&&!timely&&order!=1){
+                        Check(action==ar::Stock&&!s.armed.id,"no inferred occurrence after a local first wave");
+                    }else{
+                        Check(action==ar::Track&&s.armed.source==name&&
+                              s.Finish(token,s.armed,s.armed.id,true,now,[](Member)->const char*{return nullptr;}),
+                              "matching branch and confirmed member");
+                        mask|=1u<<i;
+                    }
+                });
+                if(!serial&&delay!=absent)publish(trigger+delay);
+                now+=1500;
+            }
+            if(ar::Width(remote,wave)>ar::Width(expected,wave))Check(plan.Push(plan.Next()),"longer host list");
+            if(delay!=absent)publish(now);
+            const auto timer=g.With([&](auto& s){
+                Check(s.schedule==expected&&s.chosenBy==source&&!s.armed.id,"immutable schedule and source");
+                if(expected!=remote)Check(!s.Ready(now)&&!token,"shared final array cannot override mismatch");
+                return s.SelectList(guest,true,!save,now);
+            });
+            Check((timer&~ar::LocalOnly)==expected&&(wave!=1||choice==timer),"timer and next selection");
+            if(out)*out<<' '<<choice<<' '<<token<<' '<<mask<<' '<<timer;
+        }
+        if(out)*out<<'\n';
+        std::ostringstream status;g.Json(status);
+        const auto text=status.str();
+        Check(text.find(expected==ar::Locked?"\"schedule\":1,":"\"schedule\":2,")!=std::string::npos&&
+              text.find(timely?"\"scheduleSource\":\"signed-host\"":"\"scheduleSource\":\"guest-save-timeout\"")
+              !=std::string::npos,"status reports actual guest choice");
+        g.Link(room,39,43,false,100000);
+        Check(g.With([](const auto& s){return !s.schedule&&!s.firstTrigger&&s.chosenBy==ar::Choice::Pending;}),
+              "new attempt resets schedule and clock");
+    }
+    std::puts("PASS r793 Arcade 96 full guest schedules, 0/8/2400/2500/2600 ms or absent, recovery and status");
+    for(bool save:{false,true}){
+        ar::Channel h;h.Link(room,19,12,true,30000);
+        const auto branch=save?ar::Unlocked:ar::Locked;
+        h.With([&](auto& s){
+            Check(s.SelectList(host,true,save,100)==(ar::LocalOnly|branch)&&s.schedule==branch&&
+                  s.chosenBy==ar::Choice::HostSave,"host commits its own save before echo");
+            Check(s.SelectList(host,false,!save,125,true)==(ar::LocalOnly|branch)&&s.plan.branch==branch,
+                  "host gap cannot replace the schedule");
+        });
+        std::ostringstream status;h.Json(status);
+        Check(status.str().find("\"scheduleSource\":\"host-save\"")!=std::string::npos,"host choice status");
+        auto g=Seat(false);
+        Check(g.Receive({room,1,true,false,{},hostEpoch,guestEpoch},100)&&g.GateWave(0,true,true,101),
+              "empty echo cannot hold the first local trigger");
+        Check(g.SelectList(guest,false,save,2600,true)==ar::PendingList&&
+              g.SelectList(guest,false,save,2601,true)==(ar::LocalOnly|branch),"guest deadline survives a link gap");
+        Check(g.Receive({room,2,true,false,{branch},hostEpoch,guestEpoch},2602)&&
+              !g.BeginWave(guest,true,0,4,ar::LocalOnly|branch,2603)&&!g.armed.id,
+              "a matching echo between local choice and Begin cannot promote that wave");
+    }
+    std::puts("PASS r793 Arcade host save before echo, empty decisions, link gaps and late matching proof");
+// A lost Hello can change the link scope twice without advancing the fight.
+    for(bool save:{false,true})for(bool timeout:{false,true}){
+        ar::Channel g;g.Link(room,39,42,false,50000);
+        const auto other=save?ar::Locked:ar::Unlocked;
+        const auto expected=timeout?(save?ar::Unlocked:ar::Locked):other;
+        ar::Plan plan{other};
+        Check(plan.Push(plan.Next()),"scope prefix");
+        auto send=[&](Id scope,Id at){
+            g.Receive(signer,ar::Encode(signer,{room,1,true,false,plan,hostEpoch,{scope,42}}),at);
+        };
+        if(!timeout)send(39,9900);
+        g.With([&](auto& s){
+            Check(s.GateWave(0,true,true,9990),"first trigger before reconnect");
+            const Id tick=timeout?12490:9992;
+            const auto chosen=s.SelectList(guest,true,save,tick,true);
+            Check((chosen&3)==expected&&s.BeginWave(guest,true,0,4,chosen,tick)==(timeout?0:39),
+                  "first list before reconnect");
+        });
+        auto here=guest;
+        g.Link(room,++here.scope,42,false,0);
+        g.With([&](auto& s){
+            Check(!s.peerAt&&!s.plan.branch&&!s.armed.source&&!s.local.count&&
+                  s.SelectList(here,false,save,18000)==(ar::LocalOnly|expected),"lost link keeps only the schedule");
+        });
+        g.Link(room,++here.scope,42,false,50000);
+        send(39,31000);
+        Check(g.With([](auto& s){return !s.peerAt&&!s.seen&&!s.plan.branch;}),"old receipt cannot cross scope");
+        if(timeout)send(here.scope,31100);
+        g.With([&](auto& s){
+            Check(s.schedule==expected&&s.chosenBy==(timeout?ar::Choice::GuestSave:ar::Choice::SignedHost)&&
+                  s.SelectList(here,true,save,31200)==(ar::LocalOnly|expected)&&
+                  !s.BeginWave(here,true,1,4,expected,31200),"same fight cannot restart pairing or switch schedules");
+        });
+        g.Link(room,here.scope,43,false,50000);
+        Check(g.With([](auto& s){return !s.schedule&&!s.firstTrigger&&!s.fallback;}),"separate attempt after reconnect");
+    }
+    ar::Channel pending;pending.Link(room,39,42,false,30000);
+    pending.With([](auto& s){Check(s.GateWave(0,true,true,1000),"start deadline");});
+    pending.Link(room,40,42,false,0);
+    auto offline=guest;++offline.scope;
+    pending.With([&](auto& s){
+        Check(s.SelectList(offline,false,false,3499,true)==ar::PendingList&&
+              s.SelectList(offline,false,false,3500,true)==(ar::Locked|ar::LocalOnly),"scope cannot restart deadline");
+    });
+    std::puts("PASS r793 Arcade reconnect keeps the attempt schedule and deadline, retires old pairing proof");
+}
+
 // The timing replay also feeds the compiled VM test. Each line gives the
 // gate, list decision, token and the exact IDs accepted by the C++ channel.
 inline void Timing(std::ostream* out=nullptr){
@@ -133,7 +303,7 @@ inline void Timing(std::ostream* out=nullptr){
     for(unsigned age:{0u,499u,500u,501u,550u,575u}){
         ar::Channel h,g;
         h.Link(room,19,12,true,30000);g.Link(room,39,42,false,30000);
-        h.With([&](auto& s){s.local=s.plan=prefix;});
+        h.With([&](auto& s){s.local=s.plan=prefix;s.Commit(prefix.branch,ar::Choice::HostSave);});
         g.With([&](auto& s){s.local=prefix;});
         h.SendDue(signer,9800,[&](const auto& wire){g.Receive(signer,wire,9800);});
         auto publish=[&](Id now){
@@ -299,7 +469,8 @@ inline void Timing(std::ostream* out=nullptr){
     for(auto branch:{ar::Locked,ar::Unlocked}){
         const bool local=branch==ar::Locked;
         auto h=Seat(true);
-        Check(!h.SelectList(host,true,!local,100)&&!h.SelectList(host,false,local,101),"no echo, no override");
+        Check(h.SelectList(host,true,!local,100)==(ar::LocalOnly|branch)&&
+              h.SelectList(host,false,local,101)==(ar::LocalOnly|branch),"before echo the host keeps its own save");
         Check(h.Receive({room,1,false,false,{},guestEpoch,hostEpoch},102)&&
               h.Choose(local,103)==branch&&h.fallback&&!h.Start(0,103),"changed save cannot replace agreed branch");
         ar::Channel g;
@@ -345,6 +516,7 @@ inline void Timing(std::ostream* out=nullptr){
         Check(g.With([&](auto& s){return !s.SelectList(next,true,local,4003);}),"new attempt uses its local save");
     }
     std::puts("PASS r793 Arcade agreed list survives fallback and expiry, no early override, pairing or attempt leak");
+    Schedules(out);
 }
 
 inline void Refusals(){
@@ -367,7 +539,7 @@ inline void Refusals(){
         Check(s.plan.count==6&&!s.plan.rows[4].id&&s.plan.rows[5].id,"no ordinal assigned to either refused R1");
     }
     for(unsigned issue=0;issue<5;++issue){
-        auto g=Seat(false);g.peerAt=100;g.plan.branch=ar::Unlocked;g.Start(0,100);
+        auto g=Seat(false);g.peerAt=100;g.plan.branch=ar::Unlocked;g.Commit(g.plan.branch,ar::Choice::SignedHost);g.Start(0,100);
         if(issue==0){
             Check(g.Prepare(39,0,0,r1,0,ar::Witness::Missing,101)==ar::Wait,"wait only before stock call");
             g.peerAt=2600;

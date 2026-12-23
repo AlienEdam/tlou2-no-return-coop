@@ -36,27 +36,33 @@ inline std::uint64_t ArcadeEvent(std::span<const std::uint64_t> a,std::uint64_t 
     const auto cmd=a[0];
     const auto link=channel.Raw();
     const auto room=ArcadeRoom(link,now);
-    const bool selecting=cmd==Select&&a.size()==3&&a[1]==4&&a[2]<=1;
-    if(selecting||(cmd==Begin&&a.size()==4)){
+    const bool firstList=cmd==Select&&a.size()==4&&a[3]==0;
+    const bool selecting=cmd==Select&&(a.size()==3||firstList)&&a[1]==4&&a[2]<=1;
+    const bool gate=cmd==Gate&&a.size()==3;
+    if(selecting||gate||(cmd==Begin&&a.size()==4)){
         auto origin=room;
-        if(!room.scope&&(selecting||link.host)){
-            // Identity alone can recall a list or retire a host attempt, never authorize a birth.
+        if(!room.scope){
+            // Identity alone can keep the current schedule, never authorize a birth.
             const auto scope=scopeVersion.load();
             std::lock_guard guard(native_join::shared.mutex);
             origin={scope,link.hostBoot,link.joinBoot,boss_rooms::Arcade,link.run,link.encounter,link.host,
                     boss_rooms::Boss,native_join::shared.flow.Attempt()};
-            if(selecting){
+            if(selecting||gate||!link.host){
                 const auto place=boss_infected::current.load();
                 if(native_join::practiceProfile||!arcade::installed||
-                   (place.start&&place!=boss_infected::Encounter{origin.node,origin.sub,origin.attempt,origin.run}))return 0;
+                   (place.start&&place!=boss_infected::Encounter{origin.node,origin.sub,origin.attempt,origin.run}))
+                    return gate&&a[2];
             }
         }
-        if(selecting)return arrivals.With([&](State& s){return s.SelectList(origin,room.scope!=0,a[2]!=0,now);});
+        if(gate)return arrivals.With([&](State& s){
+            if(a[1]>2||!s.Matches(origin))return a[2]!=0;
+            return s.GateWave(unsigned(a[1]),a[2]!=0,room.scope!=0,now);
+        });
+        if(selecting)return arrivals.With([&](State& s){return s.SelectList(origin,room.scope!=0,a[2]!=0,now,firstList);});
         return arrivals.With([&](State& s){return s.BeginWave(origin,room.scope!=0,a[1],a[2],a[3],now);});
     }
     const bool current=arrivals.With([&](const State& s){return s.Matches(room);});
     if(!current){
-        if(cmd==Gate&&a.size()==3)return a[2]!=0;
         if((cmd==Before||cmd==Append)&&a.size()>1&&a[1])arrivals.With([&](State& s){
             if(s.scope==a[1]){s.Refuse(a.size()>4?a[4]:s.armed.source,"room closed");s.Stop("room closed");}
         });
@@ -64,9 +70,8 @@ inline std::uint64_t ArcadeEvent(std::span<const std::uint64_t> a,std::uint64_t 
     }
     if(a.size()==3){
         return arrivals.With([&](State& s)->std::uint64_t{
-            if(!s.Matches(room))return cmd==Gate&&a[2];
-            if(cmd==Gate)return a[1]>2?a[2]!=0:s.Trigger(unsigned(a[1]),a[2]!=0,now);
-            s.Stop("invalid mode or branch");return 0;
+            if(s.Matches(room))s.Stop("invalid mode or branch");
+            return 0;
         });
     }
     if((cmd!=Before&&cmd!=Append)||a.size()!=(cmd==Before?5u:7u)||a[1]!=room.scope)return 0;

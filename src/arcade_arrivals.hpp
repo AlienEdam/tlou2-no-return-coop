@@ -13,7 +13,17 @@ constexpr Id Select=Sid("nr-arcade-select"),Gate=Sid("nr-arcade-gate"),Begin=Sid
 inline std::atomic<bool> installed{};
 enum Branch : unsigned {Unknown,Locked,Unlocked};
 // Only the script reply carries this flag. Begin requires an unflagged choice.
-constexpr unsigned LocalOnly=4;
+constexpr unsigned LocalOnly=4,PendingList=3;
+constexpr Id ScheduleWaitMs=2500;
+enum class Choice {Pending,HostSave,SignedHost,GuestSave};
+inline const char* ChosenBy(Choice choice){
+    switch(choice){
+    case Choice::HostSave:return "host-save";
+    case Choice::SignedHost:return "signed-host";
+    case Choice::GuestSave:return "guest-save-timeout";
+    default:return "pending";
+    }
+}
 enum Action : unsigned {Stock,Track,Wait,Skip};
 constexpr unsigned Max=6;
 struct Member {
@@ -117,11 +127,20 @@ struct State {
     bool host{},closed{},fallback{};
     Epoch peerEpoch{};
     Plan plan{},local{};
+    // The wire prefix and the schedule actually running here can differ.
+    Branch schedule{};
+    Choice chosenBy{};
+    Id firstTrigger{};
     Member armed{};
     std::array<const char*,Max> refused{};
     const char* reason{""};
+    void Commit(Branch branch,Choice why){
+        if(!schedule&&branch){schedule=branch;chosenBy=why;}
+    }
     bool Active(Id now)const{return room&&scope&&attempt&&!closed&&now&&now<until;}
-    bool Ready(Id now)const{return Active(now)&&!fallback&&peerAt&&LocalObservationAge(now,peerAt)<1800;}
+    bool Ready(Id now)const{
+        return Active(now)&&!fallback&&peerAt&&(!schedule||schedule==plan.branch)&&LocalObservationAge(now,peerAt)<1800;
+    }
     bool Receive(const Update& u,Id now){
         if(!Active(now)||u.room!=room||u.host==host||u.serial<=seen)return false;
         // Local attempt numbers need not agree. A beacon advertises only
@@ -134,6 +153,11 @@ struct State {
             if((plan.branch&&plan.branch!=u.plan.branch)||u.plan.count<plan.count)return false;
             for(unsigned i=0;i<plan.count;++i)if(plan.rows[i]!=u.plan.rows[i])return false;
             plan=u.plan;
+            // Use the receipt clock. A VM frame may span the deadline, and
+            // a repeat of an on-time decision must not move its arrival time.
+            if(!firstTrigger||LocalObservationAge(now,firstTrigger)<=ScheduleWaitMs)
+                Commit(plan.branch,Choice::SignedHost);
+            if(schedule&&plan.branch&&schedule!=plan.branch)Stop("different schedules");
             if(u.fallback)Stop("host using stock");
         }
         peerEpoch=u.sender;peerAt=now;seen=u.serial;return true;
@@ -146,40 +170,62 @@ struct State {
         const unsigned i=Source(source);
         if(i&&!refused[i])refused[i]=why;
     }
-    // The signed branch belongs to the attempt. Losing permission to pair
-    // does not undo it. Before the peer echo a host choice is only a proposal.
-    Branch Agreed()const{return !closed&&peerAt?plan.branch:Unknown;}
     Branch Choose(bool unlocked,Id now){
-        if(host&&Active(now)&&!fallback){
+        if(host&&Active(now)){
             const auto selected=unlocked?Unlocked:Locked;
-            if(Agreed()&&plan.branch!=selected)Stop("host branch changed");
-            else if(!peerAt||Ready(now))plan.branch=selected;
+            Commit(selected,Choice::HostSave);
+            plan.branch=schedule;
+            if(schedule!=selected)Stop("host branch changed");
         }
-        return Agreed();
+        return closed?Unknown:schedule;
     }
-    // A guest can have different HP, timer and save data. Its transition
-    // follows the host's first result for this wave, never its own threshold.
+    // With an agreed schedule the guest follows the first host result.
+    // A beacon or an empty echo cannot hold the local trigger indefinitely.
     bool Trigger(unsigned wave,bool stock,Id now)const{
-        return host||!Ready(now)||wave>2?stock:plan.Find(wave,0)!=nullptr;
+        return host||!Ready(now)||!plan.branch||wave>2?stock:plan.Find(wave,0)!=nullptr;
+    }
+    bool GateWave(unsigned wave,bool stock,bool current,Id now){
+        const bool go=current?Trigger(wave,stock,now):stock;
+        if(go&&!host&&!closed&&!wave&&!firstTrigger)firstTrigger=now;
+        return go;
     }
     bool Matches(const boss_infected::Room& here)const{
         return here.scope&&scope==here.scope&&attempt==here.attempt&&host==here.hosting&&
                here.node==boss_rooms::Boss&&here.sub==boss_rooms::Arcade&&
                room==Room{here.host,here.guest,here.run,here.encounter};
     }
-    Id SelectList(const boss_infected::Room& here,bool current,bool unlocked,Id now){
-        if(!Matches(here))return Unknown;
-        const auto branch=current?Choose(unlocked,now):Agreed();
-        if(!branch)return Unknown;
+    Id SelectList(const boss_infected::Room& here,bool current,bool unlocked,Id now,bool first=false){
+        if(!Matches(here)||closed)return Unknown;
+        if(host){
+            if(current)Choose(unlocked,now);
+            // A local first wave during a link gap still fixes the host list.
+            if(first&&!schedule){Commit(unlocked?Unlocked:Locked,Choice::HostSave);plan.branch=schedule;}
+        }else if(first&&!schedule){
+            if(!firstTrigger)firstTrigger=now;
+            if(LocalObservationAge(now,firstTrigger)<ScheduleWaitMs)return PendingList;
+            Commit(unlocked?Unlocked:Locked,Choice::GuestSave);
+            if(plan.branch&&schedule!=plan.branch)Stop("different schedules");
+        }
+        if(!schedule)return Unknown;
         // Recovery before Begin must not promote a local-only selection.
-        return current&&Ready(now)?unsigned(branch):(LocalOnly|branch);
+        return current&&Ready(now)?unsigned(schedule):(LocalOnly|schedule);
     }
     Id BeginWave(const boss_infected::Room& here,bool current,Id wave,Id mode,Id selected,Id now){
-        if(!Matches(here))return 0;
+        if(!Matches(here)||closed)return 0;
+        // An unpaired guest start cannot supply a successful occurrence.
+        // Keep its places refused so a later matching host can prove other
+        // sources, but can never bind a repeat to the wrong life.
+        if(chosenBy==Choice::GuestSave&&!fallback&&mode==4&&wave<=2&&
+           (!current||!Ready(now)||selected==(LocalOnly|schedule))){
+            local.branch=schedule;
+            for(auto m=local.Next();m.source&&m.wave==wave;m=local.Next())
+                Complete(m,"wave ran locally");
+            return 0;
+        }
         if(!current){
             // A zero token bypasses both member callbacks. Keep the stop
             // across a temporary Link() gap so the next host update carries it.
-            if(host&&!closed&&wave<=2)Stop("host started without current room");
+            if(host&&wave<=2)Stop("host started without current room");
             return 0;
         }
         if(mode!=4||wave>2){Stop("invalid mode or branch");return 0;}
@@ -189,7 +235,7 @@ struct State {
         return Start(unsigned(wave),now);
     }
     Id Start(unsigned wave,Id now){
-        if(!Ready(now)||!plan.branch||wave>2){Stop("missing branch or agreement");return 0;}
+        if(!Ready(now)||!schedule||wave>2){Stop("missing branch or agreement");return 0;}
         if(!local.branch)local.branch=plan.branch;
         if(local.branch!=plan.branch){Stop("different branch");return 0;}
         return scope;
@@ -241,8 +287,19 @@ public:
     void Link(Room room={},Id scope=0,Id attempt=0,bool host=false,Id until=0,bool closed=false){
         std::lock_guard guard(lock_);auto& s=state_;
         if(!room||!scope||!attempt){s.until=0;return;}
-        if(s.room!=room||s.scope!=scope||s.attempt!=attempt||s.host!=host){
+        if(s.room!=room||s.attempt!=attempt||s.host!=host){
             s={};s.room=room;s.scope=scope;s.attempt=attempt;s.host=host;
+        }else if(s.scope!=scope){
+            // A reconnect changes the receipt scope, not the fight. Discard
+            // every old receipt, reservation and result. Never restart a
+            // partially executed list under a new pairing token.
+            State next{};
+            next.room=room;next.scope=scope;next.attempt=attempt;next.host=host;
+            next.closed=s.closed;next.firstTrigger=s.firstTrigger;
+            next.Commit(s.schedule,s.chosenBy);
+            if(host)next.plan.branch=next.schedule;
+            if(s.fallback||s.local.branch)next.Stop(s.fallback?s.reason:"connection changed during schedule");
+            s=next;
         }
         s.closed|=closed;s.until=until;
     }
@@ -267,7 +324,8 @@ public:
         const auto census=boss_infected::census.Copy();
         out<<",\"arcadeArrivals\":{\"sub\":"<<boss_rooms::Arcade<<",\"scope\":"<<s.scope
            <<",\"run\":"<<s.room.run<<",\"encounter\":"<<s.room.encounter<<",\"attempt\":"<<s.attempt
-           <<",\"branch\":"<<s.plan.branch<<",\"peerTick\":"<<s.peerAt<<",\"refused\":\""<<s.reason<<"\",\"rows\":[";
+           <<",\"branch\":"<<s.plan.branch<<",\"schedule\":"<<s.schedule
+           <<",\"scheduleSource\":\""<<ChosenBy(s.chosenBy)<<"\",\"peerTick\":"<<s.peerAt<<",\"refused\":\""<<s.reason<<"\",\"rows\":[";
         for(unsigned i=0;i<s.local.count;++i){
             const auto& m=s.local.rows[i];
             bool paired=false;

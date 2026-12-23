@@ -1,9 +1,19 @@
 // Included inside scaling_vm. All four slots of the reinforcement owner
 // are verified before any replacement becomes active.
-inline void ArcadeBranch(Code c,unsigned pc,unsigned reg){
+inline void ArcadeBranch(Code c,unsigned pc,unsigned reg,bool first=false){
     const auto branch=c.Redirect(pc);
     c.Mode(30);
-    c.Event(arcade::Select,31,{30,reg});
+    if(first){
+        // Only the first member list can yield. Preserve the save reading
+        // and poll before the array lookup, Begin or any original effect.
+        c.Op(U16,33,0);
+        const auto poll=c.Pc();
+        c.Event(arcade::Select,31,{30,reg,33});
+        c.Op(U16,32,arcade::PendingList);c.Op(Equal,32,31,32);
+        const auto chosen=c.JumpTo(IfNot,32);
+        c.Call(Sid("wait-one-frame"),46,{});c.JumpTo(Branch,0,poll);
+        c.Here(chosen);
+    }else c.Event(arcade::Select,31,{30,reg});
     const auto stock=c.JumpTo(IfNot,31);
     c.Op(U16,32,arcade::Unlocked);c.Op(Equal,reg,31,32);
     // Both replies choose the same array. Keep the original reply in r31 for Begin.
@@ -29,7 +39,7 @@ inline bool ArcadeScript(Code c,Edit edit){
         // select a save-dependent list. The third has one shared array.
         const auto entry=c.Redirect(0);
         c.Op(U16,31,arcade::Unknown);c.Resume(0,entry);
-        ArcadeBranch(c,15,4);ArcadeBranch(c,33,4);
+        ArcadeBranch(c,15,4,true);ArcadeBranch(c,33,4);
         // The field can be reset by npc-died during wait. The local loop
         // index is monotonic and can never read past this original array.
         auto stock=c.Redirect(54);
@@ -38,9 +48,12 @@ inline bool ArcadeScript(Code c,Edit edit){
         c.Mode(30);c.Event(arcade::Begin,20,{21,30,31});
         c.Here(more);c.Resume(54,stock);
         stock=c.Redirect(65);
-        const auto vanilla=c.JumpTo(IfNot,20);
-        c.Op(32,4,1,5);
-        c.Here(vanilla);c.Resume(65,stock);
+        // Also cap an unpaired schedule at its last original. Keep a
+        // stock early exit when the guest has no pairing token.
+        const auto tracked=c.JumpTo(If,20);
+        const auto done=c.JumpTo(IfNot,4);
+        c.Here(tracked);c.Op(32,4,1,5);
+        c.Here(done);c.Resume(65,stock);
 
         // Wait outside the original call. Nothing after it can jump back
         // to spawn-entity, even if the return, append or peer proof fails.
