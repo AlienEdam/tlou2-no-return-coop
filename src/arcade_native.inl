@@ -11,10 +11,6 @@ inline boss_infected::Room ArcadeRoom(const nr_enemy::Link& link,std::uint64_t n
        !encounter_outcome::journal.OpenForBirths(link.run,place.sub,place.attempt))return {};
     return {scope,link.hostBoot,link.joinBoot,place.sub,link.run,link.encounter,link.host,place.node,place.attempt};
 }
-inline bool ArcadeMatches(const arcade::State& s,const boss_infected::Room& room){
-    return room.scope&&s.scope==room.scope&&s.attempt==room.attempt&&s.host==room.hosting&&
-           s.room==arcade::Room{room.host,room.guest,room.run,room.encounter};
-}
 inline const char* ArcadeBody(void* context,const boss_infected::Room& room,boss_infected::Row& row){
     namespace mem=native_join::native;
     const auto id=row.body.id;
@@ -38,8 +34,20 @@ inline const char* ArcadeBody(void* context,const boss_infected::Room& room,boss
 inline std::uint64_t ArcadeEvent(std::span<const std::uint64_t> a,std::uint64_t now,void* context){
     using namespace arcade;
     const auto cmd=a[0];
-    const auto room=ArcadeRoom(channel.Raw(),now);
-    const bool current=arrivals.With([&](const State& s){return ArcadeMatches(s,room);});
+    const auto link=channel.Raw();
+    const auto room=ArcadeRoom(link,now);
+    if(cmd==Begin&&a.size()==4){
+        auto origin=room;
+        if(!room.scope&&link.host){
+            // Identity alone may retire this host attempt, never authorize a birth.
+            const auto scope=scopeVersion.load();
+            std::lock_guard guard(native_join::shared.mutex);
+            origin={scope,link.hostBoot,link.joinBoot,boss_rooms::Arcade,link.run,link.encounter,true,
+                    boss_rooms::Boss,native_join::shared.flow.Attempt()};
+        }
+        return arrivals.With([&](State& s){return s.BeginWave(origin,room.scope!=0,a[1],a[2],a[3],now);});
+    }
+    const bool current=arrivals.With([&](const State& s){return s.Matches(room);});
     if(!current){
         if(cmd==Gate&&a.size()==3)return a[2]!=0;
         if((cmd==Before||cmd==Append)&&a.size()>1&&a[1])arrivals.With([&](State& s){
@@ -49,16 +57,15 @@ inline std::uint64_t ArcadeEvent(std::span<const std::uint64_t> a,std::uint64_t 
     }
     if(a.size()==3){
         return arrivals.With([&](State& s)->std::uint64_t{
-            if(!ArcadeMatches(s,room))return cmd==Gate&&a[2];
+            if(!s.Matches(room))return cmd==Gate&&a[2];
             if(cmd==Gate)return a[1]>2?a[2]!=0:s.Trigger(unsigned(a[1]),a[2]!=0,now);
             if(cmd==Select&&a[1]==4&&a[2]<=1)return s.Choose(a[2]!=0,now);
-            if(cmd==Begin&&a[1]<=2&&a[2]==4)return s.Start(unsigned(a[1]),now);
             s.Stop("invalid mode or branch");return 0;
         });
     }
     if((cmd!=Before&&cmd!=Append)||a.size()!=(cmd==Before?5u:7u)||a[1]!=room.scope)return 0;
     if(a[2]>2||a[3]>1){
-        arrivals.With([&](State& s){if(ArcadeMatches(s,room)){s.Refuse(a[4],"bad index");s.Stop("bad index");}});
+        arrivals.With([&](State& s){if(s.Matches(room)){s.Refuse(a[4],"bad index");s.Stop("bad index");}});
         return 0;
     }
     const auto source=a[4];
@@ -69,12 +76,12 @@ inline std::uint64_t ArcadeEvent(std::span<const std::uint64_t> a,std::uint64_t 
         Member m{source,wave,index,ordinal,boss_infected::ScriptId(source,key.occurrence)};
         const auto witness=room.hosting?Witness::Missing:HostLife(book,{room.host,room.guest,room.run,room.encounter},m,now);
         return arrivals.With([&](State& s){
-            return ArcadeMatches(s,room)?s.Prepare(a[1],wave,index,source,ordinal,witness,now):Stock;
+            return s.Matches(room)?s.Prepare(a[1],wave,index,source,ordinal,witness,now):Stock;
         });
     }
     std::lock_guard guard(spawnCalls);
     const auto m=arrivals.With([&](State& s){
-        if(!ArcadeMatches(s,room))return Member{};
+        if(!s.Matches(room))return Member{};
         if(s.armed.source!=source||s.armed.wave!=wave||s.armed.index!=index){
             s.Refuse(source,"different return");s.Stop("different return");return Member{};
         }
@@ -86,7 +93,7 @@ inline std::uint64_t ArcadeEvent(std::span<const std::uint64_t> a,std::uint64_t 
     const auto tick=GetTickCount64();
     const bool live=ArcadeRoom(channel.Raw(),tick)==room;
     const bool accepted=arrivals.With([&](State& s){
-        if(!ArcadeMatches(s,room))return false;
+        if(!s.Matches(room))return false;
         return s.Finish(a[1],m,a[5],a[6]==1,tick,[&](Member result)->const char*{
             if(!live)return "room changed";
             if(failure)return failure;

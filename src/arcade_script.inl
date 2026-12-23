@@ -21,13 +21,17 @@ inline bool ArcadeScript(Code c,Edit edit){
     }else if(edit==Edit::ArcadeMembers){
         if(c.body.size()!=173||c.pool.size()!=24||c.pool[12]!=Sid("spawn-entity")||
            c.pool[17]!=Sid("darray-append")||c.pool[21]!=Sid("wait"))return false;
+        // r31 stays local to this invocation. Only the first two waves
+        // select a save-dependent list. The third has one shared array.
+        const auto entry=c.Redirect(0);
+        c.Op(U16,31,arcade::Unknown);c.Resume(0,entry);
         ArcadeBranch(c,15,4);ArcadeBranch(c,33,4);
         // The field can be reset by npc-died during wait. The local loop
         // index is monotonic and can never read past this original array.
         auto stock=c.Redirect(54);
         const auto more=c.JumpTo(If,1);
         c.Field("get-int32","wave-count",21);
-        c.Mode(30);c.Event(arcade::Begin,20,{21,30});
+        c.Mode(30);c.Event(arcade::Begin,20,{21,30,31});
         c.Here(more);c.Resume(54,stock);
         stock=c.Redirect(65);
         const auto vanilla=c.JumpTo(IfNot,20);

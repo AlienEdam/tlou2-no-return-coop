@@ -1,5 +1,6 @@
 #pragma once
 #include "theater_arrivals.hpp"
+#include "local_observation_time.hpp"
 
 namespace standalone::arcade {
 using boss_infected::Id;
@@ -118,7 +119,7 @@ struct State {
     std::array<const char*,Max> refused{};
     const char* reason{""};
     bool Active(Id now)const{return room&&scope&&attempt&&!closed&&now&&now<until;}
-    bool Ready(Id now)const{return Active(now)&&!fallback&&peerAt&&now>=peerAt&&now-peerAt<1800;}
+    bool Ready(Id now)const{return Active(now)&&!fallback&&peerAt&&LocalObservationAge(now,peerAt)<1800;}
     bool Receive(const Update& u,Id now){
         if(!Active(now)||u.room!=room||u.host==host||u.serial<=seen)return false;
         // Local attempt numbers need not agree. A beacon advertises only
@@ -156,6 +157,25 @@ struct State {
     // follows the host's first result for this wave, never its own threshold.
     bool Trigger(unsigned wave,bool stock,Id now)const{
         return host||!Ready(now)||wave>2?stock:plan.Find(wave,0)!=nullptr;
+    }
+    bool Matches(const boss_infected::Room& here)const{
+        return here.scope&&scope==here.scope&&attempt==here.attempt&&host==here.hosting&&
+               here.node==boss_rooms::Boss&&here.sub==boss_rooms::Arcade&&
+               room==Room{here.host,here.guest,here.run,here.encounter};
+    }
+    Id BeginWave(const boss_infected::Room& here,bool current,Id wave,Id mode,Id selected,Id now){
+        if(!Matches(here))return 0;
+        if(!current){
+            // A zero token bypasses both member callbacks. Keep the stop
+            // across a temporary Link() gap so the next host update carries it.
+            if(host&&!closed&&wave<=2)Stop("host started without current room");
+            return 0;
+        }
+        if(mode!=4||wave>2){Stop("invalid mode or branch");return 0;}
+        // The script carries the exact Select reply used to choose its array.
+        // A later receipt cannot promote a stock or conflicting list to tracked.
+        if(wave<2&&(!selected||selected!=plan.branch)){Stop("unconfirmed list");return 0;}
+        return Start(unsigned(wave),now);
     }
     Id Start(unsigned wave,Id now){
         if(!Ready(now)||!plan.branch||wave>2){Stop("missing branch or agreement");return 0;}

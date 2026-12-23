@@ -116,6 +116,121 @@ inline void Protocol(){
     Check(receiver.With([](auto& s){return !s.Ready(211)&&!s.plan.branch;}),"same boots, run and epoch but stale local attempt");
     std::puts("PASS r793 Arcade opposite saves, signed five and six member schedules, retries, order, room and closure");
 }
+// The timing replay also feeds the compiled VM test. Each line gives the
+// gate, list decision, token and the exact IDs accepted by the C++ channel.
+inline void Timing(std::ostream* out=nullptr){
+    ej::Digest key{};key[0]=11;ej::Signer signer(key);
+    auto commit=[](ar::State& s,Id token,Id now){
+        const auto m=s.local.Next();
+        Check(m.source&&s.Prepare(token,m.wave,m.index,m.source,m.occurrence,ar::Witness::Live,now)==ar::Track&&
+              s.Finish(token,m,m.id,true,now,[](Member)->const char*{return nullptr;}),"timed member and append");
+        return m.id;
+    };
+    ar::Plan prefix{ar::Unlocked};
+    for(unsigned i=0;i<4;++i)Check(prefix.Push(prefix.Next()),"two completed waves");
+    // Zero is the no-start control. The guest's own threshold is true for
+    // ten seconds while fresh host updates still report just the four rows.
+    for(unsigned age:{0u,499u,500u,501u,550u,575u}){
+        ar::Channel h,g;
+        h.Link(room,19,12,true,30000);g.Link(room,39,42,false,30000);
+        h.With([&](auto& s){s.local=s.plan=prefix;});
+        g.With([&](auto& s){s.local=prefix;});
+        h.SendDue(signer,9800,[&](const auto& wire){g.Receive(signer,wire,9800);});
+        auto publish=[&](Id now){
+            g.SendDue(signer,now,[&](const auto& wire){h.Receive(signer,wire,now);});
+            h.SendDue(signer,now,[&](const auto& wire){g.Receive(signer,wire,now);});
+            Check(h.With([&](const auto& s){return s.peerAt==now;}),"signed guest refresh");
+            Check(g.With([&](const auto& s){return s.peerAt==now;}),"signed update accepted");
+        };
+        publish(10000);
+        const nr_enemy::Link link{room.host,room.guest,6,1,10000,true,true,true};
+        const Id tick=10000+age;
+        const bool current=link.Fresh(tick),stock=age>500;
+        Check(h.With([&](const auto& s){return !s.Trigger(2,false,tick)&&!s.fallback;}),"timer still holds host");
+        Check(!g.With([&](const auto& s){return s.Trigger(2,true,tick);}),"guest cannot open the final wave early");
+        if(!age){
+            for(unsigned i=0;i<=600;++i){
+                const Id now=10600+i*1000/60;
+                if(i%6==0)publish(now);
+                Check(g.With([&](const auto& s){return s.Ready(now)&&!s.Trigger(2,true,now);}),"still waiting for host timer");
+            }
+            continue;
+        }
+        Check(h.With([&](const auto& s){return s.Trigger(2,true,tick);}),"host starts at 40 percent");
+        if(age==575)h.Link(); // Room withdrawn between the gate and Begin.
+        const auto ht=h.With([&](auto& s){return s.BeginWave(host,current,2,4,ar::Unknown,tick);});
+        Check(ht==(stock?0u:19u),"link age at Begin selects tracked or local wave");
+        Id first{},second{};
+        if(ht)first=h.With([&](auto& s){return commit(s,ht,tick);});
+        h.Link();h.Link(room,19,12,true,30000);
+        publish(10600);
+        const bool go=g.With([&](const auto& s){
+            Check(s.fallback==stock&&s.plan.count==(stock?4u:5u),"published first result or durable fallback");
+            return s.Trigger(2,true,10600);
+        });
+        Check(go,"guest released on first recovered packet");
+        const auto gt=g.With([](auto& s){return s.BeginWave(guest,true,2,4,ar::Unknown,10600);});
+        Check(gt==(stock?0u:39u),"guest follows host fallback");
+        if(gt)Check(g.With([&](auto& s){return commit(s,gt,10600);})==first,"second Runner 1");
+        if(ht)second=h.With([&](auto& s){return commit(s,ht,tick+1500);});
+        publish(12100);
+        if(gt)Check(g.With([&](auto& s){return commit(s,gt,12100);})==second,"final Shambler");
+        Check(g.With([&](const auto& s){return s.fallback==stock&&s.plan.count==(stock?4u:6u);}),"same-attempt retry");
+        if(out)*out<<"B1 "<<age<<' '<<ht<<' '<<go<<' '<<gt<<' '<<first<<' '<<second<<'\n';
+        h.Link(room,19,13,true,30000);
+        Check(h.With([](auto& s){return !s.BeginWave(host,false,2,4,0,12200)&&!s.fallback&&!s.plan.count;}),
+              "old Begin cannot stop a new attempt");
+    }
+    for(unsigned change=0;change<8;++change){
+        auto here=host;auto s=Seat(true);
+        switch(change){
+        case 0:++here.scope;break;case 1:++here.attempt;break;case 2:++here.host;break;case 3:++here.guest;break;
+        case 4:++here.run;break;case 5:++here.encounter;break;case 6:here.hosting=false;break;default:here.sub=br::Theater;
+        }
+        Check(!s.BeginWave(here,false,2,4,0,10550)&&!s.fallback,"unrelated local start");
+    }
+    std::puts("PASS r793 Arcade final wave at 499/500/501/550/575 ms, signed fallback, attempt isolation and 601 timer holds");
+
+    for(auto branch:{ar::Locked,ar::Unlocked})for(bool local:{false,true})for(unsigned advance:{0u,1u,16u,32u}){
+        ar::Channel g;g.Link(room,39,42,false,30000);
+        ar::Plan plan{branch};
+        Check(plan.Push(plan.Next()),"first host result");
+        Id serial{};
+        auto update=[&](Id at){
+            const auto wire=ar::Encode(signer,{room,++serial,true,false,plan,hostEpoch,guestEpoch});
+            g.Receive(signer,wire,at);
+            Check(g.With([&](const auto& s){return s.seen==serial&&s.peerAt==at;}),"newer signed prefix");
+        };
+        update(10000);
+        const bool go=g.With([](const auto& s){return s.Trigger(0,false,10099);});
+        const Id sampled=10100,received=sampled+advance;
+        update(received); // Worker posts after the clock read, before Select takes the lock.
+        const auto selected=g.With([&](auto& s){return s.Choose(local,sampled);});
+        Check(go&&selected==branch,"list uses the locked snapshot");
+        update(received+1); // Another copy cannot change the array already selected.
+        const auto token=g.With([&](auto& s){return s.BeginWave(guest,true,0,4,selected,received+1);});
+        Check(token==39,"Begin accepts the same decision");
+        const Id first=g.With([&](auto& s){return commit(s,token,received+1);});
+        Id second{};
+        if(branch==ar::Unlocked){
+            Check(plan.Push(plan.Next()),"Runner 2 result during wait");
+            update(received+1500);
+            second=g.With([&](auto& s){return commit(s,token,received+1501);});
+        }
+        Check(g.With([&](const auto& s){return !s.fallback&&s.local.count==plan.count&&s.local.rows==plan.rows&&
+              s.Ready(s.peerAt+1799)&&!s.Ready(s.peerAt+1800);}),"exact list and original expiry");
+        if(out)*out<<"B2 "<<(branch==ar::Unlocked)<<' '<<local<<' '<<advance<<' '<<go<<' '<<selected<<' '
+                   <<token<<' '<<first<<' '<<second<<'\n';
+        for(unsigned wave:{0u,1u})for(auto prior:{ar::Unknown,branch==ar::Locked?ar::Unlocked:ar::Locked}){
+            auto s=Seat(false);
+            Check(s.Receive({room,1,true,false,plan,hostEpoch,guestEpoch},received)&&
+                  !s.BeginWave(guest,true,wave,4,prior,received)&&s.fallback&&!s.local.branch,
+                  "a later agreement cannot adopt a missing or different list");
+        }
+    }
+    std::puts("PASS r793 Arcade 16 save and receipt orders at 0/1/16/32 ms, bound list and Begin, short list and expiry");
+}
+
 inline void Refusals(){
     for(unsigned issue=0;issue<6;++issue){
         auto s=Seat(true);s.peerAt=100;s.Choose(true,100);s.Start(0,101);
@@ -254,5 +369,5 @@ inline void InvalidBodies(){
     }
     std::puts("PASS r793 Arcade class, descriptor, faction, ambiguity, capacity and body refusals");
 }
-inline void Run(){Table();Protocol();Refusals();Replay();InvalidBodies();}
+inline void Run(){Table();Protocol();Timing();Refusals();Replay();InvalidBodies();}
 }

@@ -2,6 +2,7 @@
 from collections import Counter
 import operator
 from pathlib import Path
+import subprocess
 import sys
 
 from test_encounter_scaling_vm import Vm, program, sid
@@ -54,7 +55,8 @@ class Arcade(Vm):
                 assert a[0] == self.fields[WAVE]
                 return self.released if self.guest and self.active else a[1]
             if cmd == sid("nr-arcade-begin"):
-                assert a == [self.fields[WAVE], 4]
+                choice = 1 + self.host if self.active and self.fields[WAVE] < 2 else 0
+                assert a == [self.fields[WAVE], 4, choice]
                 return 39 if self.active else 0
             if cmd == sid("nr-arcade-before"):
                 token, wave, index, source = a
@@ -128,7 +130,87 @@ class Arcade(Vm):
         return super().call(name, args)
 
 
-def check(directory):
+class TimedArcade(Arcade):
+    """Replay C++ decisions. Only the retail VM calls and body observations are simulated."""
+
+    def __init__(self, wave, host, local, guest, go, selected, token, first, second):
+        super().__init__(local, host, guest, bool(token), False, None)
+        self.fields[WAVE] = wave
+        self.go, self.selected, self.token = go, selected, token
+        self.results = [entity for entity in (first, second) if entity]
+        self.events = []
+        if wave == 2:
+            self.ordinals[sid(R1)] = 1
+
+    def call(self, name, args):
+        if name == sid("send-event"):
+            cmd, *a = args
+            wave = self.fields[WAVE]
+            if cmd == sid("nr-arcade-gate"):
+                assert a == [wave, not self.timer and self.percent <= self.floats[THRESHOLD]]
+                return self.go if self.guest else a[1]
+            self.events.append(cmd)
+            if cmd == sid("nr-arcade-select"):
+                assert wave == 0 and a == [4, self.local]
+                return self.selected
+            if cmd == sid("nr-arcade-begin"):
+                assert a == [wave, 4, self.selected]
+                return self.token
+            assert a[:2] == [self.token, wave] and self.token
+            index, source = a[2:4]
+            assert index == len(self.recorded) and source == sid(LISTS[self.host][wave][index])
+            if cmd == sid("nr-arcade-before"):
+                assert len(a) == 4 and self.results[index]
+                return 1
+            assert cmd == sid("nr-arcade-append") and a[4:] == [self.results[index], 1]
+            self.recorded.append(a[4])
+            return 1
+        return super().call(name, args)
+
+    def replay(self, trigger, loop):
+        wave = self.fields[WAVE]
+        self.floats[THRESHOLD] = self.percent = .4 if wave == 2 else .95
+        if not self.guest:
+            self.timer = True
+            self.run(trigger, 0)
+            assert not self.transitions
+        self.timer = self.guest and wave == 0
+        self.run(trigger, 0)
+        assert self.transitions == 1
+        self.reg[31] = 99  # No save lookup in wave three.
+        self.run(loop, 0)
+        expected = []
+        events = ["select", "begin"] if wave == 0 else ["begin"]
+        for source in LISTS[self.host][wave]:
+            entity = sid(f"{source}-{int(wave == 2 and source == R1)}")
+            expected.extend([("spawn", sid(source), entity), ("drop", entity),
+                             ("zone", entity), ("append", entity), ("wait", 1.5)])
+            if self.token:
+                events.extend(["before", "append"])
+        assert self.events == [sid("nr-arcade-" + event) for event in events]
+        assert self.calls == expected and self.recorded == self.results
+        assert self.arrays[LIVE] == [row[2] for row in expected if row[0] == "spawn"]
+
+
+def timing(executable, trigger, loop):
+    output = subprocess.check_output([executable, "arcade-timing"], text=True)
+    ages, orders = [], []
+    for line in output.splitlines():
+        if line.startswith("B1 "):
+            age, host_token, go, guest_token, first, second = map(int, line.split()[1:])
+            ages.append(age)
+            for guest, token in ((False, host_token), (True, guest_token)):
+                TimedArcade(2, 1, 1, guest, go, 0, token, first, second).replay(trigger, loop)
+        elif line.startswith("B2 "):
+            host, local, delta, go, choice, token, first, second = map(int, line.split()[1:])
+            orders.append((host, local, delta))
+            TimedArcade(0, host, local, True, go, choice, token, first, second).replay(trigger, loop)
+    assert ages == [499, 500, 501, 550, 575]
+    assert orders == [(h, g, d) for h in (0, 1) for g in (0, 1) for d in (0, 1, 16, 32)]
+    print("PASS r793 Arcade 10 final-wave and 16 first-wave VM replays with C++ replies and exact side effects")
+
+
+def check(directory, executable=None):
     select, trigger, loop, timer = [
         program(directory / f"ss-t2r-flo-arcade-bloater-fight-reinforcements-{i}.bin")
         for i in (26, 27, 28, 29)]
@@ -178,7 +260,8 @@ def check(directory):
                     assert v.frames == (sum(counts.values()) if guest else 0)
                     cases += 1
     print(f"PASS r793 Arcade {cases} compiled VM cases, thresholds, timers, opposite saves, death during wait and stock calls")
+    timing(executable or Path(__file__).resolve().parents[1] / "build/standalone-tests.exe", trigger, loop)
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]))
+    check(Path(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else None)
