@@ -1069,7 +1069,10 @@ inline void Script(void* context,std::uint64_t now,bool held) {
         }
         const auto current=enemies::CurrentLink();
         if(!current.host&&l.Same(current)&&current.Fresh(now)&&native::Seat(0)==seat){
-            if(ObserveAction(copies,scope,seat,view,action.move,action.attacker,action.defender,now)){
+            Fight opened{};
+            const bool attacking=ObserveAction(copies,scope,seat,view,action.move,action.attacker,action.defender,now,&opened);
+            if(opened)enemies::host_root::LocalFight(enemies::scopeVersion.load(),opened);
+            if(attacking){
                 const auto fight=copies.CurrentFight(scope,seat,now);
                 bool nativeDebit{};
                 if(copies.ResolveFinish(scope,fight,native::game,now,channel,&nativeDebit))++lateFinishMatched;

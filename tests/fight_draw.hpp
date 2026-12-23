@@ -60,7 +60,9 @@ struct Scene {
             else window.End(map.scope,phase.episode);
         }else if(observer==Local){
             const auto a=defending?map.id:phase.playerId,b=defending?phase.playerId:map.id;
-            gc::ObserveAction(copies,room,player.handle,row,live?phase.name:0,a,b,now);
+            gc::Fight opened{};
+            gc::ObserveAction(copies,room,player.handle,row,live?phase.name:0,a,b,now,&opened);
+            if(opened)root::LocalEdge(s,opened);
             Check(bool(copies.CurrentFight(room,player.handle,now,true))==live,"local fight sampling");
         }else{
             pm::Local local{};local.scope=room;local.version=map.scope;
@@ -74,12 +76,13 @@ struct Scene {
             pm::channel.Observe(local);
         }
     }
-void Sample(const dir::Observation& sample){
-        root::PhysicalEdges(map.scope,action,sample,now,[&](dir::Target t,dir::Binding binding,bool start){
+    void Sample(const dir::Observation& sample){
+        root::PhysicalEdges(map.scope,action,sample,now,[&](dir::Target t,dir::Binding binding,bool start,const root::PairWriter* nativeWriter){
             const auto& b=s.body;
             if(t.guestId==b.key.id&&t.hostId==b.peer&&t.occurrence==b.key.occurrence&&
-               t.spawner==b.key.spawner&&binding.generation==b.generation)
-                root::PhysicalEdge(s,start,now*1000);
+               t.spawner==b.key.spawner&&binding.generation==b.generation&&
+               (!binding.handle||binding.handle==b.handle)&&(!binding.book||binding.book==b.key.book))
+                root::PhysicalEdge(s,start,now*1000,sample.actors,nativeWriter);
         });
         action.Sample(sample,now);
     }

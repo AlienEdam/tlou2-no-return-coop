@@ -39,7 +39,10 @@ struct RootReturn {
 struct PairSource {
     const char* writer{};
     Time action{},generation{},instance{};
-    bool verified{},defending{};
+    bool verified{},defending{},otherPlayer{};
+    Time claim{},episode{},move{};
+    pair_direction::Performers actors{};
+    host_timing::PairWriter authority{};
     PairSource(const char* name=nullptr,Time id=0,Time gen=0,Time object=0):
         writer(name),action(id),generation(gen),instance(object){}
 };
@@ -352,20 +355,72 @@ inline constexpr char VisualOwner[]="visual phase";
 inline constexpr char DefenseOwner[]="defense phase";
 inline constexpr char ParticipantOwner[]="native participant";
 inline constexpr char NativeSigned[]="native signed action";
-// Keep allocation checks at the owner, outside the pose cache. Local action
-// numbers and visual episodes are private to their respective observers.
+// An observer can change while the same guest controller is still writing.
+// Keep the writer on the displayed pose. Use the live proposal only as proof
+// that two observations describe that same writer, never as a movement grant.
+using PairWriter=host_timing::PairWriter;
+using PairTarget=pair_direction::Target;
+inline bool ControllerOwner(const PairSource& a){return !a.writer||a.writer==ParticipantOwner;}
+inline bool WindowOwner(const PairSource& a){
+    return a.writer==VisualOwner||a.writer==DefenseOwner||(a.writer==PairedProtection&&a.episode);
+}
+inline PairWriter Writer(const PairSource& a){
+    if(ControllerOwner(a))return {PairWriter::Controller,a.action,a.generation,a.instance};
+    if(WindowOwner(a))return {a.defending?PairWriter::Defense:PairWriter::Visual,a.action};
+    if(a.writer==Directing)return {PairWriter::Directed,a.action};
+    if(a.writer==ByEnemy)return {PairWriter::Partner,a.action};
+    if(a.writer==GrabRoot)return {PairWriter::Grab,a.action};
+    if(a.writer==PairedProtection)return {PairWriter::Joint,a.action};
+    return {PairWriter::Signed,a.action,a.generation,a.instance};
+}
+inline pair_direction::Performers Participants(const r97_melee::VisualPhase& phase){
+    return {phase.enemyActor,phase.playerActor,phase.playerId,phase.playerGeneration,phase.name};
+}
+inline void IdentifyPair(PairSource& source,const Body& b,const Map& m,Time now){
+    const auto proposal=pair_direction::channel.Current(m.scope).proposal;
+    if(!proposal.Matches(m,b.key.book,now)||source.defending)return;
+    if(ControllerOwner(source)&&(!source.action||!proposal.actors.Controls({source.instance,source.generation})))return;
+    if(WindowOwner(source)&&!proposal.actors.SamePair(source.actors))return;
+    if(source.writer==Directing&&source.action!=proposal.number)return;
+    source.claim=proposal.number;source.actors=proposal.actors;source.verified=true;
+}
 template<class Action> PairSource ControllerSource(const Body& b,const Map& m,Time now,const char* writer,const Action& action){
     PairSource source{writer,action.slot,action.generation,action.instance};
-    if(!b.human&&action.slot&&action.instance&&action.generation){
-        const auto proposal=pair_direction::channel.Current(m.scope).proposal;
-        source.verified=proposal.Matches(m,b.key.book,now)&&proposal.actors.Controls({action.instance,action.generation});
-    }
+    if constexpr(requires{action.otherPlayer;})source.otherPlayer=action.otherPlayer;
+    if constexpr(requires{action.name;})source.move=action.name;
+    else source.move=action.move;
+    if(!b.human&&!source.otherPlayer)IdentifyPair(source,b,m,now);
     return source;
+}
+inline PairSource WindowSource(const Body& b,const Map& m,Time now,const char* writer,const r97_melee::VisualPhase& phase,bool defense){
+    PairSource a{writer,phase.episode};
+    a.episode=phase.episode;a.defending=defense;a.actors=Participants(phase);
+    IdentifyPair(a,b,m,now);
+    return a;
+}
+inline bool SameWriter(const PairSource& a,const PairSource& b){
+    if(a.defending!=b.defending||a.otherPlayer!=b.otherPlayer)return false;
+    if(a.claim&&b.claim&&a.claim!=b.claim)return false;
+    if(a.actors.player&&b.actors.player&&!a.actors.SamePair(b.actors))return false;
+    if(a.verified&&b.verified&&(a.actors.playerAction!=b.actors.playerAction||
+       a.actors.enemyAction!=b.actors.enemyAction))return false;
+    if(ControllerOwner(b)&&a.authority.kind==PairWriter::Controller&&a.authority.slot&&
+       a.authority!=Writer(b))return false;
+    if(Writer(a)==Writer(b))return true;
+    if(ControllerOwner(a)&&ControllerOwner(b))return false;
+    const auto aliases=[](const PairSource& p){return ControllerOwner(p)||WindowOwner(p)||p.writer==Directing;};
+    if(!aliases(a)||!aliases(b)||a.defending)return false;
+    // A visual poll or an approval can be the first proof for a native
+    // controller. Conversely a native fallback must still verify that slot.
+    if(ControllerOwner(a))return b.verified&&b.actors.Controls({a.instance,a.generation});
+    if(ControllerOwner(b))return b.verified&&a.claim==b.claim;
+    if(a.claim&&a.claim==b.claim)return true;
+    return WindowOwner(a)&&b.writer==Directing&&b.verified&&a.actors.SamePair(b.actors);
 }
 // Inspect has verified the living body. Keep the existing owner priority.
 inline std::optional<Owner> Observed(const Body& b,const Map& m,Time now,PairSource* source){
-    const auto protect=[&](const char* reason,Time action=0,bool defending=false){
-        if(source){*source={reason,action};source->defending=defending;}
+    const auto protect=[&](const char* reason,Time action=0){
+        if(source)*source={reason,action};
         return Owner::Signed;
     };
     const auto owns=[&](const auto& window,r97_melee::VisualPhase& phase){
@@ -373,49 +428,52 @@ inline std::optional<Owner> Observed(const Body& b,const Map& m,Time now,PairSou
             phase.enemyGeneration==m.generation&&phase.hostId==m.peerId&&phase.guestId==m.id&&
             phase.spawner==m.spawner&&phase.ordinal==m.occurrence;
     };
-    if(const auto claim=pair_direction::GuestRoot(m,now))return protect(Directing,claim);
+    if(const auto claim=pair_direction::GuestRoot(m,now)){
+        if(source){*source={Directing,claim};IdentifyPair(*source,b,m,now);}
+        return Owner::Signed;
+    }
     if(b.human&&!LegacyHuman(b)&&r97_melee::Owns(m.scope,m.id,now))return protect("human melee ownership");
     if(const auto lease=bystander::Enemy(m.actor))return protect(ByEnemy,lease->action);
     if(playback_options::Holds(m.actor,now))return protect("playback hold");
+    const auto window=[&](const char* writer,const r97_melee::VisualPhase& phase,bool defending){
+        if(source)*source=WindowSource(b,m,now,writer,phase,defending);
+        return Owner::Signed;
+    };
     Time action{};
     paired_melee::Confirmation proof{};
     if(paired_melee::channel.Protect(m,now,&action,&proof))
-        return protect(PairedProtection,proof.phase.episode?proof.phase.episode:action,proof.defending);
+        return proof.phase.episode?window(PairedProtection,proof.phase,proof.defending):protect(PairedProtection,action);
     if(r97_melee::OwnsGrabRoot(m.scope,m.id,m.actor,m.generation,now,&action))return protect(GrabRoot,action);
     r97_melee::VisualPhase phase{};
-    if(owns(r97_melee::visual,phase))return protect(VisualOwner,phase.episode);
-    if(owns(r97_melee::defense,phase))return protect(DefenseOwner,phase.episode,true);
+    if(owns(r97_melee::visual,phase))return window(VisualOwner,phase,false);
+    if(owns(r97_melee::defense,phase))return window(DefenseOwner,phase,true);
     return {};
 }
-// A local exit can precede the next visual poll. Keep its release time even
-// if the stale window is still protecting the root. A new start cancels the
-// return immediately, including when both edges occur between two renders.
-inline void StartAfterRelease(State& s){
-    if(!s.timed.pair.released&&!s.timed.handback.directed)return;
+// A new owner also revokes a selection already handed to a movement writer.
+// This applies while held, after release and after the first successful write.
+inline void NewPair(State& s){
+    const auto& p=s.timed.pair;
+    if(!p.held&&!p.released&&!s.timed.handback.directed)return;
     s.timed.DiscardPair();s.pairOwner={};s.returnWriter=nullptr;s.timedFrame=false;
     ++s.render.serial;
 }
 inline void Release(State& s,Time us){
     if(!s.timed.pair.held)return;
-    s.timed.ReleasePair(us);s.returnWriter=nullptr;++s.render.serial;
-}
-inline bool WindowOwner(const PairSource& source){
-    return source.writer==VisualOwner||source.writer==DefenseOwner||source.writer==PairedProtection;
+    s.timed.ReleasePair(us,s.pairOwner.authority);s.returnWriter=nullptr;++s.render.serial;
 }
 inline void WindowEdge(State& s,const r97_melee::VisualPhase& phase,bool defense,bool opening,Time now,Time us){
-    if(opening){StartAfterRelease(s);return;}
-    if(!WindowOwner(s.pairOwner)||s.pairOwner.defending!=defense)return;
-    // The visual query is independent of the two physical role tracks.
-    // A missed query cannot end a pair that is still physically verified.
-    if(!defense){
-        const auto live=pair_direction::channel.Current(phase.scope).proposal;
-        const auto& b=s.body;
-        const Map m{phase.enemyActor,b.key.id,0,b.key.spawner,b.scope,b.generation,b.key.occurrence,b.peer,b.handle};
-        if(live.Matches(m,b.key.book,now))return;
+    const auto& b=s.body;
+    const Map m{phase.enemyActor,b.key.id,0,b.key.spawner,b.scope,b.generation,b.key.occurrence,b.peer,b.handle};
+    const auto window=WindowSource(b,m,now,defense?DefenseOwner:VisualOwner,phase,defense);
+    if(opening){
+        if(!s.timed.pair.held||!SameWriter(s.pairOwner,window))NewPair(s);
+        return;
     }
+    if(!WindowOwner(s.pairOwner)||s.pairOwner.defending!=defense||s.pairOwner.action!=phase.episode)return;
+    // Losing the visual query alone cannot end a verified physical pair.
+    if(window.verified&&SameWriter(s.pairOwner,window))return;
     Release(s,us);
 }
-using PairTarget=pair_direction::Target;
 template<class Apply>
 void WithPairBody(Time scope,PairTarget t,pair_direction::Binding binding,Apply apply){
     if(!Enabled()||!t)return;
@@ -423,69 +481,120 @@ void WithPairBody(Time scope,PairTarget t,pair_direction::Binding binding,Apply 
     if(!v.key||v.slot>=slots.size()||v.key.id!=t.guestId||v.peerId!=t.hostId)return;
     auto& s=slots[v.slot];std::lock_guard guard(s.mutex);
     const auto& b=s.body;
-    if(b.human||b.dog||b.scope!=scope||b.key!=v.key||b.peer!=t.hostId||b.generation!=binding.generation||
+    if(b.dog||b.scope!=scope||b.key!=v.key||b.peer!=t.hostId||b.generation!=binding.generation||
        (binding.handle&&binding.handle!=b.handle)||(binding.book&&binding.book!=b.key.book))return;
     apply(s);
+}
+// The hit observer can see the next pair before the visual poll. Its own
+// counter can also restart during one uninterrupted controller or window.
+inline void LocalEdge(State& s,const guest_combat::Fight& fight){
+    const auto& a=s.pairOwner;
+    if(s.timed.pair.held&&!a.otherPlayer&&a.defending!=fight.offensive){
+        if(a.verified){
+            const auto& b=s.body;
+            const auto live=pair_direction::channel.Current(b.scope).proposal;
+            const Map m{a.actors.enemy,b.key.id,0,b.key.spawner,b.scope,b.generation,b.key.occurrence,b.peer,b.handle};
+            if(live.Matches(m,b.key.book,fight.at)&&live.number==a.claim&&live.actors.SamePair(a.actors)&&
+               live.actors.playerId==fight.local.id&&live.actors.playerGeneration==fight.local.handle.generation&&
+               live.actors.move==fight.move&&live.actors.playerAction==a.actors.playerAction&&
+               live.actors.enemyAction==a.actors.enemyAction)return;
+        }
+        if(a.actors.playerId==fight.local.id&&a.actors.playerGeneration==fight.local.handle.generation&&
+           a.actors.move==fight.move)return;
+        if(ControllerOwner(a)&&!a.verified&&a.move==fight.move)return;
+    }
+    NewPair(s);
+}
+inline void LocalFight(Time scope,const guest_combat::Fight& f){
+    WithPairBody(scope,{f.key.spawner,f.key.occurrence,f.victim.id,f.hostId},
+        {f.victim.handle.slot,f.victim.handle.generation,f.key.book},[&](State& s){LocalEdge(s,f);});
 }
 inline void LeaseChanged(const bystander::Lease& lease,bool opening){
     const auto& t=lease.stage.target;
     WithPairBody(lease.scope,{t.spawner,t.occurrence,t.guest,t.host},
         {lease.infectedHandle.slot,lease.infectedHandle.generation,0},[&](State& s){
-            if(opening)StartAfterRelease(s);
-            else if(s.pairOwner.writer==ByEnemy)Release(s,enemy_animation::Micros());
+            if(opening)NewPair(s);
+            else if(s.pairOwner.writer==ByEnemy&&s.pairOwner.action==lease.action)Release(s,enemy_animation::Micros());
         });
+}
+inline void JointPair(const paired_melee::Local& local){
+    const auto& t=local.pair;
+    WithPairBody(local.version,{t.spawner,t.ordinal,t.guestId,t.hostId},{0,local.generation,0},NewPair);
 }
 inline void PhaseChanged(const r97_melee::VisualPhase& p,bool defense,bool opening){
     WithPairBody(p.scope,{p.spawner,p.ordinal,p.guestId,p.hostId},{0,p.enemyGeneration,0},[&](State& s){
         WindowEdge(s,p,defense,opening,GetTickCount64(),enemy_animation::Micros());
     });
 }
+// Only one physical guest can occupy the local seat. Its controller may
+// identify the target before either the visual poll or the role tracks do.
+struct NativeTarget {
+    Time scope{};
+    PairTarget target{};
+    pair_direction::Binding binding{};
+    PairWriter writer{};
+};
+inline std::atomic<NativeTarget> nativeTarget{};
 template<class Visit>
 void PhysicalEdges(Time scope,const pair_direction::Source& prior,const pair_direction::Observation& sample,Time now,Visit visit){
     using pair_direction::Read;
     if(sample.state==Read::Unknown)return;
     const auto& seat=prior.seat;
     const bool start=sample.state==Read::Paired;
-    if(start&&seat.claim.Life()==sample.target&&seat.binding==sample.binding&&prior.actors.SamePair(sample.actors))return;
-    if(seat.binding)visit(seat.claim.Life(),seat.binding,false);
-    else if(!start&&r97_melee::visual.Any()){
-        // The player can leave a visual-only pair before either role track
-        // was readable. There is no previous proposal to supply the victim.
+    if(start&&seat.claim.Life()==sample.target&&seat.binding==sample.binding&&prior.actors.SamePair(sample.actors)&&
+       prior.actors.playerAction==sample.actors.playerAction&&prior.actors.enemyAction==sample.actors.enemyAction)return;
+    if(seat.binding)visit(seat.claim.Life(),seat.binding,false,nullptr);
+    else if(!start){
         r97_melee::VisualPhase p{};
-        if(r97_melee::visual.Read(false,scope,now,p))
-            visit(PairTarget{p.spawner,p.ordinal,p.guestId,p.hostId},pair_direction::Binding{0,p.enemyGeneration,0},false);
+        if(r97_melee::visual.Any()&&r97_melee::visual.Read(false,scope,now,p))
+            visit(PairTarget{p.spawner,p.ordinal,p.guestId,p.hostId},pair_direction::Binding{0,p.enemyGeneration,0},false,nullptr);
+        auto last=nativeTarget.load();
+        if(last.scope==scope&&last.binding&&nativeTarget.compare_exchange_strong(last,{}))
+            visit(last.target,last.binding,false,&last.writer);
     }
-    if(start)visit(sample.target,sample.binding,true);
+    if(start)visit(sample.target,sample.binding,true,nullptr);
 }
-inline void PhysicalEdge(State& s,bool starting,Time us){
-    if(starting){StartAfterRelease(s);return;}
-    if(s.timed.pair.held&&!s.pairOwner.defending&&s.pairOwner.writer!=ByEnemy&&s.pairOwner.writer!=GrabRoot){
+inline void PhysicalEdge(State& s,bool starting,Time us,const pair_direction::Performers& actors,const PairWriter* native){
+    const auto& old=s.pairOwner;
+    if(starting){
+        if(s.timed.pair.held&&!old.defending&&!old.otherPlayer){
+            if(ControllerOwner(old)&&actors.Controls({old.instance,old.generation}))return;
+            if(WindowOwner(old)&&actors.SamePair(old.actors)&&actors.move==old.actors.move)return;
+        }
+        NewPair(s);return;
+    }
+    if(native&&(!ControllerOwner(old)||Writer(old)!=*native))return;
+    if(s.timed.pair.held&&!old.defending&&!old.otherPlayer&&
+       (ControllerOwner(old)||WindowOwner(old)||old.writer==Directing)){
         Release(s,us);s.timed.pair.physicalExit=true;
     }
 }
 inline void PhysicalSample(Time scope,const pair_direction::Source& prior,const pair_direction::Observation& sample,Time now){
-    PhysicalEdges(scope,prior,sample,now,[&](PairTarget t,pair_direction::Binding binding,bool start){
-        WithPairBody(scope,t,binding,[&](State& s){PhysicalEdge(s,start,enemy_animation::Micros());});
+    PhysicalEdges(scope,prior,sample,now,[&](PairTarget t,pair_direction::Binding binding,bool start,const PairWriter* native){
+        WithPairBody(scope,t,binding,[&](State& s){PhysicalEdge(s,start,enemy_animation::Micros(),sample.actors,native);});
     });
 }
-inline void PairFrame(State& s,const PairSource& source,Time us){
+inline void PairFrame(State& s,PairSource source){
     const auto& old=s.pairOwner;
-    if(s.timed.pair.physicalExit&&WindowOwner(source)&&!source.defending)
-        return; // The same outstanding visual protection can outlive physical exit.
-    const auto controllerOwner=[](const PairSource& a){return !a.writer||a.writer==ParticipantOwner;};
-    if(s.timed.pair.held){
-        // An incoming partner lease or a different controller allocation is
-        // a direct takeover, even without an intervening ordinary selection.
-        const bool partner=(old.writer==ByEnemy)!=(source.writer==ByEnemy);
-        const bool lease=old.writer==source.writer&&(source.writer==ByEnemy||source.writer==GrabRoot)&&
-                         old.action!=source.action;
-        const bool replaced=controllerOwner(source)&&(controllerOwner(old)?
-            old.action!=source.action||old.instance!=source.instance||old.generation!=source.generation:
-            (WindowOwner(old)||old.writer==Directing)&&!source.verified);
-        if(partner||lease||replaced||old.defending!=source.defending)Release(s,us);
+    auto& pair=s.timed.pair;
+    if(pair.physicalExit&&WindowOwner(source)&&!source.defending&&
+       (old.writer==Directing||(WindowOwner(old)&&old.action==source.action)))
+        return; // The outgoing window may still be protecting the same root.
+    const auto incoming=Writer(source);
+    const auto& drawn=pair.displayed;
+    const bool differentSlot=drawn.frame&&drawn.source.kind==PairWriter::Controller&&
+        ControllerOwner(source)&&drawn.source!=incoming;
+    if(!pair.held||differentSlot||!SameWriter(old,source))NewPair(s);
+    // The first authority is stable only across verified aliases. Retain the
+    // exact selected source independently so a later draw records its slot.
+    source.authority=pair.held?old.authority:incoming;
+    if(ControllerOwner(source)&&!source.otherPlayer&&!s.body.human&&s.body.scope&&s.body.handle&&
+       (!pair.held||!ControllerOwner(old)||Writer(old)!=incoming)){
+        const auto& b=s.body;
+        nativeTarget.store({b.scope,{b.key.spawner,b.key.occurrence,b.key.id,b.peer},
+                            {b.handle,b.generation,b.key.book},incoming});
     }
-    StartAfterRelease(s);
-    s.timed.BeginPair();s.pairOwner=source;
+    s.timed.BeginPair(source.authority);pair.selected=incoming;s.pairOwner=source;
 }
 inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinaryTiming=nullptr,bool* terminal=nullptr,PairSource* source=nullptr,bool* timingUnknown=nullptr){
     const auto protect=[&](const char* reason,Time action=0,Time generation=0){
@@ -525,7 +634,10 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
         if(source)*source=ControllerSource(b,m,now,ParticipantOwner,native);
         return Owner::Signed;
     }
-    if(native.reason==enemy_motion::RootAuthority::Signed)return protect(NativeSigned,native.move);
+    if(native.reason==enemy_motion::RootAuthority::Signed){
+        if(source)*source={NativeSigned,native.slot?native.slot:native.move,native.generation,native.instance};
+        return Owner::Signed;
+    }
     if(native.Unknown())return Owner::Unknown;
     if(b.dog&&native.reason!=enemy_motion::RootAuthority::AI)return Owner::Attached;
     if(thrown_stun::guest.Holds({m.scope,m.actor,m.id,m.generation},OrdinaryFrame()))return Owner::Reaction;
@@ -595,8 +707,8 @@ inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,
     if(terminal||owner==Owner::Dead||owner==Owner::Physics){
         s.timed.DiscardPair();s.pairOwner={};
     }else if(pair||(!s.body.human&&owner==Owner::Attached)){
-        PairFrame(s,source,us);
-    }else if(takesRoot){
+        PairFrame(s,source);
+    }else if(takesRoot||owner==Owner::Space){
         if(s.timed.pair.held||s.timed.pair.released||s.timed.handback.directed)s.timed.DiscardPair();
         s.pairOwner={};
     }else if(owner==Owner::Ordinary){
@@ -877,14 +989,15 @@ inline void Draw(const nr_enemy::View& v,enemy_motion::Draw& d,const Pose* drawn
     auto& metrics=d.hostRoot.timing;auto& blend=s.timed.handback;
     metrics.matched=Matched(s.body);
     if(!d.alive){s.timed.DiscardPair();s.pairOwner={};s.returnWriter=nullptr;++s.render.serial;}
-    if(!newDraw&&d.alive&&d.visible&&drawn&&selected&&s.timed.pair.held)
+    const bool pairDraw=selected&&(owner==Owner::Signed||owner==Owner::Attached)&&s.timed.pair.held;
+    if(!newDraw&&d.alive&&d.visible&&drawn&&pairDraw)
         s.timed.pair.Draw(frame,d.us,*drawn,writer);
     if(newDraw){
         const bool ordinary=selected&&s.ordinaryTiming;
         if(d.alive&&d.visible&&drawn&&nr_enemy::Valid(*drawn)){
             if(ordinary&&wrote&&s.afterProtectedDraw&&blend.drawFrame+1==frame)
                 metrics.step=host_timing::Distance(blend.drawn,*drawn);
-            s.timed.Draw(frame,d.us,*drawn,writer);
+            if(pairDraw||!s.timed.pair.held)s.timed.Draw(frame,d.us,*drawn,writer);
             s.displayedWriter=writer;
             if(ordinary){
                 s.meter.Add({frame,d.us,drawn->position},metrics);

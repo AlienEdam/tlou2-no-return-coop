@@ -301,7 +301,7 @@ public:
         return Reading{};
     }
     bool RecordFight(hits::Scope scope,const nr_enemy::View& view,const Actor& local,std::uint64_t move,
-                     std::uint64_t attacker,std::uint64_t defender,std::uint64_t now){
+                     std::uint64_t attacker,std::uint64_t defender,std::uint64_t now,Fight* opened=nullptr){
         std::lock_guard lock(mutex_);
         if(scope!=scope_)return false;
         const auto previous=fight_;fight_={};
@@ -315,6 +315,7 @@ public:
         const bool same=previous&&previous.move==move&&previous.local==local&&previous.victim==c.actor&&previous.key==c.key&&
             previous.hostId==c.hostId&&previous.offensive==offensive&&previous.component==c.component;
         fight_={scope,move,local,c.actor,c.key,c.hostId,now,offensive,same?previous.episode:++nextEpisode_,c.component};
+        if(opened&&!same)*opened=fight_;
         for(auto& item:early_)if(item.at&&(!offensive||item.owner!=local||item.copy.key!=c.key||item.copy.actor!=c.actor||
             item.copy.hostId!=c.hostId||item.copy.component!=c.component||(!TerminalMove(move)&&!MultiHitFinish(move)&&!item.directNative)))item={};
         return offensive;

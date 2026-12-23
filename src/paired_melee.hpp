@@ -100,12 +100,19 @@ class Channel {
     unsigned ends_{};
 public:
     std::atomic<std::uint64_t> captures{},sent{},accepted{},ended{},protectedFrames{},hostFrames{};
+    void (*jointOpened)(const Local&){};
     void Observe(const Local& state){
-        std::lock_guard guard(lock_);
-        if(!SameVictim(state,local_)||state.observed!=local_.observed||state.host!=local_.host)++revision_;
+        std::unique_lock guard(lock_);
+        const bool changed=!SameVictim(state,local_)||state.observed!=local_.observed||state.host!=local_.host;
+        if(changed)++revision_;
         if(state.observed)knee_reaction::OwnershipScan::Arrival(
             {state.version,state.pair.spawner,state.pair.ordinal,state.pair.hostId,state.pair.guestId});
         local_=state;guestActor_=state.observed&&!state.host&&state.pair?state.actor:0;
+        // Command pairs already report their visual edge. Never take the
+        // movement lock while holding the confirmation lock.
+        if(changed&&jointOpened&&!state.host&&state.observed&&state.pair&&!state.episode){
+            guard.unlock();jointOpened(state);
+        }
     }
     void Reset(){
         std::lock_guard guard(lock_);local_={};captureOwner_={};received_={};previous_={};receiver_={};

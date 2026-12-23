@@ -154,29 +154,37 @@ struct Retired {
     }
 };
 inline Retired retired;
-// This state belongs to one roster life and one body generation. While the
-// pair is live only its last visible draw exists. Release freezes a copy for
-// the first successful ordinary write, independently of animation selection.
+// Both native readers can see the same controller slot. Record its identity
+// separately from the diagnostic name of the setter or rig callback.
+struct PairWriter {
+    enum Kind { Controller, Visual, Defense, Directed, Partner, Grab, Signed, Joint } kind{};
+    Time slot{},generation{},instance{};
+    bool operator==(const PairWriter&)const=default;
+};
 struct PairDraw {
     Pose pose{};
     Time frame{},us{};
     const char* writer{};
+    PairWriter owner{},source{};
 };
 struct PairReturn {
+    PairWriter owner{},selected{};
     PairDraw displayed{},seed{};
     std::optional<Time> released{};
     bool held{},physicalExit{};
-    void Start(){
-        if(held)return;
-        *this={};held=true;
+    void Start(PairWriter next){
+        if(held&&owner==next)return;
+        *this={};held=true;owner=selected=next;
     }
     void Draw(Time frame,Time us,const Pose& pose,const char* writer){
         if(held&&frame>=displayed.frame&&us>=displayed.us&&nr_enemy::Valid(pose))
-            displayed={pose,frame,us,writer};
+            displayed={pose,frame,us,writer,owner,selected};
     }
-    void Release(Time now){
+    void Release(Time now,PairWriter ending){
         if(!held)return;
-        held=false;released=now;seed=displayed;displayed={};
+        held=false;released=now;
+        if(ending==owner&&displayed.owner==ending)seed=displayed;
+        displayed={};
     }
     bool Fresh(Time now)const{
         return seed.frame&&released&&now>=*released&&now>=seed.us&&now-seed.us<=FreshUs;
@@ -189,13 +197,13 @@ struct Playback {
     PairReturn pair;
     bool protectedOwner{},canConfirm{};
     Time pairEpoch{};
-    void BeginPair(){
-        if(!pair.held)handback.Forget();
-        pair.Start();
+    void BeginPair(PairWriter writer){
+        if(!pair.held||pair.owner!=writer)handback.Forget();
+        pair.Start(writer);
     }
-    void ReleasePair(Time us){
+    void ReleasePair(Time us,PairWriter ending){
         if(!pair.held)return;
-        pair.Release(us);protectedOwner=canConfirm=false;
+        pair.Release(us,ending);protectedOwner=canConfirm=false;
         handback.Forget();
     }
     void DiscardPair(){
@@ -262,6 +270,11 @@ struct Playback {
         if(!canConfirm||!choice.Ready()||stamp==choice.capture||!history.Latest())return false;
         auto actual=history.AtCapture(stamp,selectionUs);
         if(!actual.Ready()||actual.capture!=stamp)return false;
+        // A successful root submission can start a return after Select saved
+        // its snapshot. Only the timestamp is still negotiable in that frame.
+        if(handback.directed&&handback.active&&handback.started!=atSelection.started){
+            choice.capture=stamp;return true;
+        }
         auto corrected=atSelection;Pose result{};
         if(!corrected.Apply(frame,selectionUs,actual.pose,result))return false;
         handback=corrected;actual.pose=result;choice=actual;return true;

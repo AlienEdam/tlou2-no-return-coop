@@ -188,13 +188,14 @@ inline void Return(){
     namespace root=standalone::enemies::host_root;
     namespace motion=standalone::host_motion;
     root::State state;auto& playback=state.timed;
-    playback.BeginPair();playback.Draw(31016,100000,prior,"controller");
+    const ht::PairWriter writer{ht::PairWriter::Controller,51,32,302};
+    playback.BeginPair(writer);playback.Draw(31016,100000,prior,"controller");
     auto cancelled=playback;
     channel.Connect(19,500);cancelled.CheckChannel(channel.Epoch());
-    cancelled.BeginPair();cancelled.Draw(31016,100000,prior,"controller");cancelled.ReleasePair(116667);
+    cancelled.BeginPair(writer);cancelled.Draw(31016,100000,prior,"controller");cancelled.ReleasePair(116667,writer);
     channel.Connect(0,501);cancelled.CheckChannel(channel.Epoch());cancelled.Resume();
     Require(!cancelled.pair.seed.frame&&!cancelled.handback.pending,"clearing the channel disarms a pending return");
-    auto& blend=playback.handback;playback.ReleasePair(116667);
+    auto& blend=playback.handback;playback.ReleasePair(116667,writer);
     motion::Choice choice{next,motion::Phase::Fresh};
     Require(root::PrepareReturn(state,choice,116667)&&choice.pose==prior,"one return from the displayed rig");
     root::WrittenReturn(state,116667);value=choice.pose;

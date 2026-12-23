@@ -2552,6 +2552,7 @@ inline bool Install(std::uintptr_t game){
     dog::pins=enemy_ping_stock::retail::VerifyDog(game);
     dog::validate=&dog_native::Live;
     bystander::enemyLeaseEdge=&host_root::LeaseChanged;
+    paired_melee::channel.jointOpened=&host_root::JointPair;
     r97_melee::visual.edge=[](const auto& p,bool opening){host_root::PhaseChanged(p,false,opening);};
     r97_melee::defense.edge=[](const auto& p,bool opening){host_root::PhaseChanged(p,true,opening);};
     dog::clock=&host_root::DogClock;

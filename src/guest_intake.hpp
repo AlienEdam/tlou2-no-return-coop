@@ -45,10 +45,10 @@ inline bool BodyHealth(const Actor& victim,std::uintptr_t body,std::uintptr_t co
     return component&&ReadHealth(base,victim,body,component,storage,health)&&health>0.f;
 }
 inline bool ObserveAction(ProtectedCopies& copies,hits::Scope scope,native::Handle localSeat,const nr_enemy::View& view,
-                          std::uint64_t move,std::uint64_t attacker,std::uint64_t defender,std::uint64_t now){
+                          std::uint64_t move,std::uint64_t attacker,std::uint64_t defender,std::uint64_t now,Fight* opened=nullptr){
     const auto local=Identify(native::Resolve(localSeat));
     if(!local.id||!local.Matches(native::Resolve(localSeat))){copies.ForgetFight();return false;}
-    return copies.RecordFight(scope,view,local,move,attacker,defender,now);
+    return copies.RecordFight(scope,view,local,move,attacker,defender,now,opened);
 }
 inline std::atomic<std::uint64_t> lateFinishHeld{},lateFinishMatched{};
 inline bool SameFight(const Copy& copy,const Fight& fight){

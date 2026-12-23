@@ -7,7 +7,7 @@
 #include "../src/bystander_lease.hpp"
 
 #include "fight_draw.hpp"
-#include "fight_release.hpp"
+#include "fight_writer.hpp"
 
 namespace shared_melee_tests {
 inline void Check(bool ok,const char* reason){if(!ok)throw std::runtime_error(reason);}
@@ -34,6 +34,9 @@ inline void Roots(){
     fight_draw::CheckTransitions();
     fight_draw::ReleaseTimes();
     fight_draw::Takeovers();
+    fight_draw::NativeExits();
+    fight_draw::WriterChanges();
+    fight_draw::HumanReturns();
     unsigned trials{};
     for(const auto& step:steps)for(unsigned frames=2;frames<=6;++frames)for(U interval:{8000u,16000u,20000u}){
         const ht::Pose a{step.shown},goal{step.goal},b=motion::Blend(a,goal,.5);
@@ -75,7 +78,7 @@ inline void Roots(){
     std::puts("PASS r796 45 direct pair switches each unseen, visible, same pair, death and recycled body");
     for(auto step:steps)for(unsigned gap:{1u,2u,4u}){
         root::State s;auto& p=s.timed;
-        root::PairFrame(s,{root::ByEnemy,43},step.before);p.OwnerTookOver(true);
+        root::PairFrame(s,{root::ByEnemy,43});p.OwnerTookOver(true);
         ht::Pose from{step.shown},to{step.goal},out{};
         p.Draw(step.frame,step.before,from,root::ByEnemy);
         root::Release(s,step.after);root::Release(s,step.after);
@@ -87,7 +90,7 @@ inline void Roots(){
         p.handback.Draw(step.frame+gap,step.after,out);
         Check(p.handback.Apply(step.frame+gap+1,step.after+16000,to,out)&&ht::Distance(out,from)<=.097,
               "return retains speed bound");
-        root::PairFrame(s,{root::ByEnemy,44},step.after+25000);p.OwnerTookOver(true);
+        root::PairFrame(s,{root::ByEnemy,44});p.OwnerTookOver(true);
         root::Release(s,step.after+32000);
         Check(!root::PrepareReturn(s,choice,step.after+32000),"new owner requires its own draw");
         p.Reset();Check(!p.handback.drawFrame&&!p.handback.active,"death or generation clears handback");
@@ -115,13 +118,13 @@ inline void Roots(){
         root::State s;auto& p=s.timed;
         const auto source=[&](U id){return attached?root::PairSource{nullptr,98,id}:root::PairSource{root::ByEnemy,id};};
         const ht::Pose old{steps[0].shown},fresh{steps[1].shown},goal{steps[1].goal};
-        root::PairFrame(s,source(43),10000);p.OwnerTookOver(true);p.Draw(10,10000,old,"first");
-        root::PairFrame(s,source(44),10000);p.OwnerTookOver(true);
+        root::PairFrame(s,source(43));p.OwnerTookOver(true);p.Draw(10,10000,old,"first");
+        root::PairFrame(s,source(44));p.OwnerTookOver(true);
         Check(!p.handback.drawFrame,"same-frame start retires the previous saved pose");
         if(visible)p.Draw(11,26000,fresh,"second");
         end.move.action=43;end.sequence=22;
         Check(by::StaleRelease(&live,7,end),"late END cannot end the newer pair");
-        root::PairFrame(s,source(44),42000);p.OwnerTookOver(true);root::Release(s,58000);
+        root::PairFrame(s,source(44));p.OwnerTookOver(true);root::Release(s,58000);
         motion::Choice choice{goal,motion::Phase::Fresh};
         Check(root::PrepareReturn(s,choice,58000)==visible&&(!visible||choice.pose==fresh),
               "new action and recycled physical action require their own draw");

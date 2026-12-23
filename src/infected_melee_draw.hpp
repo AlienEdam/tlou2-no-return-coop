@@ -197,7 +197,7 @@ inline bool OnlyReplicaTarget(const std::array<mem::Handle,2>& roles,const mem::
 inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id,std::uint32_t generation,
                                                       bool runnerSwingOnly,bool protectSelectedTarget=false,Id* soloMove=nullptr,Id* observedMove=nullptr,
                                                       bool verifySelectedTarget=false,bool verifiedDog=false,
-                                                      tw_player_paired::detail::Process* participant=nullptr){
+                                                      tw_player_paired::detail::Process* participant=nullptr,bool* otherPlayer=nullptr){
     using Stage=runner_guest_position::Action;
     const auto base=mem::game;
     const auto slotFor=[&]()->std::uintptr_t{
@@ -237,8 +237,10 @@ inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id
                     replicaRoles=roles;
                 }
                 soloRows=registered();
-                if(!bystander::OnlyRegisteredClicker(*soloRows,{body,id,identity.handle.slot,generation}))
+                if(!bystander::OnlyRegisteredClicker(*soloRows,{body,id,identity.handle.slot,generation})){
+                    if(otherPlayer)*otherPlayer=!vr::SameHandle(role,mem::Seat(0));
                     return Stage::Engaged;
+                }
                 break;
             }
         }
@@ -250,9 +252,13 @@ inline runner_guest_position::Action IndependentAction(std::uintptr_t body,Id id
         if(!player||player==body)return Stage::Unreadable;
         const auto view=tw_player_paired::detail::Observe(base,player,true);
         if(view.state==tw_player_paired::State::Unverified||mem::Seat(seat)!=handle)return Stage::Unreadable;
-        if(action.live&&view.action.live==action.live)return Stage::Engaged;
+        if(action.live&&view.action.live==action.live){
+            if(otherPlayer)*otherPlayer=seat!=0;
+            return Stage::Engaged;
+        }
         for(const auto& row:view.rows)if(row.process.live==body){
             if(participant)*participant=view.action;
+            if(otherPlayer)*otherPlayer=seat!=0;
             return Stage::Engaged;
         }
         // Protect the local player's target before the paired animation begins.
@@ -286,9 +292,10 @@ inline enemy_motion::RootAction HostRootController(std::uintptr_t body,Id id,std
     using A=runner_guest_position::Action;using R=enemy_motion::RootAuthority;
     Id move{};
     tw_player_paired::detail::Process participant{};
-    const auto state=IndependentAction(body,id,generation,false,false,&move,nullptr,true,false,&participant);
+    bool otherPlayer{};
+    const auto state=IndependentAction(body,id,generation,false,false,&move,nullptr,true,false,&participant,&otherPlayer);
     if(state==A::Unreadable)return {R::Unreadable,move};
-    if(state==A::Engaged)return {R::Participant,move,participant.slot,participant.generation,participant.live};
+    if(state==A::Engaged)return {R::Participant,move,participant.slot,participant.generation,participant.live,otherPlayer};
     return {state==A::Chase?R::AI:R::Solo,move};
 }
 inline enemy_motion::RootAction OrdinaryRootController(std::uintptr_t body,Id id,std::uint32_t generation){
