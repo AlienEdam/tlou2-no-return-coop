@@ -118,14 +118,16 @@ inline unsigned Exercise(const wi::Target& original,int choice,std::ostream* rec
     auto good=[](){return true;};
     auto d=bt::Apply(choice,read,set,good,0,Memory::Root,original.settings,*source,*candidate,*work);
     if(receipt){bt::Write(*receipt,d);*receipt<<'\n';}
-    if(choice!=1&&choice!=2){
+    if(!bt::Choice(choice).id){
         Check(!d.applied&&!set.calls&&memory->bytes==bytes,"off or unsupported leaves every byte stock");
         return 0;
     }
     const auto& before=original.encounters[0].values;
     const auto& first=candidate->encounters[0];
-    const std::array<Id,12> want{choice==1?0x728547a3a517790dULL:0x1a899f927ca630c0ULL,4,0,before[3],0,UINT64_MAX,
-        0x01eddde6439c46c3ULL,before[7],choice==1?0x10aa006db946a524ULL:0x19fb201e91c1c949ULL};
+    const auto room=bt::Choice(choice);
+    if(choice==1||choice==2)Check(room.id==(choice==1?0x728547a3a517790dULL:0x1a899f927ca630c0ULL)&&
+        room.sub==(choice==1?0x10aa006db946a524ULL:0x19fb201e91c1c949ULL),"original r787 boss values");
+    const std::array<Id,12> want{room.id,4,0,before[3],0,UINT64_MAX,0x01eddde6439c46c3ULL,before[7],room.sub};
     Check(d.applied&&d.readback&&d.before==original.encounters[0]&&d.after==first&&first.values==want&&
           first.present==wi::Required&&!first.modifierCount&&set.calls==d.writer.writes,"verified first boss and original seeds");
     auto observed=std::make_unique<wi::Graph>();
@@ -230,7 +232,7 @@ inline void Run(const char* inputs=nullptr){
         auto target=std::make_unique<wi::Target>();
         while(std::getline(f,line)){
             Check(wi::Parse(line,*target)==wi::TargetError::None&&wi::Serialize(*target)==line,"archived canonical board");
-            for(int choice:{0,1,2,3})Exercise(*target,choice,&std::cout);
+            for(int choice:{0,1,2,3,4,5,6,7})Exercise(*target,choice,&std::cout);
             ++rows;
         }
         Check(rows&&f.eof(),"read archived boards");
@@ -238,9 +240,9 @@ inline void Run(const char* inputs=nullptr){
     }
     Options();Hosts();
     auto t=Board();
-    for(int choice:{-1,0,3,9})Exercise(*t,choice);
+    for(int choice:{-1,0,7,9})Exercise(*t,choice);
     const auto writes=Exercise(*t,1);
-    Check(writes==Exercise(*t,2)&&writes>4,"both bosses exercise every field");
+    for(int choice=2;choice<=6;++choice)Check(writes==Exercise(*t,choice)&&writes>4,"every boss exercises every field");
     Refusals(*t,writes);
     Check(standalone::practice::GasBoard(*t)&&standalone::practice::Gas(t->encounters[0]),"practice retains its own first room");
     std::cout<<"PASS r787 host boss start, both signed guest boards, rewards, stock later routes, defaults, solo, practice and rollback\n";

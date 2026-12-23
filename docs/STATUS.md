@@ -1,8 +1,8 @@
 # Status
 
 For private host tests, set `BossTest` under `[NoReturnStandalone]` before a new run.
-Omit it or use 0 for stock play. Use 1 for Theater or 2 for Resort Farm, including the Rattler captain.
-Value 3 leaves the board alone because the captain has no separate entry.
+Omit it or use 0 for stock play. 1 Theater, 2 Resort Farm (Rattler captain), 3 Courthouse car park Bloater, 4 Arcade Bloater, 5 Rat King, 6 Brute and archer.
+Other values leave the board alone.
 Open INVITE before New Run or use the paired HOST setup.
 The guest imports the signed board. Solo, practice and resumed runs keep their normal behavior.
 Verify the first win, rewards, score, return to the hideout and final fight on both PCs.

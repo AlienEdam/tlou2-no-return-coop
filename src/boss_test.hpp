@@ -46,6 +46,9 @@ inline constexpr Room Rooms[]{
     {Sid("bloater-king"),Sid("t2r-courthouse-carpark")},{Sid("bloater-arcade"),Sid("t2r-arcade-fight")},
     {Sid("ratking"),Sid("t2r-ratking-fight")},{Sid("brute-archer"),Sid("t2r-brute-archer-fight")},Theater,Resort
 };
+// BossTest values. 1 and 2 keep their r787 meaning.
+inline constexpr Room Choices[]{{0,0},Theater,Resort,Rooms[0],Rooms[1],Rooms[2],Rooms[3]};
+constexpr Room Choice(int value){return value>0&&value<int(std::size(Choices))?Choices[value]:Room{0,0};}
 inline constexpr Id Boss=Sid("t2r-bosses");
 inline constexpr Id Ordinary[]{Sid("t2r-assault"),Sid("t2r-survival"),Sid("t2r-defense"),Sid("t2r-siege")};
 enum Field : unsigned { Map,Mode,FactionRng,MasterSeed,Layout,Faction,Task,EncounterRng,Subtask };
@@ -77,7 +80,7 @@ Decision Apply(int choice,Reader& read,Setter& set,Guard& current,Id game,Id str
                wi::Graph& source,wi::Target& candidate,wi::BoardWork& work){
     Decision d{choice};
     if(!choice)return d;
-    if(choice!=1&&choice!=2){d.reason="unsupported value";return d;}
+    if(!Choice(choice).id){d.reason="unsupported value";return d;}
     if(!current()){d.reason="not a fresh hosted run";return d;}
     if(wi::Capture(read,game,structure,source)!=wi::Error::None||!wi::FromGraph(source,live,candidate)){
         d.reason="unreadable board";return d;
@@ -85,7 +88,7 @@ Decision Apply(int choice,Reader& read,Setter& set,Guard& current,Id game,Id str
     auto& first=candidate.encounters[0];
     d.before=first;
     if(!Stock(candidate)){d.reason="unexpected board";return d;}
-    const auto room=choice==1?Theater:Resort;
+    const auto room=Choice(choice);
     // Keep both random streams native to this slot. The first photo has no
     // ordinary encounter modifiers or buddy. Leave its reward dictionary alone.
     const auto seed=first.values[MasterSeed],rng=first.values[EncounterRng];
