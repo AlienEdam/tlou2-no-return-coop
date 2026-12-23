@@ -252,9 +252,175 @@ inline void Opening(){
           "fixed capacity, explicit loss, no stale writes across encounters");
     std::cout<<"PASS boss infected four recorded opening names, six types, live roster exchange, reuse and bounded evidence\n";
 }
+
+constexpr bi::Room RattlerRoom(bool host=false){
+    return {Guest.scope,Guest.host,Guest.guest,bi::Rattler,Guest.run,Guest.encounter,host,bi::Assault,41};
+}
+struct OpeningLife {Id id,key;unsigned host,guest;};
+constexpr OpeningLife extras[]{
+    {7832596307242700966ULL,1964762068183491235ULL,209614,290060},
+    {7832598506265957388ULL,15461823580479729739ULL,209619,290065},
+    {7832599605777585599ULL,1021680477407310268ULL,209623,290069}
+};
+inline void Enroll(bi::Book& book,bi::Room room,bi::Row& row,Id tick){
+    if(room.sub==bi::Rattler){
+        bi::Admit(book,room,row,tick-100);
+        Check(!row.registered,"a single draw cannot claim a name");
+    }
+    row.gate=bi::Admit(book,room,row,tick);
+}
+inline void Boundaries(){
+    namespace en=standalone::enemies;
+    namespace wave=standalone::wave_spawns;
+    namespace motion=standalone::enemy_motion;
+    const auto a=extras[0];
+    const auto room=RattlerRoom();
+    const auto body=bi::Candidate{a.id,320,a.guest};
+    auto row=Draw(a.id,a.guest,Clicker,false);
+    auto roster=std::make_unique<bi::Book>();Start(*roster);
+    for(unsigned i=0;i<ej::MaxEnemies;++i){
+        auto key=roster->OrderedKey(Guest.run,1,7000+i,0);
+        Check(roster->RecordSpawn(key,1,8000+i,ej::WaveSpawnRecipe,false,100),"fill roster");
+    }
+    Enroll(*roster,room,row,200);
+    Check(!row.registered&&!roster->Local(a.id).key,"no overflow or eviction");
+    auto ledger=std::make_unique<wave::Ledger>();
+    const wave::Scope key{room.host,room.guest,room.run,room.encounter};
+    ledger->Link(key,false);
+    Check(ledger->RememberEarly(key,0x74b9395b6091f8aaULL,{a.id,10,a.guest,body.handle},100),"pending wave awaits assignment");
+    bool called{};
+    ledger->WithoutWave(key,a.id,[&]{called=true;return "unexpected";});
+    Check(!called,"pending wave cannot be named");
+    bi::Census local;local.Activate(room);local.Draw(room.scope,body,101);
+    bi::Row work{};Check(local.Take(room,102,work),"candidate acquired");
+    auto newer=body;++newer.generation;local.Draw(room.scope,newer,104);
+    Check(!local.Unique(room,work),"conflicting draw during inspection");
+    auto next=room;++next.attempt;
+    local.Activate(next);local.Store(room,work);
+    Check(!local.Copy().count&&!local.Take(room,300,work)&&local.Status().find("previousAssault")!=std::string::npos,
+          "reconnect cannot commit old work and retains evidence");
+    using R=motion::RootAuthority;
+    static R action{};
+    const auto reader=en::readRootController.exchange(+[](std::uintptr_t,Id,unsigned){return motion::RootAction{action};});
+    alignas(16) std::array<std::byte,0x200> actor{};
+    const wave::LocalBody sample{a.id,reinterpret_cast<Id>(actor.data()),body.generation,body.handle};
+    action=R::AI;
+    Check(!en::FreeOpening(sample,row,200),"unknown parent keeps stock placement");
+    standalone::tw_player_root_commit::Parent parent{};parent.pose.v[7]=1;parent.handle=12;
+    std::memcpy(actor.data()+0x100,&parent,sizeof parent);
+    Check(!en::FreeOpening(sample,row,300),"attached parent keeps stock placement");
+    parent.handle=0;std::memcpy(actor.data()+0x100,&parent,sizeof parent);
+    for(const auto state:{R::Participant,R::Signed,R::Combat,R::Attached,R::Unreadable,R::Solo}){
+        action=state;Check(!en::FreeOpening(sample,row,400),"held, solo or unknown action");
+    }
+    action=R::AI;
+    Check(en::FreeOpening(sample,row,500)&&row.held==200&&row.released==500,"unparented AI after stock release");
+    en::readRootController=reader;
+    Check(bi::PublishRoot(room.scope,body,500,true)&&bi::Released(room.scope,body,650)&&
+          !bi::Released(room.scope,newer,501)&&!bi::Released(room.scope,body,651)&&
+          !bi::PublishRoot(room.scope,body,660,false)&&!bi::Released(room.scope,body,660),"no stale publisher or second life");
+    std::cout<<"PASS Rattler full roster, pending wave, changed attempt, restraint, release and stale host\n";
+}
+
+inline void Rattler(){
+    namespace en=standalone::enemies;
+    using bi::Registration;
+    const auto saved=bi::current.load();
+    const auto scope=en::scopeVersion.exchange(Guest.scope);
+    const auto allowed=native_join::shared.actorAllowed.exchange(true);
+    const auto practice=native_join::practiceProfile.exchange(false);
+    const auto place=bi::Context(bi::Assault,bi::Rattler,Guest.run,41,true,true);
+    bi::current=place;
+    for(auto node:{Sid("t2r-bosses"),Sid("t2r-survival"),Sid("t2r-siege"),Sid("t2r-holdout"),Id{0}})
+        Check(!bi::Context(node,bi::Rattler,Guest.run,41,true,true).start,"wrong encounter node");
+    Check(!bi::Context(bi::Assault,bi::Rattler+1,Guest.run,41,true,true).start&&
+          !bi::Context(bi::Assault,bi::Rattler,Guest.run,41,false,true).start&&
+          !bi::Context(bi::Assault,bi::Rattler,Guest.run,41,true,false).start,"map, solo or peer room mismatch");
+    for(auto a:extras){
+        Check(bi::NamedKey(place.sub,a.id,Clicker)==a.key&&!bi::NamedKey(place.sub,a.id,Runner)&&
+              !bi::NamedKey(place.sub,a.id,Stalker)&&!bi::NamedKey(place.sub,a.id,Sid("infected-clicker-armored"))&&
+              !bi::NamedKey(place.sub,a.id,Sid("dog"))&&!bi::NamedKey(place.sub,a.id+1,Clicker),"only recorded Clickers");
+        for(auto reg:{Registration::Pending,Registration::Refused,Registration::Recorded,Registration::Wave}){
+            auto roster=std::make_unique<bi::Book>();Start(*roster);
+            auto row=Draw(a.id,a.guest,Clicker,false);
+            bi::Admit(*roster,RattlerRoom(),row,100);
+            bi::Reservations reservations;reservations.Set(Guest.scope,a.id,reg);
+            row.registration=reservations.Get(Guest.scope,a.id);
+            bi::Admit(*roster,RattlerRoom(),row,200);
+            Check(!roster->Local(a.id).key&&reservations.Get(scope+Guest.scope+1,a.id)==Registration::Absent,
+                  "failed or late constructor stays reserved for the attempt");
+        }
+        for(bool witnessed:{false,true}){
+            Pair late({a.key,0,a.id,1100,1300,1700,a.guest,Clicker},false);
+            late.row.constructor=false;
+            if(witnessed)late.roster->Receive(late.Page(1,false),1100);
+            late.roster->Receive(late.Page(2,true),1300);
+            Enroll(*late.roster,RattlerRoom(),late.row,1700);
+            late.scene.holding=true;late.scene.Frame(1701);
+            bi::Admit(*late.roster,RattlerRoom(),late.row,1710);
+            late.scene.Frame(2000);
+            Check(!late.scene.issues&&bool(late.row.recovered)==witnessed,"late bind needs a living peer and respects the physical hold");
+            late.scene.holding=false;late.scene.Frame(2300);late.scene.Frame(2600);
+            Check(late.scene.issues==unsigned(witnessed)&&late.View().killed==witnessed&&!late.View().guestDeathReported,
+                  "one confirmed late death without guest credit");
+        }
+    }
+    unsigned passes{};
+    auto& census=en::bossCensus;
+    const auto trace=standalone::trace_options::wave;
+    for(bool host:{false,true})for(bool tracing:{false,true})for(unsigned mask=0;mask<8;++mask){
+        standalone::trace_options::wave=tracing;
+        auto room=RattlerRoom(host);room.attempt=100+passes++;
+        auto here=place;here.attempt=room.attempt;bi::current=here;
+        nr_enemy::Link link{Guest.host,Guest.guest,Guest.run,Guest.encounter,1000,true,host,true};
+        auto roster=std::make_unique<bi::Book>();Start(*roster,host);
+        auto draw=[&](Id at){
+            for(unsigned i=0;i<3;++i)if(mask&(1u<<i)){
+                const auto& a=extras[host?i:2-i];
+                census.Draw(room.scope,{a.id,(host?100u:200u)+i,host?a.host:a.guest},at);
+            }
+            for(unsigned i=1;i<80;++i)census.Draw(room.scope,{i,1,1},at);
+        };
+        auto step=[&](Id now,bool eligible=true){
+            link.at=now;
+            en::ServiceBossBodies(link,room.scope,now,eligible,here,[&](auto actual,auto& row){
+                Check(room==actual&&census.Unique(actual,row),"same active room at script inspection");
+                row.signature={0x2b9e658,row.body.id,Clicker};
+                return bi::Admit(*roster,actual,row,now);
+            });
+        };
+        census.Activate({});draw(950);step(1000);draw(1001);draw(1002);
+        native_join::practiceProfile=true;step(1003);native_join::practiceProfile=false;
+        Check(!census.Enabled(),"practice is local only");
+        if(mask==7){
+            std::lock_guard guard(en::spawnCalls);
+            std::thread blocked([&]{step(1009);});blocked.join();
+            Check(!census.Copy().rows[0].checked,"busy constructor never blocks service");
+        }
+        step(1010);draw(1011);step(1050);
+        for(const auto& a:extras)Check(!roster->Local(a.id).key,"no first-pass enrollment");
+        step(1110);
+        const auto snap=census.Copy();
+        Check(snap.count==unsigned(std::popcount(mask))&&snap.full==0,"only supported candidates consume space");
+        for(unsigned i=0;i<snap.count;++i){
+            const auto& row=snap.rows[i];
+            const auto local=roster->Local(row.body.id);
+            Check(row.named&&row.registered==1110&&local.key.spawner==row.spawner&&!local.paired&&
+                  local.enrolledHandle==row.body.handle&&local.enrolledGeneration==row.body.generation,
+                  "real service retains only verified present bodies");
+            Check(en::PoseAdapter(0,nullptr).GuestVictim(link,local,1111),"no parked AI for absent peer");
+        }
+        step(1200,false);
+        Check(!census.Enabled(),"pause or stale authority suspends the census");
+    }
+    standalone::trace_options::wave=trace;
+    bi::current=saved;en::scopeVersion=scope;native_join::shared.actorAllowed=allowed;native_join::practiceProfile=practice;
+    std::cout<<"PASS Rattler existing bodies "<<passes<<" service cases, distinct local lives, constructor reservations and late deaths\n";
+}
+
 inline void Run(){
     standalone::infected_archetype::registry.Begin(Guest.scope);
-    Opening();Replay();Exclusions();Schedules();
+    Opening();Replay();Exclusions();Schedules();Rattler();Boundaries();
     standalone::infected_archetype::registry.Begin(0);
 }
 }

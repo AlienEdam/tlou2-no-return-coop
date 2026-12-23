@@ -336,7 +336,134 @@ inline void CallerRefusal(){
     }
     std::cout<<"PASS wave inspection refusal retires only its caller and keeps the other deadline and call number\n";
 }
+
+// The recorded Assault's signed spawner, marker, two local names, ordinal,
+// generations and guest constructor position. The fixture owns the handles.
+struct Human {
+    Id recipe,marker,host,guest;
+    std::uint16_t ordinal;
+    unsigned source,copy;
+    w::Point point;
+};
+constexpr Human humans[]{
+    {11823241821195613641ULL,13743984128855838389ULL,16186211340833108564ULL,16186211340833108564ULL,0,216941,304105,{163.987f,60.1253f,-53.268f}},
+    {16962444589733406085ULL,13743985228367466600ULL,11443676769073360472ULL,11443676769073360472ULL,0,216962,304123,{162.997f,60.1253f,-53.4109f}},
+    {4690767843380649781ULL,18279791703073500909ULL,9509632273678390376ULL,9509632273678390376ULL,0,216976,304146,{151.328f,60.1111f,-58.6242f}},
+    {16971942565552677402ULL,18276957162096540626ULL,16359505522381368895ULL,16359505522381368895ULL,0,216993,304165,{163.591f,62.2186f,-58.0868f}},
+    {11823241821195613641ULL,13743986327879094811ULL,16186212440344736775ULL,16186212440344736775ULL,1,217010,304183,{161.96f,60.0038f,-53.2867f}},
+    {16962444589733406085ULL,13743984128855838389ULL,11443677868584988683ULL,11443677868584988683ULL,1,217025,304203,{163.987f,60.1253f,-53.268f}},
+    {4690767843380649781ULL,13743984128855838389ULL,9509633373190018587ULL,9509633373190018587ULL,1,217040,304221,{163.987f,60.1253f,-53.268f}},
+    {16971942565552677402ULL,13743984128855838389ULL,16359504422869740684ULL,16359504422869740684ULL,1,217056,304241,{163.987f,60.1253f,-53.268f}},
+    {11823241821195613641ULL,18279785106003731643ULL,16186213539856364986ULL,16186213539856364986ULL,2,251024,357999,{151.307f,60.0567f,-56.8969f}},
+    {11778449600010712832ULL,18276956062584912415ULL,2596247515799497637ULL,2596247515799497637ULL,0,251036,358018,{164.462f,62.1048f,-57.3101f}},
+    {15269001867420087196ULL,18276956062584912415ULL,15860358230679358441ULL,15860358230679358441ULL,0,251049,358043,{164.462f,62.1048f,-57.3101f}},
+    {17494147369889528894ULL,18276958261608168837ULL,17688236123152714139ULL,17688236123152714139ULL,0,251062,358066,{163.642f,62.0751f,-56.6305f}},
+    {11823241821195613641ULL,18279784006492103432ULL,16186214639367993197ULL,16186214639367993197ULL,3,251076,358089,{151.283f,60.0846f,-57.7905f}},
+    {11778449600010712832ULL,18279791703073500909ULL,2596246416287869426ULL,2596246416287869426ULL,1,251089,358111,{151.328f,60.1111f,-58.6242f}},
+    {15269001867420087196ULL,18279784006492103432ULL,15860357131167730230ULL,15860357131167730230ULL,1,251103,358131,{151.283f,60.0846f,-57.7905f}},
+    {17494147369889528894ULL,18279784006492103432ULL,17688235023641085928ULL,17688235023641085928ULL,1,251120,358158,{151.283f,60.0846f,-57.7905f}},
+    {17422511048883612609ULL,13745797223530379878ULL,3412223749839920732ULL,3412223749839920732ULL,0,288743,414983,{134.073f,65.0315f,-50.0312f}},
+    {11778449600010712832ULL,13743001165460406980ULL,2596245316776241215ULL,2596245316776241215ULL,2,288759,415002,{135.51f,61.9023f,-51.5045f}},
+    {6314395211500904067ULL,13745808218646661988ULL,6747930915576436910ULL,6747930915576436910ULL,0,288778,415022,{135.51f,61.9023f,-52.9892f}},
+    {2717987323232962061ULL,13745795024507123456ULL,6797860804317020144ULL,6797860804317020144ULL,0,288794,415039,{135.715f,65.0315f,-51.7316f}},
+    {17422511048883612609ULL,13745796124018751667ULL,3412224849351548943ULL,3412224849351548943ULL,1,288818,415060,{134.06f,65.0315f,-51.7316f}},
+    {11778449600010712832ULL,13745798323042008089ULL,2596244217264613004ULL,2596244217264613004ULL,3,288833,415079,{135.715f,65.0315f,-50.0312f}},
+    {6314395211500904067ULL,13745795024507123456ULL,6747932015088065121ULL,6747932015088065121ULL,1,288855,415103,{135.715f,65.0315f,-51.7316f}},
+    {2717987323232962061ULL,13745795024507123456ULL,6797861903828648355ULL,6797861903828648355ULL,1,288870,415120,{135.715f,65.0315f,-51.7316f}},
+};
+inline void AssaultWithNames(bool credited){
+    namespace bt=boss_infected_tests;
+    namespace bi=standalone::boss_infected;
+    namespace outcome=standalone::encounter_outcome;
+    const auto readRoot=standalone::enemy_animation::readNativeRoot;
+    standalone::enemy_animation::readNativeRoot=enemy_fixture::InfectedActor::Read;
+    Driver d;const auto start=d.now;
+    auto arena=bt::RattlerRoom();arena.run=Room.run;arena.host=Room.host;arena.guest=Room.guest;
+    arena.scope=en::scopeVersion.load();
+    auto host=std::make_unique<bi::Book>();
+    host->Configure(ej::Role::Host,true,ej::EnemyFollow::On);
+    host->HostAuthority(true,ej::GuestDeathAuthority::PlayerLethal);
+    host->Link(Room.run,true);host->EnterStandaloneEncounter();
+    auto& events=outcome::journal;
+    events.Begin(90000+unsigned(credited),Room.run,bi::Rattler,{start,Room.run},true);
+    standalone::encounter_scaling::ObserveMode(arena.scope,1);
+    for(unsigned i=0;i<3;++i){
+        const auto& a=bt::extras[i];const auto& b=bt::extras[2-i];
+        auto source=bt::Draw(a.id,a.host,bt::Clicker,false),copy=bt::Draw(b.id,b.guest,bt::Clicker,false);
+        source.body.handle=100+i;copy.body.handle=200+i;
+        arena.hosting=true;bt::Enroll(*host,arena,source,start);
+        arena.hosting=false;bt::Enroll(en::book,arena,copy,start);
+        Check(source.named&&copy.named&&source.spawner==a.key&&copy.spawner==b.key,"same names in reverse arrival order");
+    }
+    Check(!en::waveOrders.SlotsUsed(Room)&&!en::GuestCredit(d.link),"extras consume no slots or credit");
+    std::vector<std::unique_ptr<NativeFixture>> lives;
+    unsigned n{};
+    for(const auto& human:humans){
+        ++n;
+        auto& f=*lives.emplace_back(std::make_unique<NativeFixture>(false));NativeFixture::current=&f;
+        auto* object=f.actors[0]->object.data();
+        const Id table=standalone::enemy_animation::game+0x2b9c020;
+        std::memcpy(object,&table,8);std::memcpy(object+0xc0,&human.guest,8);
+        const auto at=start+500+n*50;
+        const auto key=host->OrderedKey(Room.run,Room.encounter,human.recipe,human.ordinal);
+        Check(host->RecordSpawn(key,human.marker,human.host,ej::WaveSpawnRecipe,false,at,false,0,true,human.source),
+              "ordinary host wave member");
+        w::Message message{Room,{human.recipe,human.marker,human.host,static_cast<std::uint16_t>(n),
+            human.ordinal,human.point,true},static_cast<std::uint16_t>(n),false,true};
+        w::Message decoded{};
+        Check(w::Decode(w::Encode(message),decoded)&&d.Receive(decoded,at)&&d.Receive(decoded,at),"signed slot and retry");
+        Check(!d.Try(at,human.recipe)&&d.out&&f.calls==1&&f.received[0]==human.recipe&&f.received[1]==human.marker,
+              "single human constructor with original marker");
+        w::Point actual{};std::memcpy(actual.data(),object+0x130,sizeof actual);
+        const auto v=en::book.Local(human.guest);
+        Check(actual==human.point&&v.key.spawner==human.recipe&&v.key.occurrence==human.ordinal&&
+              !v.enrolledHandle&&en::waveOrders.SlotsUsed(Room)==n,"unchanged human point and ordinal");
+    }
+    struct Poll : bt::Scene {
+        bool host{};
+        ej::MeleeBody MeleeBinding(Id id,std::uintptr_t)const{
+            for(unsigned i=0;i<3;++i)if(bt::extras[i].id==id)
+                return {host?100u+i:202u-i,host?bt::extras[i].host:bt::extras[i].guest};
+            for(const auto& h:humans)if(id==(host?h.host:h.guest))return {id,host?h.source:h.copy};
+            return {};
+        }
+        void Step(Id tick){now=tick;roster->AfterStandaloneFrame(*this,ej::VmCallSite,1);}
+    };
+    Poll source,copy;source.host=true;source.roster=host.get();copy.roster=&en::book;
+    auto send=[&](Poll& from,Poll& to,Id at){
+        ej::EnemyPage page{},wire{};
+        Check(from.roster->Build(at,true,from.host?Room.host:Room.guest,from.host?Room.guest:Room.host,page)&&
+              page.total==27&&ej::DecodeEnemies(ej::EncodeEnemies(page),wire)&&page==wire,"27 rows on existing wire");
+        to.roster->Receive(wire,at+1);
+    };
+    for(unsigned i=0;i<12;++i){
+        const auto at=start+2500+250*i;
+        source.Step(at);copy.Step(at);send(source,copy,at+10);send(copy,source,at+10);
+    }
+    for(const auto& a:bt::extras){
+        const auto h=host->Local(a.id),g=en::book.Local(a.id);
+        Check(h.peerAlive&&g.peerAlive&&h.paired&&g.paired&&g.alive&&h.alive&&h.peerId==a.id&&g.peerId==a.id&&
+              h.enrolledGeneration==a.host&&g.enrolledGeneration==a.guest,"both seats paired by name");
+    }
+    for(const auto& h:humans)Check(host->Local(h.host).peerId==h.guest&&en::book.Local(h.guest).peerId==h.host,
+                                   "all recorded humans paired");
+    Check(d.returns==24&&en::waveOrders.Status().received==24&&!en::waveOrders.Status().backfills&&
+          !en::waveOrders.Peek(Room)&&!en::GuestCredit(d.link),"exactly 24 signed arrivals without credit");
+    if(credited){
+        const auto token=events.Active();
+        events.Note(token,outcome::Event::Complete,{start+6000,Room.run});
+        events.Note(token,outcome::Event::Credited,{start+6046,Room.run},tr::Of(Room));
+        Check(en::RetireUnsignedWave(d.link)&&en::GuestCredit(d.link)==start+6046,"original credit time retires unsigned call");
+        en::Game game{&d.fixture};Id out[2]{};
+        Check(en::GuestWave(game,NativeFixture::Script,out,5,{humans[0].recipe,900,0,0,1},d.link,{},false)==out&&
+              !out[0]&&d.returns==24&&!d.fixture.calls,"unsigned tail cannot construct after credit");
+    }
+    events.Suspend();standalone::enemy_animation::readNativeRoot=readRoot;
+    std::cout<<"PASS Rattler 24 original human births plus 3 named pairs, retries and markers, credit "<<credited<<'\n';
+}
+
 inline void Run(){
+    AssaultWithNames(false);
     Ceiling();Progress();Freshness();
     const auto read=standalone::enemy_animation::readNativeRoot;
     standalone::enemy_animation::readNativeRoot=enemy_fixture::InfectedActor::Read;

@@ -1,10 +1,19 @@
 // Included inside standalone::enemies, with the same actor resolver as wave births.
 inline auto& bossCensus=boss_infected::census;
 
+inline bool IndependentRootSpace(std::uintptr_t actor);
+inline bool FreeOpening(const wave_spawns::LocalBody& body,boss_infected::Row& row,std::uint64_t now);
+
 inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss_infected::Room room,
                                   boss_infected::Row& row,std::uint64_t now){
     const auto& candidate=row.body;
     const auto local=book.Local(candidate.id);
+    const bool assault=room.sub==boss_infected::Rattler;
+    if(assault){
+        row.registration=boss_infected::reservations.Get(room.scope,candidate.id);
+        if(!local.key&&row.registration!=boss_infected::Registration::Absent)return "constructor reserved";
+        if(!local.key&&row.ambiguous)return "competing draw";
+    }
     if(row.registered){
         if(!local.key||local.key.spawner!=row.spawner||local.key.occurrence!=row.occurrence)return "original life left";
         const auto life=book.ScriptBody(local.key,candidate.generation,candidate.handle);
@@ -26,9 +35,10 @@ inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss
     wave_spawns::Signature signature{};
     WaveSignature(body,&signature);
     if(!signature.npcClass||!signature.archetype)return "signature unavailable";
-    if(row.registered&&row.signature!=signature)return "signature changed";
+    if((row.registered||row.verified)&&row.signature!=signature)return "signature changed";
     row.signature=signature;
-    if(!boss_infected::SupportedBody(candidate.id,signature.archetype))
+    if(assault?!boss_infected::NamedKey(room.sub,candidate.id,signature.archetype):
+       !boss_infected::SupportedBody(candidate.id,signature.archetype))
         return "unsupported archetype";
     if(enemy_death::retail::ReadBound(base,actor,candidate.id,candidate.generation)!=enemy_death::Life::Alive)
         return "unconfirmed life";
@@ -37,29 +47,56 @@ inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss
         return "id lookup differs";
     Game query{context};
     const auto faction=query.Faction(candidate.id);
-    if(query.Faulted()||faction==query.Faction(encounter_join::PlayerSymbol)||query.Faulted()||
+    if(query.Faulted())return "no living hostile";
+    row.faction=faction;row.playerFaction=query.Faction(encounter_join::PlayerSymbol);
+    if(query.Faulted()||faction==row.playerFaction||(assault&&(!faction||!row.playerFaction))||
        !query.ReadEnemyLife(candidate.id).alive||query.Faulted())return "no living hostile";
+    if(assault&&!local.key){
+        nr_enemy::pose::NativePose pose{};
+        if(!row.initialAt&&enemy_animation::ReadRoot(actor,pose)){
+            row.initial={pose.position[0],pose.position[1],pose.position[2]};
+            if(wave_spawns::ValidPoint(row.initial))row.initialAt=now;
+            else row.initial={};
+        }
+        if(!FreeOpening(body,row,now))return "stock placement";
+    }
     const auto latest=channel.Raw();
     if(!latest.Same(link)||latest.host!=link.host||!latest.Fresh(query.Tick())||room.scope!=scopeVersion.load()||
        !worldActive||!native_join::shared.actorAllowed||!SameWaveBody(body)||mem::Resolve(handle)!=actor)
         return "scope or handle changed";
-    return boss_infected::Admit(book,room,row,now);
+    if(!assault)return boss_infected::Admit(book,room,row,now);
+    const boss_infected::Encounter expected{room.node,room.sub,room.attempt,room.run};
+    if(!bossCensus.Unique(room,row)||boss_infected::current.load()!=expected||
+       !(channel.PeerCapabilities()&nr_enemy::CapAuthority)||native_join::practiceProfile)return "room or identity changed";
+    if(local.key)return boss_infected::Admit(book,room,row,now);
+    return waveOrders.WithoutWave(WaveScope(link),candidate.id,[&]{
+        if(boss_infected::current.load()!=expected||room.scope!=scopeVersion.load()||
+           !bossCensus.Unique(room,row)||!SameWaveBody(body))return "room or identity changed";
+        return boss_infected::Admit(book,room,row,now);
+    });
 }
 
-inline void ServiceBossBodies(void* context,const nr_enemy::Link& link,std::uint64_t version,std::uint64_t now,bool eligible){
+template<class Inspect>
+inline void ServiceBossBodies(const nr_enemy::Link& link,std::uint64_t version,std::uint64_t now,bool eligible,
+                              boss_infected::Encounter place,Inspect inspect){
     if(!eligible||!version||!link.Fresh(now)||native_join::practiceProfile||!native_join::shared.actorAllowed||
+       !place.start||place.start!=link.run||place!=boss_infected::current.load()||
+       !(boss_infected::SupportedRoom(place.node,place.sub)||(boss_infected::OrdinaryRoom(place.node,place.sub)&&place.attempt))||
        link.hostBoot==link.joinBoot||version!=scopeVersion.load()){
         if(bossCensus.Enabled())bossCensus.Activate({});
         return;
     }
-    const boss_infected::Room room{version,link.hostBoot,link.joinBoot,boss_infected::Theater,link.run,link.encounter,link.host};
+    const boss_infected::Room room{version,link.hostBoot,link.joinBoot,place.sub,link.run,link.encounter,link.host,place.node,place.attempt};
     bossCensus.Activate(room);
     std::unique_lock guard(spawnCalls,std::try_to_lock);
     if(!guard)return;
     for(unsigned i=0;i<4;++i){
         boss_infected::Row row{};
         if(!bossCensus.Take(room,now,row))break;
-        row.gate=InspectBossBody(context,link,room,row,now);
+        if(place!=boss_infected::current.load()||version!=scopeVersion.load())break;
+        row.gate=inspect(room,row);
+        if(!row.registered&&row.verified!=now)row.verified=0;
+        if(place!=boss_infected::current.load()||version!=scopeVersion.load())break;
         bossCensus.Store(room,row);
     }
 }

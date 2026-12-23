@@ -448,6 +448,10 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     r97_look::Spawn look;r97_look::Begin(look,LookKey(request.key,scope,version),ordered?&placement:nullptr,!scope.host&&wave?request.hostId:0);
     auto* result=r97_look::Call(&look,original,out,count,argv,context);
     const auto error=GetLastError();std::uint64_t recordedId{};unsigned hostSlot{};
+    if(result&&*result&&!request.key.run){
+        const auto body=WaveBody(*result);
+        boss_infected::reservations.Set(version,body.id,boss_infected::Registration::Refused);
+    }
     if(result&&*result&&request.key.run){
         const auto process=*result;
         // The original get-process-user-id returns +0xc0. A resolved native
@@ -461,16 +465,26 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
             r.occurrence=request.key.occurrence;r.hostId=id;r.generation=identity.handle.generation;
             r.marker=initial[1];r.point=placement.captured||placement.applied;r.returned=true;wave_trace::journal.Note(r);
         }
+        const bool reserve=boss_infected::Known(id);
+        if(reserve){
+            boss_infected::reservations.Set(version,id,wave?boss_infected::Registration::Wave:boss_infected::Registration::Pending);
+            if(!wave&&identity.id==id&&bossCensus.Accepts(version,id)&&
+               boss_infected::current.load().sub==boss_infected::Rattler&&enemy_animation::Family(process)==1)
+                bossCensus.Offer(version,{id,identity.handle.slot,identity.handle.generation},true,game.Tick());
+        }
         if(id&&!game.faulted&&book.RecordSpawn(request.key,initial[1],id,wave?encounter_join::WaveSpawnRecipe:0,
                 false,game.Tick(),false,0,true,identity.id==id?identity.handle.generation:0,
                 ordered&&scope.host&&assault_director::director.Ordinal(WaveScope(scope)))){
             recordedId=id;
             SpawnEvidence(request.key,id,process,scope.host);
-            if(!wave&&bossCensus.Enabled()==version&&identity.id==id&&enemy_animation::Family(process)==1)
+            if(!wave&&bossCensus.Enabled()==version&&identity.id==id&&enemy_animation::Family(process)==1&&
+               boss_infected::current.load().sub==boss_infected::Theater)
                 bossCensus.Offer(version,{id,identity.handle.slot,identity.handle.generation},true,game.Tick());
             if(ordered&&scope.host)hostSlot=PublishWaveBirth(request.key,WaveScope(scope),initial[1],id,process,placement);
             if(wave&&!scope.host){r15_context::Scope nativeWork;if(nativeWork)PlaceNewWave(game,request.key,id);}
         }
+        if(reserve&&!wave)boss_infected::reservations.Set(version,id,recordedId?
+            boss_infected::Registration::Recorded:boss_infected::Registration::Refused);
         if(wave&&practice::ActiveRoom())practice::room.Remember(initial[0],process,game.faulted?0:id,base);
     }
     if(ordered&&scope.host&&result&&*result){
@@ -680,6 +694,7 @@ inline std::atomic<std::uint64_t> deadPlacementRefusals{},unknownLifePlacementRe
 inline bool SetOrdinaryRoot(std::uint64_t spawner,const nr_enemy::Binding& binding,std::uintptr_t slot,const RootPose& pose){
     const native_join::native::Handle handle{slot,binding.generation,0};
     if(!root_write::Current(root_write::Writer::EnemyWorld,binding.actor&&native_join::native::Resolve(handle)==binding.actor,binding.actor))return false;
+    if(boss_infected::RattlerKey(spawner,binding.id)&&!IndependentRootSpace(binding.actor))return false;
     if(infected_recovery::Supported(spawner)){
         const auto life=enemy_death::retail::ReadBound(enemy_animation::game,binding.actor,binding.id,binding.generation);
         if(life!=enemy_death::Life::Alive){
@@ -837,6 +852,8 @@ inline void CaptureHostMotion(const enemy_animation::Map& map,const RootPose& ro
            !v.AdmitsBody(map.id,map.handle,map.generation)||
            !guest_combat::EnrolledBody(v,map.actor,map.id,map.generation)))return;
     }
+    if(boss_infected::RattlerKey(map.spawner,map.id)&&(!map.peerId||
+       !boss_infected::Released(map.scope,{map.id,map.handle,map.generation},now)))return;
     channel.Capture(sample,now);++projectionReads;r97_roots::Wake();
 }
 inline void CaptureCommandRoot(const enemy_animation::Map& map,const RootPose& root,std::uint64_t now,std::uint32_t us){
@@ -1138,6 +1155,19 @@ inline bool IndependentRootSpace(std::uintptr_t actor){
     tw_player_root_commit::Parent parent{};
     return native_join::native::Read(actor+0x100,parent)&&tw_player_root_commit::Unparented(parent);
 }
+inline bool FreeOpening(const wave_spawns::LocalBody& body,boss_infected::Row& row,std::uint64_t now){
+    const auto read=readRootController.load();
+    const auto reason=read?read(body.actor,body.id,body.generation).reason:enemy_motion::RootAuthority::Unreadable;
+    const bool independent=IndependentRootSpace(body.actor);
+    const auto owner=independent?enemy_motion::RootReasons[static_cast<unsigned>(reason)]:"parent or unreadable";
+    row.restraint=owner;
+    if(!independent||reason!=enemy_motion::RootAuthority::AI){
+        if(!row.held)row.held=now;
+        return false;
+    }
+    if(!row.released)row.released=now;
+    return true;
+}
 inline bool FreshRootPair(const Track& t,const enemy_animation::Map& m,const nr_enemy::Link& link,std::uint64_t now){
     return t.key.run==link.run&&t.key.encounter==link.encounter&&OrdinaryHostPair(t,m,link,now)&&
         t.prior.age<=t.prior.received-t.boundAt&&t.current.age<=t.current.received-t.boundAt&&
@@ -1331,6 +1361,7 @@ inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,s
         host_root::Body body{};enemy_animation::Map resolved{};
         return host_root::ForActor(map.actor,body,resolved)&&resolved.actor&&host_root::Present(body,resolved,now);
     }
+    if(boss_infected::RattlerKey(map.spawner,map.id)&&!IndependentRootSpace(map.actor))return false;
     if(!setterProposal&&host_timing::humanEnabled.load()&&enemy_animation::Family(map.actor)==2){
         host_root::Body body{};enemy_animation::Map bound{};
         if(host_root::ForActor(map.actor,body,bound)&&body.human&&bound.actor){
@@ -1944,6 +1975,10 @@ struct PoseAdapter : nr_enemy::Adapter {
     }
     static void VictimHandoff(){++victim_roots::guestYields;}
     bool GuestVictim(const nr_enemy::Link& link,const nr_enemy::View& view,std::uint64_t now){
+        // An older peer, or a peer still waiting for stock release, has no
+        // matching name. Do not park the guest's own AI in AwaitHost.
+        if(view.enrolledHandle&&boss_infected::RattlerKey(view.key.spawner,view.key.id)&&
+           (!view.paired||view.peerId!=view.key.id||!view.peerAlive))return true;
         if(!physical.id||view.slot>=victim_roots::Slots)return false;
         const auto version=scopeVersion.load();
         const auto& offer=victim_roots::offers[view.slot];
@@ -2033,6 +2068,11 @@ inline bool SelectionPresentation(const enemy_animation::Map& map,const nr_enemy
     return read&&read(map,track.rosterSlot)==ClickerPerformer::Free;
 }
 inline bool Game::HostWillDriveRoot(std::uint64_t id,std::uint64_t now){
+    // A missing motion sample never authorizes legacy leash or walk placement.
+    if(boss_infected::Known(id)){
+        const auto view=book.Local(id);
+        if(view.enrolledHandle&&boss_infected::RattlerKey(view.key.spawner,id))return true;
+    }
     const auto link=channel.Raw();
     if(link.host||!link.Fresh(now)||!(channel.PeerCapabilities()&nr_enemy::CapAuthority))return false;
     PoseAdapter adapter(base,context);
@@ -2075,6 +2115,11 @@ inline void CaptureHost(Adapter& native,const nr_enemy::Link& link,std::uint64_t
                 }
             }
             continue;
+        }
+        if(view.enrolledHandle&&boss_infected::RattlerKey(view.key.spawner,view.key.id)){
+            const auto actor=native_join::native::Resolve({view.enrolledHandle,view.enrolledGeneration});
+            if(!boss_infected::PublishRoot(scope,{view.key.id,view.enrolledHandle,view.enrolledGeneration},now,
+               view.paired&&view.peerAlive&&view.peerId==view.key.id&&actor&&IndependentRootSpace(actor)))continue;
         }
         const auto reading=native.Read(view.key.id);
         if(!reading.valid){
@@ -2136,7 +2181,7 @@ inline void CaptureHost(Adapter& native,const nr_enemy::Link& link,std::uint64_t
     activePairs=count;
     // Each captured root expires individually while a guest spawn is still pending.
 }
-inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool held,CanBackfill canBackfill,std::uint32_t bossRun=0){
+inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool held,CanBackfill canBackfill,boss_infected::Encounter place={}){
     if(!installed||!context||caller!=encounter_join::VmCallSite)return;
     Game game{context,held};const auto now=game.Tick();
     static std::uint64_t last{},lastVersion{};static bool previousHold{};
@@ -2157,7 +2202,9 @@ inline void Script(void* context,std::uint64_t caller,std::uint64_t symbol,bool 
     const bool active=world&&!paused;
     const auto link=channel.Context(now);
     const bool authority=(channel.PeerCapabilities()&nr_enemy::CapAuthority)!=0;
-    ServiceBossBodies(context,link,version,now,active&&authority&&bossRun&&bossRun==link.run);
+    ServiceBossBodies(link,version,now,active&&authority,place,[&](auto room,auto& row){
+        return InspectBossBody(context,link,room,row,now);
+    });
     infected_motion_counts::counts.Time(active&&authority&&!link.host&&link.Fresh(now)&&!native_join::practiceProfile?version:0,now);
     PoseAdapter native(base,context);
     static std::uint64_t scriptFrame{};

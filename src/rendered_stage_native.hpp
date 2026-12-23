@@ -1343,7 +1343,7 @@ inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
     freeze::RenderJob();
     const auto admitted=tw_player_root_owner::passActor.load(std::memory_order_acquire);
     const auto h=Job(data);
-    // The boss census is gameplay (Theater roster pairing), so it must not depend on the wave
+    // The existing-body census is gameplay, so it must not depend on the wave
     // recording switch; only the trace row is optional.
     const auto scope=enemies::scopeVersion.load();
     const bool census=scope&&boss_infected::census.Enabled()==scope;
@@ -1352,8 +1352,8 @@ inline std::uint64_t __fastcall AroundJob(unsigned type,void* data,bool flag){
         Id id{};
         if(actor&&mem::Read(actor+0xc0,id)&&id){
             const auto tick=GetTickCount64();
-            if(census&&enemy_animation::Family(actor)==1)
-                boss_infected::census.Offer(scope,{id,h.slot,h.generation},false,tick);
+            if(census&&boss_infected::census.Accepts(scope,id)&&enemy_animation::Family(actor)==1)
+                boss_infected::census.Draw(scope,{id,h.slot,h.generation},tick);
             if(trace_options::wave){
                 wave_trace::Row r{};r.event=wave_trace::Event::Draw;r.tick=tick;
                 r.frame=RenderFrame();r.scope=scope;r.generation=h.generation;

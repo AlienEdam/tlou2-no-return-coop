@@ -44,7 +44,7 @@ struct World {
     nr_enemy::View Row(const hits::Target&)const{return row;}
     nr_enemy::Binding Find(Id)const{return binding;}
 };
-inline void Orders(){
+inline void Orders(std::span<const motion::Name> cases,bool assault){
     using enum Change;
     const auto image=mem::game,version=en::scopeVersion.exchange(Guest.scope);
     std::array<mem::Handle,2> seats{};
@@ -59,8 +59,9 @@ inline void Orders(){
     const auto pins=std::make_unique<ew::Pins>();
     standalone::infected_archetype::registry.Begin(Guest.scope);
     unsigned schedules{},accepted{},rejected{};
-    Id tick=Id{1}<<51;
-    for(const auto& name:motion::names)for(bool host:{false,true}){
+    // Link resets the encounter but the shared roster retains its last poll time.
+    Id tick=(Id{1}<<51)+(assault?(Id{1}<<32):0);
+    for(const auto& name:cases)for(bool host:{false,true}){
         World world;
         const auto gen=host?name.host:name.guest,next=host?name.nextHost:name.nextGuest;
         const auto hp=reinterpret_cast<Id>(world.health.data());
@@ -70,7 +71,9 @@ inline void Orders(){
         auto arena=Guest;arena.hosting=host;
         en::book.Link(0,false);Start(en::book,host);
         auto born=Draw(name.id,gen,name.type,false);born.body.handle=world.Slot();
-        bi::Admit(en::book,arena,born,tick-10);
+        if(assault)arena=RattlerRoom(host);
+        Enroll(en::book,arena,born,tick-10);
+        if(assault&&host)bi::PublishRoot(Guest.scope,born.body,tick,true);
         ej::EnemyPage p{};p.role=host?ej::Role::Join:ej::Role::Host;
         p.sender=host?Guest.guest:Guest.host;p.receiver=host?Guest.host:Guest.guest;
         p.seq=Guest.run;p.epoch=Guest.encounter;p.serial=p.total=p.count=1;
@@ -160,8 +163,8 @@ inline void Orders(){
     en::book.Link(0,false);en::channel.Reset();en::scopeVersion=version;mem::game=image;
     en::worldActive=active;native_join::shared.actorAllowed=allowed;
     standalone::infected_archetype::registry.Begin(0);
-    Check(schedules==282240&&accepted+rejected==schedules*6,"every channel permutation and change boundary");
-    std::cout<<"PASS boss infected six channels "<<schedules<<" orders "<<accepted<<" original or relocated "<<rejected<<" refused\n";
+    Check(schedules==(assault?211680u:282240u)&&accepted+rejected==schedules*6,"every channel permutation and change boundary");
+    std::cout<<(assault?"PASS Rattler six channels ":"PASS boss infected six channels ")<<schedules<<" orders "<<accepted<<" original or relocated "<<rejected<<" refused\n";
 }
 
 // Exercise the actual order service, including a change inside the life read.
@@ -185,10 +188,10 @@ struct Changing : Scene {
     ej::EnemyReading ReadEnemyLife(Id id){return ReadEnemy(id);}
     void Step(Id at){now=at;roster->AfterStandaloneFrame(*this,ej::VmCallSite,1);}
 };
-inline void Deaths(){
+inline void Deaths(std::span<const motion::Name> group,bool assault){
     using enum Changing::Swap;
     unsigned cases{};
-    for(const auto& name:motion::names)for(bool host:{false,true})for(bool held:{false,true})
+    for(const auto& name:group)for(bool host:{false,true})for(bool held:{false,true})
     for(bool during:{false,true})for(bool dead:{false,true})for(auto swap:{None,Slot,Generation,Both,Missing})
     for(unsigned delay:{50u,100u,150u,199u,200u,201u,250u}){
         if((host&&(held||delay<200))||(held&&delay<=50))continue;
@@ -196,7 +199,8 @@ inline void Deaths(){
         auto roster=std::make_unique<bi::Book>();Start(*roster,host);
         auto arena=Guest;arena.hosting=host;
         auto row=Draw(name.id,gen,name.type,false);
-        bi::Admit(*roster,arena,row,900);
+        if(assault)arena=RattlerRoom(host);
+        Enroll(*roster,arena,row,900);
         Changing game;game.roster=roster.get();game.generation=gen;game.Step(1000);
         ej::EnemyPage p{};p.role=host?ej::Role::Join:ej::Role::Host;
         p.sender=host?Guest.guest:Guest.host;p.receiver=host?Guest.host:Guest.guest;
@@ -222,7 +226,10 @@ inline void Deaths(){
         }
         ++cases;
     }
-    std::cout<<"PASS boss infected "<<cases<<" held, missing and changed life reads on both seats\n";
+    std::cout<<(assault?"PASS Rattler ":"PASS boss infected ")<<cases<<" held, missing and changed life reads on both seats\n";
 }
-inline void Run(){Orders();Deaths();}
+inline void Run(){
+    Orders(motion::names,false);Deaths(motion::names,false);
+    Orders(motion::assaultNames,true);Deaths(motion::assaultNames,true);
+}
 }

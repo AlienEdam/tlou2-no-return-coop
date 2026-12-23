@@ -837,6 +837,16 @@ public:
         }
         return {};
     }
+    // Same lock order as FinishAndRecord. Never claim a stock return that
+    // has not yet reached the roster, including out-of-order signed births.
+    template<class Admit> const char* WithoutWave(Scope s,Id id,Admit admit)const{
+        std::lock_guard guard(mutex_);
+        if(!s||scope_!=s)return "wave scope changed";
+        for(const auto& p:pending_)if(p.body.id==id)return "pending wave";
+        for(const auto& e:slots_)if(e.birth.hostId==id||e.body.id==id||e.createdGuestId==id||
+            e.acceptedClaim.id==id||e.claim.stockId==id)return "wave identity";
+        return admit();
+    }
     bool MayRetire(Scope s,LocalBody body,Id now)const{
         std::lock_guard guard(mutex_);
         if(!Guest(s)||contiguous_!=total_||!HostActive(now))return false;

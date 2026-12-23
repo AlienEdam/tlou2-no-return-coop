@@ -14,6 +14,24 @@ inline constexpr Id Theater=Sid("t2r-theater-fight");
 constexpr bool SupportedRoom(Id node,Id sub){
     return node==Sid("t2r-bosses")&&sub==Theater;
 }
+inline constexpr Id Assault=Sid("t2r-assault"),Rattler=8783156611744500662ULL;
+inline constexpr std::array<Id,3> Names{7832596307242700966ULL,7832598506265957388ULL,7832599605777585599ULL};
+constexpr unsigned NameIndex(Id id){
+    for(unsigned i=0;i<Names.size();++i)if(Names[i]==id)return i;
+    return static_cast<unsigned>(Names.size());
+}
+constexpr bool Known(Id id){return NameIndex(id)<Names.size();}
+constexpr bool OrdinaryRoom(Id node,Id sub){return node==Assault&&sub==Rattler;}
+struct Encounter {
+    Id node{},sub{},attempt{};
+    std::uint32_t start{};
+    bool operator==(const Encounter&)const=default;
+};
+inline std::atomic<Encounter> current{};
+constexpr Encounter Context(Id node,Id sub,std::uint32_t start,Id attempt,bool ready,bool samePlace){
+    if(!ready||!start||(!SupportedRoom(node,sub)&&!(OrdinaryRoom(node,sub)&&attempt&&samePlace)))return {};
+    return {node,sub,attempt,start};
+}
 constexpr Id ScriptId(Id spawner,std::uint16_t occurrence);
 // Retail uses a distinct authored name for this infected. Its numeric runtime
 // archetype was absent from the old records. Never guess a Stalker descriptor.
@@ -31,8 +49,10 @@ constexpr bool SupportedBody(Id id,Id archetype){
 // a domain separate from the retail spawners. Handles, generation, position,
 // discovery order and local time are deliberately absent from this key.
 constexpr Id NamedKey(Id sub,Id id,Id archetype){
-    if(sub!=Theater||!SupportedBody(id,archetype))return 0;
-    Id hash=Sid("nr-boss-named-infected");
+    if(sub==Theater){
+        if(!SupportedBody(id,archetype))return 0;
+    }else if(sub!=Rattler||!Known(id)||infected_archetype::FromActor(archetype)!=infected_archetype::Kind::Clicker)return 0;
+    Id hash=sub==Theater?Sid("nr-boss-named-infected"):Sid("nr-encounter-named-infected");
     for(const auto word:{sub,id,archetype})for(unsigned i=0;i<8;++i)
         hash=(hash^static_cast<std::uint8_t>(word>>(i*8)))*1099511628211ULL;
     return hash;
@@ -46,16 +66,61 @@ constexpr Id ScriptId(Id spawner,std::uint16_t occurrence){
     return hash;
 }
 
+constexpr bool RattlerKey(Id spawner,Id id){
+    return Known(id)&&spawner==NamedKey(Rattler,id,Sid("infected-clicker"));
+}
 struct Room {
     Id scope{},host{},guest{},sub{};
     std::uint32_t run{},encounter{};
     bool hosting{};
+    Id node{Sid("t2r-bosses")},attempt{};
     bool operator==(const Room&) const=default;
 };
 struct Candidate {
     Id id{},handle{};
     std::uint32_t generation{};
     bool operator==(const Candidate&) const=default;
+};
+// Protected by spawnCalls. Reserve by ID, even before the first draw or
+// activation, so a dropped worker offer cannot hide a failed constructor.
+enum class Registration {Absent,Pending,Recorded,Refused,Wave};
+class Reservations {
+    Id scope_{};
+    std::array<Registration,Names.size()> entries_{};
+public:
+    void Set(Id scope,Id id,Registration value){
+        if(!scope||!Known(id))return;
+        if(scope_!=scope){scope_=scope;entries_={};}
+        entries_[NameIndex(id)]=value;
+    }
+    Registration Get(Id scope,Id id)const{
+        return scope_==scope&&Known(id)?entries_[NameIndex(id)]:Registration::Absent;
+    }
+};
+inline Reservations reservations;
+// Only the script pass samples stock parenting. Command workers can
+// publish ordinary roots only for the same recently released host life.
+struct Release {
+    Id scope{},handle{},at{};
+    unsigned generation{};
+};
+inline std::array<std::atomic<Release>,Names.size()> releases{};
+inline bool PublishRoot(Id scope,Candidate body,Id now,bool independent){
+    const auto i=NameIndex(body.id);
+    if(i>=Names.size())return false;
+    releases[i].store(independent?Release{scope,body.handle,now,body.generation}:Release{});
+    return independent;
+}
+inline bool Released(Id scope,Candidate body,Id now){
+    const auto i=NameIndex(body.id);
+    if(i>=Names.size())return false;
+    const auto r=releases[i].load();
+    return r.scope==scope&&r.handle==body.handle&&r.generation==body.generation&&r.at&&now>=r.at&&now-r.at<=150;
+}
+struct Motion {
+    Id received{},age{},beforeAt{},afterAt{};
+    wave_spawns::Point host{},before{},after{};
+    const char* owner{"unobserved"};
 };
 struct Row {
     Candidate body{};
@@ -64,39 +129,63 @@ struct Row {
     std::uint16_t occurrence{};
     bool constructor{},draw{},named{},peerAlive{},peerDead{};
     const char* gate{"pending"};
+    Id firstDraw{},verified{},released{},held{},faction{},playerFaction{},initialAt{};
+    wave_spawns::Point initial{};
+    Registration registration{};
+    Motion motion{};
+    const char* restraint{"unobserved"};
+    bool ambiguous{};
 };
 struct Snapshot {
     Room room{};
     std::array<Row,48> rows{};
-    unsigned count{},full{};
+    unsigned count{},full{},busy{};
 };
 // Animation jobs run on workers. Only copy identities there, never query the VM,
 // take a blocking lock, or keep an actor pointer. Re-resolve on the script pass.
 class Census {
     mutable std::mutex mutex_;
-    Snapshot snapshot_{};
+    Snapshot snapshot_{},previous_{};
+    std::atomic<Id> sub_{};
     std::atomic<Id> enabled_{};
     std::atomic<unsigned> busy_{};
     unsigned next_{};
 public:
     Id Enabled()const{return enabled_.load(std::memory_order_acquire);}
     void Activate(Room r){
-        if(!r.scope){enabled_=0;return;} // retain the last evidence after leaving
-        if(Enabled()==r.scope)return;
         std::lock_guard guard(mutex_);
-        if(snapshot_.room!=r){snapshot_={};snapshot_.room=r;next_=0;busy_=0;}
-        enabled_=r.scope;
+        if(!r.scope){
+            enabled_=0;
+            for(unsigned i=0;i<snapshot_.count;++i)snapshot_.rows[i].verified=0;
+            return;
+        }
+        if(snapshot_.room!=r){
+            previous_=snapshot_;previous_.busy=busy_.load();snapshot_={};snapshot_.room=r;next_=0;busy_=0;
+        }
+        sub_=r.sub;enabled_=r.scope;
+    }
+    bool Accepts(Id scope,Id id)const{
+        return scope&&Enabled()==scope&&(sub_.load()==Theater||Known(id));
+    }
+    void Draw(Id scope,Candidate body,Id now){
+        if(Accepts(scope,body.id))Offer(scope,body,false,now);
     }
     void Offer(Id scope,Candidate body,bool constructor,Id now){
         if(!body.id||!body.handle||!body.generation||!scope||!now||scope!=Enabled())return;
         std::unique_lock guard(mutex_,std::try_to_lock);
         if(!guard){++busy_;return;}
-        if(scope!=snapshot_.room.scope||scope!=Enabled())return;
+        if(scope!=snapshot_.room.scope||scope!=Enabled()||
+           (snapshot_.room.sub!=Theater&&!Known(body.id)))return;
         unsigned i=0;
         while(i<snapshot_.count&&snapshot_.rows[i].body!=body)++i;
         if(i==snapshot_.rows.size()){++snapshot_.full;return;}
         auto& row=snapshot_.rows[i];
-        if(i==snapshot_.count){++snapshot_.count;row.body=body;row.first=now;}
+        if(i==snapshot_.count){
+            if(snapshot_.room.sub==Rattler)for(unsigned j=0;j<i;++j)
+                if(snapshot_.rows[j].body.id==body.id)row.ambiguous=snapshot_.rows[j].ambiguous=true;
+            ++snapshot_.count;row.body=body;row.first=now;
+        }
+        if(!constructor&&!row.firstDraw)row.firstDraw=now;
         row.last=now;
         if(constructor)row.constructor=true;else row.draw=true;
     }
@@ -113,26 +202,64 @@ public:
     }
     void Store(Room room,const Row& row){
         std::lock_guard guard(mutex_);
-        if(snapshot_.room!=room)return;
+        if(snapshot_.room!=room||Enabled()!=room.scope)return;
         for(unsigned i=0;i<snapshot_.count;++i){
             auto& r=snapshot_.rows[i];
             if(r.body!=row.body||r.checked!=row.checked)continue;
             const auto saved=r;r=row;r.last=saved.last;r.constructor=saved.constructor;r.draw=saved.draw;
+            r.firstDraw=saved.firstDraw;r.ambiguous=saved.ambiguous;r.motion=saved.motion;
             break;
         }
     }
+    // Recheck a competing draw after the native reads. A second handle or
+    // generation is never a second opportunity to allocate this name.
+    bool Unique(Room room,const Row& row)const{
+        std::lock_guard guard(mutex_);
+        if(snapshot_.room!=room||Enabled()!=room.scope)return false;
+        for(unsigned i=0;i<snapshot_.count;++i){
+            const auto& r=snapshot_.rows[i];
+            if(r.body==row.body)return !r.ambiguous&&r.constructor==row.constructor;
+        }
+        return false;
+    }
+    template<class Note> void Observe(Id scope,Candidate body,Id key,Note note){
+        if(!RattlerKey(key,body.id)||scope!=Enabled())return;
+        std::unique_lock guard(mutex_,std::try_to_lock);
+        if(!guard){++busy_;return;}
+        if(snapshot_.room.scope!=scope||snapshot_.room.sub!=Rattler)return;
+        for(unsigned i=0;i<snapshot_.count;++i){
+            auto& r=snapshot_.rows[i];
+            if(r.body==body&&r.spawner==key){note(r.motion);return;}
+        }
+    }
     Snapshot Copy()const{std::lock_guard guard(mutex_);return snapshot_;}
-    std::string Status()const{
-        const auto data=Copy();const auto& room=data.room;
+    static std::string Position(wave_spawns::Point p){
+        return "["+std::to_string(p[0])+","+std::to_string(p[1])+","+std::to_string(p[2])+"]";
+    }
+    static std::string Describe(const Snapshot& data,unsigned busy){
+        const auto& room=data.room;
         using std::to_string;
         std::string out="{\"scope\":"+to_string(room.scope)+",\"hostBoot\":"+to_string(room.host)+
             ",\"guestBoot\":"+to_string(room.guest)+",\"sub\":"+to_string(room.sub)+",\"run\":"+to_string(room.run)+
             ",\"encounter\":"+to_string(room.encounter)+",\"hosting\":"+to_string(room.hosting)+
-            ",\"busy\":"+to_string(busy_.load())+",\"full\":"+to_string(data.full)+",\"rows\":[";
+            ",\"busy\":"+to_string(busy)+",\"full\":"+to_string(data.full)+",\"rows\":[";
         for(unsigned i=0;i<data.count;++i){
             const auto& r=data.rows[i];
             if(i)out+=',';
-            out+="{\"id\":"+to_string(r.body.id)+",\"generation\":"+to_string(r.body.generation)+
+            out+="{";
+            if(room.sub==Rattler){
+                const auto& m=r.motion;
+                out+="\"initialAt\":"+to_string(r.initialAt)+",\"initial\":"+Position(r.initial)+",\"firstDraw\":"+to_string(r.firstDraw)+",\"registration\":"+to_string(unsigned(r.registration))+
+                    ",\"registrationRefused\":"+to_string(r.registration==Registration::Refused)+
+                    ",\"ambiguous\":"+to_string(r.ambiguous)+",\"faction\":"+to_string(r.faction)+
+                    ",\"playerFaction\":"+to_string(r.playerFaction)+",\"restraint\":\""+r.restraint+
+                    "\",\"heldAt\":"+to_string(r.held)+",\"releasedAt\":"+to_string(r.released)+
+                    ",\"hostRootAt\":"+to_string(m.received)+",\"ageMs\":"+to_string(m.age)+
+                    ",\"hostRoot\":"+Position(m.host)+",\"beforeAt\":"+to_string(m.beforeAt)+
+                    ",\"before\":"+Position(m.before)+",\"afterAt\":"+to_string(m.afterAt)+
+                    ",\"after\":"+Position(m.after)+",\"owner\":\""+m.owner+"\",";
+            }
+            out+="\"id\":"+to_string(r.body.id)+",\"generation\":"+to_string(r.body.generation)+
                 ",\"npcClass\":"+to_string(r.signature.npcClass)+",\"source\":"+to_string(r.signature.sourceId)+
                 ",\"archetype\":"+to_string(r.signature.archetype)+",\"superStalker\":"+to_string(SuperStalker(r.body.id))+
                 ",\"hostLiveReceived\":"+to_string(r.hostLive)+",\"hostDeathReceived\":"+to_string(r.hostDeath)+
@@ -146,6 +273,15 @@ public:
                 ",\"deadTick\":"+to_string(r.dead)+",\"gate\":\""+r.gate+"\"}";
         }
         return out+"]}";
+    }
+    std::string Status()const{
+        Snapshot data,previous;unsigned busy{};
+        {std::lock_guard guard(mutex_);data=snapshot_;previous=previous_;busy=busy_.load();}
+        auto result=Describe(data,busy);
+        if(previous.room.sub==Rattler){
+            result.pop_back();result+=",\"previousAssault\":"+Describe(previous,previous.busy)+"}";
+        }
+        return result;
     }
 };
 inline Census census;
