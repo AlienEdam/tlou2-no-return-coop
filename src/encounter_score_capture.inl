@@ -6,7 +6,7 @@ extern "C" {
     std::uintptr_t ScoreStockFire{},ScoreStockHit{},ScoreStockDeath{},ScoreStockAlternate{};
     void ScoreGunFire(),ScoreFlameFire(),ScoreProjectile(),ScoreContact(),ScoreArea(),ScoreDeath(),ScoreAlternate();
 }
-inline bool installed{},sectionSupported{},nameTableSupported{};
+inline bool installed{},sectionSupported{},nameTableSupported{},accuracySupported{},percentSupported{};
 inline bool Install(std::uintptr_t base){
     namespace pins=standalone::retail::scoreboard;
     for(auto pin:pins::Pins)if(!pin_match::Matches(base,pin))return false;
@@ -18,6 +18,14 @@ inline bool Install(std::uintptr_t base){
         if(MH_CreateCallHook(reinterpret_cast<void*>(base+pins::Calls[i]),
              reinterpret_cast<void*>(base+pins::Targets[i]),reinterpret_cast<void*>(adapters[i]))!=MH_OK)return false;
     nameTableSupported=pin_match::Matches(base,pins::NameLookup);
+    // Registering optional reads in the mandatory startup audit would make a
+    // missing percent binding refuse the entire plugin. Require exact bytes here.
+    const auto verified=[base](const auto& bindings){
+        for(const auto& p:bindings)if(!pin_match::Strict(base+p.rva,p.size,p.expected))return false;
+        return true;
+    };
+    accuracySupported=failed_board::returnSupported&&verified(pins::AccuracyPins);
+    percentSupported=nameTableSupported&&verified(pins::PercentPins);
     sectionSupported=mem::Match(native_join::native_address::SetAlpha);
     for(const auto& pin:pins::SectionPins)sectionSupported&=pin_match::Matches(base,pin);
     namespace ui=native_join::pin;

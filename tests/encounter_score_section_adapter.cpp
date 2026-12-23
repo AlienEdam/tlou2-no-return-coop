@@ -5,6 +5,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#include "lib/run-join/encounter-start/start_core.hpp"
 #include "encounter_score_trace.hpp"
 #include "encounter_score_section.hpp"
 namespace fake {
@@ -95,6 +96,7 @@ void alpha(Id n,float value){
 void focus(Id n,bool value){writeTarget(n);CHECK(n>=id(12)&&!value);node(n).bytes[0x4e0]=1;}
 void scroll(float y){contentTop-=y;contentBottom+=y;layout();}
 }
+#include "encounter_accuracy.hpp"
 namespace native_join {
 namespace address_editor {using Bounds=standalone::scoreboard::section::Box;}
 namespace ui {
@@ -106,6 +108,9 @@ const char* localize(void* table,fake::Id key,bool* found){
     ++calls;
     if(lookupFault)RaiseException(0xe0123403,0,0,nullptr);
     *found=true;
+    if(key==menu::Sid("NUMBER_DECIMAL_PERCENT")||key==menu::Sid("NUMBER_DECIMAL_X_PERCENT_SINGLE")){
+        *found=!scores::unavailable;return "percent template";
+    }
     if(key==menu::Sid("PLAYER_SELECT_NAME_ELLIE"))return "ЭЛЛИ";
     if(key==menu::Sid("PLAYER_SELECT_NAME_JOEL"))return "JOEL";
     if(key==menu::Sid("PLAYER_SELECT_NAME_LEV"))return "\xc3\x28";
@@ -173,16 +178,21 @@ namespace standalone {
 namespace retail::scoreboard {
 using fake::Pin;
 inline constexpr fake::Id NameTable=1234;
+inline Pin ReadSymbol{(fake::Id)fake::scores::Symbol},ResolveArray{(fake::Id)fake::scores::Resolve},
+    FormatNumber{(fake::Id)fake::scores::Number};
 inline Pin CheckedFind{(fake::Id)fake::find},ComponentCast{1},TextCast{2},DisableFocus{(fake::Id)fake::focus};
 }
 namespace encounter_outcome {
-struct Journal {fake::Id ScoreToken(unsigned){return 41;}bool AwaitingScore(fake::Id){return true;}}journal;
+struct Journal {fake::Id ScoreToken(unsigned){return fake::scores::token;}bool AwaitingScore(fake::Id){return true;}}journal;
 }
 namespace failed_board {
 inline bool returnSupported=true;
 enum class Foreground {Scores,Stranded,Unreadable,Tutorial};
 namespace return_ui {
 using namespace fake;
+namespace pins {inline Pin ParentScript{3};}
+Id Script(Id key){return key==native_join::menu::Sid("ss-score-manager-1")?scores::manager:0;}
+Id State(Id){return scores::state;}
 struct ScoreTab {int boardIndex{-1};Id page{},selected{};bool closed{},found{};const char* reason{};bool left{};};
 Foreground Read(Id,Id,ScoreTab* out){
     if(closed){out->closed=true;return Foreground::Scores;}
@@ -196,11 +206,11 @@ Foreground Read(Id,Id,ScoreTab* out){
     return Foreground::Scores;
 }
 struct Navigation {static bool Eligible(Id p){return !node(p).bytes[0x4e0];}};
-Id Object(Pin pin,Id w){return (pin.rva==1?node(w).component:node(w).textField)?w:0;}
+Id Object(Pin pin,Id w){if(pin.rva==3)return 2;return (pin.rva==1?node(w).component:node(w).textField)?w:0;}
 }
 }
 namespace scoreboard {
-inline bool installed=true,sectionSupported=true,nameTableSupported=true;
+inline bool installed=true,sectionSupported=true,nameTableSupported=true,accuracySupported=true,percentSupported=true;
 struct Window {};
 Window GetForegroundWindow(){return {};}
 DWORD GetCurrentProcessId(){return 42;}
@@ -262,6 +272,70 @@ void checkGeometry(fake::Id root){
         CHECK(close(event.labelBox[2*i],label.top)&&close(event.labelBox[2*i+1],label.bottom));
     }
 }
+void CheckReader(){
+    using namespace fake;
+    namespace s=fake::scores;
+    namespace a=standalone::scoreboard::accuracy;
+    auto read=[](unsigned expected){
+        unsigned result=UnknownAccuracy;
+        const auto why=a::Read(3,result);
+        CHECK((why!=nullptr)==(expected==UnknownAccuracy)&&result==expected);
+    };
+    s::Reset();read(6666);
+    s::inherited=true;s::state=native_join::menu::Sid("wait-for-post-flow-run-complete");read(6666);
+    std::swap(s::mainRows[0],s::mainRows[1]);s::result.count=0;read(0);
+    s::result.count=10000;read(10000);
+    for(unsigned i=0;i<20;++i){
+        s::Reset();
+        switch(i){
+        case 0:s::mainRows[0].tag=7;break;
+        case 1:s::result.type=s::overview.type;break;
+        case 2:s::other.title=s::result.title;break;
+        case 3:s::overview.index=9;break;
+        case 4:s::outerRows[1].payload=s::overviewData.name;break; // Run data
+        case 5:s::mainData.count=7;break;
+        case 6:s::result.count=-1;break;
+        case 7:s::result.count=10001;break;
+        case 8:s::outerRows[1].tag=13;break;
+        case 9:s::mainRows[1].payload=0;break;
+        case 10:s::manager=0;break;
+        case 11:s::state=native_join::menu::Sid("setup-encounter");break;
+        case 12:s::change=true;break;
+        case 13:s::raise=true;break;
+        case 14:s::unsupported=true;break;
+        case 15:s::mainData.owner=9;break;
+        case 16:s::overviews[1].tag=7;break;
+        case 17:s::overviewData.count=1;break;
+        case 18:s::mainData.capacity=1;break;
+        case 19:s::result.title=s::other.title;break;
+        }
+        read(UnknownAccuracy);
+    }
+    s::Reset();accuracySupported=false;read(UnknownAccuracy);accuracySupported=true;CHECK(s::calls==0);
+    const Room r{15,24,5,1};
+    ledger.Begin(r,Seat::Host,3,1,41);ledger.End(r);
+    a::Observe(ledger.View(),1);CHECK(s::calls==0);
+    ledger.Statistics(r,41,2);s::mutateToken=true;
+    a::Observe(ledger.View(),2);CHECK(ledger.View().read.refusals==1&&ledger.View().read.count==UnknownAccuracy);
+    s::Reset();a::Observe(ledger.View(),101);CHECK(!s::calls);
+    a::Observe(ledger.View(),102);CHECK(ledger.View().read.count==6666&&ledger.View().read.attempts==2);
+    const auto observed=s::calls;
+    a::Observe(ledger.View(),202);CHECK(s::calls==observed);
+    ledger.Forget();
+    std::puts("PASS native Resource Accuracy manager, parent, latest index, Run, malformed rows, faults and stale token");
+    for(unsigned n=0;n<=10000;++n){
+        char expected[16]{};
+        std::snprintf(expected,sizeof(expected),"%u.%02u%%",n/100,n%100);
+        CHECK(std::string_view(a::Format(n).text.data())==expected);
+    }
+    CHECK(s::formats==10001&&std::string_view(a::Format(UnknownAccuracy).text.data())=="-");
+    s::localeComma=true;CHECK(std::string_view(a::Format(6666).text.data())=="66,66%");
+    s::unavailable=true;CHECK(std::string_view(a::Format(100).text.data())=="-");
+    s::unavailable=false;percentSupported=false;CHECK(std::string_view(a::Format(1).text.data())=="-");
+    percentSupported=true;native_join::ui::lookupFault=true;CHECK(std::string_view(a::Format(0).text.data())=="-");
+    native_join::ui::lookupFault=false;s::Reset();
+    std::puts("PASS 10001 native percent arguments including 0.00%, 1.00%, 66.66%, 100.00% and localized decimal");
+}
 int main(){
     using namespace fake;
     score_section_tests::Run();
@@ -287,6 +361,7 @@ int main(){
     names=ResolveHeaders(sample,Seat::Guest,LocalizedName);
     CHECK(std::string_view(names[0].fallback)=="name lookup unavailable");
     standalone::scoreboard::nameTableSupported=true;
+    CheckReader();
     init();
     Path listPath{};
     CHECK(listPath.Push(id(3))&&listPath.Push(id(4)));
@@ -301,7 +376,7 @@ int main(){
     ledger.Shot(room,true,false);ledger.Shot(room,false,true);
     ledger.Enemy(room,{5,6,7},Seat::Host,true);
     PanelFrame(1);CHECK(!created&&!moves);
-    Packet p{Kind::Personal,Seat::Guest,room,1};
+    Packet p{Kind::Personal,Seat::Guest,room,1,{},false,3};
     p.board.player[1]={Sid("joel-player-t1-hero"),4,3,2,1};
     CHECK(ledger.Receive(p));enabled=false;PanelFrame(2);
     CHECK(!created&&!moves&&ledger.View().ending);
@@ -331,15 +406,27 @@ int main(){
     const auto kills=find(root,"nrKills"),accuracy=find(root,"nrAccuracy");
     const auto localKills=find(root,"nrLocalKills"),localAccuracy=find(root,"nrLocalAccuracy");
     checkGeometry(root);
-    CHECK(node(find(localKills,"scoreItemScore")).text=="1"&&node(find(accuracy,"scoreItemScore")).text=="75.0%");
+    CHECK(node(find(localKills,"scoreItemScore")).text=="1"&&node(find(accuracy,"scoreItemScore")).text=="-");
     CHECK(!node(find(kills,"score-heading")).visible&&node(find(kills,"name")).visible);
     CHECK(node(find(root,"rank-heading")).text=="ЭЛЛИ"&&node(find(root,"score-heading")).text=="JOEL");
     CHECK(nodes[9].parent==id(5)&&nodes[10].parent==id(2)&&nodes[11].parent==id(2));
     scroll(203);PanelFrame(7);
     CHECK(writes==15&&moves==2&&nodes[12].box.top==0&&nodes[5].box.top==301);
+    CHECK(node(find(localAccuracy,"scoreItemScore")).text=="-"&&!scores::calls);
+    ledger.Statistics(room,41,7);scores::mainData.count=0;PanelFrame(7);
+    CHECK(visit.shown&&writes==15&&ledger.View().read.refusals==1);
+    scores::mainData.count=2;PanelFrame(107);
+    CHECK(visit.shown&&writes==16&&moves==2&&created==9&&node(find(localAccuracy,"scoreItemScore")).text=="66.66%");
+    ++p.seq;p.board.accuracy[1]=100;CHECK(ledger.Receive(p));
+    fault=true;PanelFrame(108);fault=false;CHECK(visit.shown&&event.skipped&&moves==2);
+    PanelFrame(109);PanelFrame(110);
+    CHECK(visit.shown&&writes==17&&moves==2&&created==9&&node(find(accuracy,"scoreItemScore")).text=="1.00%");
+    CHECK(trace.Json().find("\"Accuracy\":{\"you\":\"66.66%\",\"partner\":\"1.00%\"}")!=std::string::npos);
+    CHECK(trace.Json().find("\"attempts\":2,\"refusals\":1")!=std::string::npos);
+    std::puts("PASS late accuracy edits only the two original text cells without reopening, scrolling or respawning");
     away=true;PanelFrame(8);away=false;
     CHECK(!nodes[12].visible&&!listTop&&contentTop==-203&&contentBottom==-347&&nodes[5].box.Height()==2000);
-    PanelFrame(9);CHECK(visit.shown&&created==9&&ledger.View().board==final.board);
+    PanelFrame(9);CHECK(visit.shown&&created==9&&ledger.View().board.player==final.board.player&&node(find(accuracy,"scoreItemScore")).text=="1.00%");
     wrong=true;PanelFrame(10);wrong=false;
     CHECK(!visit.shown&&!listTop&&contentBottom==-347);
     const auto revives=find(root,"nrRevives");
@@ -429,12 +516,16 @@ int main(){
     std::puts("PASS Statistics retiring and detached targets, independent restore readback, duplicate prevention and late focus");
     ledger.Forget();ledger.Begin(room,Seat::Guest,3,Sid("joel-player-t1-hero"),41);
     ledger.Shot(room,true,false);
-    Packet board{Kind::Board,Seat::Host,room,1,final.board,true};
+    Packet board{Kind::Board,Seat::Host,room,1,final.board,true,3};
     ledger.End(room);board.board.player[1]=ledger.View().board.player[1];
     CHECK(ledger.Receive(board));PanelFrame(14);
     CHECK(visit.shown&&created==9&&node(find(kills,"scoreItemScore")).text=="1");
-    CHECK(node(find(localKills,"scoreItemScore")).text=="0"&&node(find(localAccuracy,"scoreItemScore")).text=="0.0%");
+    CHECK(node(find(localKills,"scoreItemScore")).text=="0"&&node(find(localAccuracy,"scoreItemScore")).text=="-");
     checkGeometry(root);
+    ledger.Statistics(room,41,14);scores::result.count=0;PanelFrame(14);
+    CHECK(visit.shown&&node(find(localAccuracy,"scoreItemScore")).text=="-");
+    ++board.seq;board.board.accuracy={10000,0};CHECK(ledger.Receive(board));PanelFrame(14);
+    CHECK(node(find(localAccuracy,"scoreItemScore")).text=="0.00%"&&node(find(accuracy,"scoreItemScore")).text=="100.00%");
     std::puts("PASS r672 Statistics recorded extents, even rows and right-aligned values on both seats");
     CHECK(node(find(root,"rank-heading")).text=="JOEL"&&node(find(root,"score-heading")).text=="ЭЛЛИ");
     const auto lookups=native_join::ui::calls;

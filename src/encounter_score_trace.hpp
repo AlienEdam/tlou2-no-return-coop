@@ -20,6 +20,8 @@ struct Event {
     bool reserved{},pending{};
     // Screen top/bottom of each drawn row and of its label cell (layout readback).
     std::array<float,8> rowBox{},labelBox{};
+    AccuracyRead read{};
+    AccuracyCells accuracy{};
 };
 // Only record transitions. Status reads a bounded snapshot, never native objects.
 class Trace {
@@ -37,6 +39,7 @@ public:
             if(!e.created&&!e.restored&&e.token==prev.token&&e.board==prev.board&&e.local==prev.local&&
                e.reserved==prev.reserved&&e.pending==prev.pending&&e.skipped==prev.skipped&&
                e.shown==prev.shown&&e.reason==prev.reason&&e.values==prev.values&&e.headers==prev.headers&&
+               e.read==prev.read&&e.accuracy==prev.accuracy&&
                Near(e.listHeight,prev.listHeight)&&Near(e.viewHeight,prev.viewHeight))return;
         }
         entries[count++%entries.size()]=e;
@@ -69,15 +72,30 @@ public:
                        <<(name.fallback?name.fallback:"")<<"\"}";
                 }
             }
-            out<<"],\"rows\":{";
+            out<<"],\"nativeAccuracy\":{\"source\":\""<<(e.read.attempts?"ss-score-manager-1/score-data":"none")
+               <<"\",\"count\":"<<(e.read.count==UnknownAccuracy?"null":std::to_string(e.read.count))
+               <<",\"statistics\":"<<e.read.statistics<<",\"lastAttempt\":"<<e.read.last
+               <<",\"attempts\":"<<e.read.attempts<<",\"refusals\":"<<e.read.refusals
+               <<",\"lastRefusal\":\""<<(e.read.refusal?e.read.refusal:"")<<"\"},\"rows\":{";
             if(e.shown){
-                const auto rows=Values(e.values,e.local);
+                const auto rows=Values(e.values,e.local,e.accuracy);
                 for(unsigned j=0;j<Rows;++j){
                     if(j)out<<',';
-                    out<<'"'<<Titles[j]<<"\":{\"you\":\""<<rows[j][0]<<"\",\"partner\":\""<<rows[j][1]<<"\"}";
+                    out<<'"'<<Titles[j]<<"\":{\"you\":"<<std::quoted(rows[j][0])<<",\"partner\":"<<std::quoted(rows[j][1])<<"}";
                 }
             }
-            out<<"}}";
+            out<<"}";
+            if(e.shown){
+                out<<",\"shots\":[";
+                for(unsigned seat=0;seat<2;++seat){
+                    const auto& p=e.values.player[seat];
+                    const auto percentage=e.values.accuracy[seat];
+                    out<<(seat?",":"")<<"{\"seat\":"<<seat<<",\"fired\":"<<p.fired<<",\"hit\":"<<p.hit
+                       <<",\"accuracy\":"<<(percentage==UnknownAccuracy?"null":std::to_string(percentage))<<"}";
+                }
+                out<<"]";
+            }
+            out<<"}";
         }
         out<<"]}";return out.str();
     }

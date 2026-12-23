@@ -4,12 +4,12 @@
 #include <string>
 
 namespace standalone::scoreboard {
-inline std::string Accuracy(const Personal& p){
-    if(!p.fired)return "-";
-    // One stock shot can hit several targets. Retain the original counts.
-    const auto tenth=(Id(p.hit)*1000+p.fired/2)/p.fired;
-    return std::to_string(tenth/10)+"."+std::to_string(tenth%10)+"%";
-}
+struct AccuracyCell {
+    unsigned count{UnknownAccuracy};
+    std::array<char,64> text{'-'};
+    bool operator==(const AccuracyCell&)const=default;
+};
+using AccuracyCells=std::array<AccuracyCell,2>; // Indexed by seat, including the displayed text in traces.
 
 namespace section {
 // The archive gives both templates a 100-unit row and contents a one-unit gap.
@@ -18,7 +18,7 @@ inline constexpr unsigned Rows=4;
 inline constexpr float Pitch=101.f,Height=Pitch*(Rows+1)-1.f;
 inline constexpr const char* Titles[]{"Kills","Headshots","Accuracy","Revives"};
 using Grid=std::array<std::array<std::string,2>,Rows>;
-inline Grid Values(const Board& board,Seat local){
+inline Grid Values(const Board& board,Seat local,const AccuracyCells& cellsBySeat={}){
     Grid cells;
     for(unsigned col=0;col<2;++col){
         const auto seat=col?Other(local):local;
@@ -26,7 +26,7 @@ inline Grid Values(const Board& board,Seat local){
         const auto& p=board.player[n];
         cells[0][col]=std::to_string(board.kills[n]);
         cells[1][col]=std::to_string(p.head);
-        cells[2][col]=Accuracy(p);
+        cells[2][col]=cellsBySeat[n].count==board.accuracy[n]?cellsBySeat[n].text.data():"-";
         cells[3][col]=std::to_string(board.Revives(seat));
     }
     return cells;
