@@ -143,9 +143,9 @@ inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t bir
                 if(result!=SaveChoice::Saved){
                     shown=Panel::Failed;
                     prompts.Show(shown,result==SaveChoice::Unverified?
-                        "The file was replaced, but the choice could not be verified. Check CrashUpload in NoReturnCoop.ini.":
+                        "Settings were updated, but we could not verify your choice.":
                         result==SaveChoice::Stale?"Settings changed in another window. Your choice was not saved.":
-                        "Could not save the setting. Check that NoReturnCoop.ini is writable.");
+                        "Could not save your crash reporting choice.");
                 }
             }else if(previous==Panel::Folder||previous==Panel::GitHub){
                 const auto open=[](const std::wstring& target){
@@ -178,7 +178,7 @@ inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t bir
                 shownVersion=VersionOf(ini);
                 if(!Ask(ini)){ask=false;continue;}
                 shown=Panel::Question;
-                prompts.Show(shown,"Send crash reports automatically?<br>Send a scrubbed minidump and build details to Sentry at the next startup. Change CrashUpload in NoReturnCoop.ini.");
+                prompts.Show(shown,"Allow automatic crash reports?<br>At startup, the mod can send a scrubbed minidump and build details to Sentry. Nothing is sent without a valid upload destination.");
             }else if(now-started>=30000)break;
         }
         Sleep(40);

@@ -53,6 +53,7 @@
 #include "level_listener.hpp"
 #include "retail_pins.hpp"
 #include "enemies.hpp"
+#include "combat_options.hpp"
 #include "enemy_death_native.hpp"
 #include "guest_combat.hpp"
 #include "enemy_wound_bindings.hpp"
@@ -1732,14 +1733,7 @@ DWORD WINAPI RunWorker(void* module) {
             const auto link=enemies::CurrentLink();
             return link.Fresh(GetTickCount64())&&link.hostBoot==host&&link.joinBoot==guest&&link.run==run?link.encounter:0;
         };
-        hit_candidates::settings.store(
-            (GetPrivateProfileIntW(section,L"HitSprayParticle",1,iniPath.c_str())==1?1u:0u)|
-            (GetPrivateProfileIntW(section,L"HitSkinRibbon",1,iniPath.c_str())==1?2u:0u)|
-            (GetPrivateProfileIntW(section,L"HitDripSpawner",1,iniPath.c_str())==1?4u:0u));
-        human_clip::ReadLookupOption(iniPath.c_str());
-        playback_options::grabKillRelay=GetPrivateProfileIntW(section,L"GrabKillRelay",1,iniPath.c_str())==1;
-        playback_options::rescueApproachAssist=GetPrivateProfileIntW(section,L"RescueApproachAssist",1,iniPath.c_str())!=0;
-        playback_options::rescueHostDecides=GetPrivateProfileIntW(section,L"RescueHostDecides",1,iniPath.c_str())==1;
+        ReadCombatOptions(iniPath);
         wchar_t traversalMode[24]{};
         GetPrivateProfileStringW(section,L"PartnerTraversalRoot",L"legacy",traversalMode,static_cast<DWORD>(std::size(traversalMode)),iniPath.c_str());
         wchar_t rootMode[24]{}, pairMode[24]{};

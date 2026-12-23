@@ -252,7 +252,7 @@ inline void Run(){
     Check(NearReferenceRotation(hold,rest)==Fact::Unknown,"unreadable upper body");
     namespace fp=standalone::finisher_presentation;
     using Cause=standalone::hits::BlowCause;
-    Check(!fp::stageFirst&&!fp::ownsDeath&&!fp::noEmptyPose,"all presentation changes default off");
+    Check(!fp::stageFirst&&!fp::ownsDeath&&!fp::noEmptyPose,"presentation flags are clear before configuration");
     fp::Key life{{1,2,3,4},{5,0,6,7},8,9};
     auto recycled=life;++recycled.generation;
     auto otherRoom=life;++otherRoom.scope.encounter;

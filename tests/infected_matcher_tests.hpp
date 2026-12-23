@@ -125,19 +125,21 @@ inline void Run(const char* evidencePath=nullptr){
     for(const auto value:{L"hybrid",L"host",L"puppet",L"local",L"",static_cast<const wchar_t*>(nullptr)}){
         Check(WritePrivateProfileStringW(L"NoReturnCoop",L"EnemyCopyMotion",value,ini)!=0,"write option");
         en::ReadRootLocatorOption(ini);
-        const bool hybrid=value&&std::wstring_view(value)==L"hybrid";
+        const bool hybrid=!value||!*value||std::wstring_view(value)==L"hybrid";
         const bool other=value&&(std::wstring_view(value)==L"puppet"||std::wstring_view(value)==L"local");
-        Check(m::enabled==hybrid&&en::requestHostMotion!=other,"opt-in follows existing host root option");
+        Check(m::enabled==hybrid&&en::requestHostMotion!=other,"hybrid enables the matcher and retains host roots");
         const auto status=en::MotionStatus();
         Check((status.find("\"infectedMatcherPipeline\":")!=std::string::npos)==hybrid,"both-seat counters require only hybrid mode");
         if(hybrid)Check(status.find("\"enemyCopyMotion\":\"hybrid\"")!=std::string::npos,"observable option");
     }
+    Check(WritePrivateProfileStringW(L"NoReturnCoop",L"EnemyCopyMotion",L"host",ini)!=0,"select plain host for journal control");
+    en::ReadRootLocatorOption(ini);
     DeleteFileW(ini);
     TestInfectedMatcherDraw(&link::Run);
     std::ostringstream off;
-    Check(!m::enabled,"restored default mode");
+    Check(!m::enabled,"draw fixture restored explicit host mode");
     m::WriteJournal(off);
-    Check(off.str().empty(),"default host emits no matcher journal");
+    Check(off.str().empty(),"explicit host emits no matcher journal");
     m::enabled=true;
     m::Draw observed{};
     observed.scope=989;observed.id=111;observed.frame=450;observed.generation=2;

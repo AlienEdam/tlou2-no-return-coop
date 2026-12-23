@@ -1339,6 +1339,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "physical_participant_fixture.hpp"
 #include "crash_reports.hpp"
 #include "coop_profile.hpp"
+#include "startup_defaults.hpp"
 #include "exit_reasons.hpp"
 #include "victim_camera_checks.hpp"
 
@@ -1747,6 +1748,7 @@ int main(int argc,char** argv){
         if(argc==5&&std::string_view(argv[1])=="limb-replay"){limb_loss_tests::Replay(argv[2],argv[3],argv[4]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="hit-visual-checks"){r356_tests::Run();attached_wound_tests::Run();return 0;}
         if(argc==4&&std::string_view(argv[1])=="combined-writer"){combined_writer_tests::Run(std::string_view(argv[2])=="human",argv[3]);return 0;}
+        if(argc==3&&std::string_view(argv[1])=="startup-defaults"){startup_defaults_tests::Run(argv[2]);return 0;}
         if(argc==3&&std::string_view(argv[1])=="combined-replay"){CombinedReplay(std::filesystem::absolute(argv[2]));return 0;}
         if(argc==3&&std::string_view(argv[1])=="rescue-status-size"){rescue_status_size_tests::Run(argv[2]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="human-grab-death"){r44_death_tests::Units();r44_death_tests::HumanGrabArchive();return 0;}

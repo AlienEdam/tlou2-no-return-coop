@@ -29,15 +29,21 @@ inline void Run(unsigned kind=2){
     {std::ofstream empty(config);empty<<"[NoReturnCoop]\n";}
     WritePrivateProfileStringW(L"NoReturnCoop",L"HumanHostMotion",L"0",config.c_str());
     en::ReadRootLocatorOption(config.c_str());
-    Require(en::requestHostMotion&&en::copyMotion==standalone::ordinary_locator::CopyMotion::Host,"missing mode selects host");
-    Require(!en::matchedTiming&&!standalone::host_timing::readClock.load()&&en::MotionStatus().find("\"hostMotionTiming\":\"newest\"")!=std::string::npos,"default host timing uses the archived path");
+    Require(standalone::infected_matcher::enabled&&en::requestHostMotion&&en::copyMotion==standalone::ordinary_locator::CopyMotion::Host,"missing mode selects hybrid with host roots");
+    Require(en::matchedTiming&&standalone::host_timing::readClock.load()&&en::MotionStatus().find("\"hostMotionTiming\":\"matched\"")!=std::string::npos,"missing timing selects matched with a clock even without all-state human motion");
     for(const auto value:{L"",L"unknown",L"newest"}){
         WritePrivateProfileStringW(L"NoReturnCoop",L"HostMotionTiming",value,config.c_str());
         en::ReadRootLocatorOption(config.c_str());
         Require(!en::matchedTiming&&!standalone::host_timing::readClock.load(),"invalid or explicit newest timing stays on base");
     }
     Require(WritePrivateProfileStringW(L"NoReturnCoop",L"EnemyCopyMotion",L"",config.c_str())!=0,"explicit empty mode");
-    en::ReadRootLocatorOption(config.c_str());Require(en::requestHostMotion,"empty mode selects host");
+    en::ReadRootLocatorOption(config.c_str());Require(standalone::infected_matcher::enabled&&en::requestHostMotion&&
+        en::copyMotion==standalone::ordinary_locator::CopyMotion::Host,"empty mode selects hybrid with host roots");
+    Require(WritePrivateProfileStringW(L"NoReturnCoop",L"EnemyCopyMotion",L"unknown",config.c_str())!=0,"unknown mode");
+    en::ReadRootLocatorOption(config.c_str());
+    Require(en::requestHostMotion&&!standalone::infected_matcher::enabled&&
+            en::MotionStatus().find("\"unknownEnemyCopyMotion\":\"unknown\"")!=std::string::npos,
+            "unknown nonempty mode selects plain host and records the input");
     Require(WritePrivateProfileStringW(L"NoReturnCoop",L"EnemyCopyMotion",L"local",config.c_str())!=0,"explicit archived local mode");
     en::ReadRootLocatorOption(config.c_str());Require(!en::requestHostMotion,"local overrides the default");
     WritePrivateProfileStringW(L"NoReturnCoop",L"HostMotionTiming",L"matched",config.c_str());
@@ -168,7 +174,7 @@ inline void Run(unsigned kind=2){
         const auto& map=stalkerScene.map;
         Require(WritePrivateProfileStringW(L"NoReturnCoop",L"EnemyCopyMotion",L"host",config.c_str())!=0,"set host motion fixture INI");
         en::ReadRootLocatorOption(config.c_str());
-        Require(en::copyMotion==standalone::ordinary_locator::CopyMotion::Host&&en::requestHostMotion,"read host motion startup option");
+        Require(en::copyMotion==standalone::ordinary_locator::CopyMotion::Host&&en::requestHostMotion&&!standalone::infected_matcher::enabled,"explicit host disables the matcher");
         const auto oldWorld=en::worldActive.exchange(true);
         const auto oldController=hr::controller.exchange(+[](std::uintptr_t,Id,std::uint32_t){return rootAction;});
         const hr::Body bound{view.key,map.scope,link.hostBoot,link.joinBoot,view.peerId,map.handle,map.generation,view.slot};
@@ -211,7 +217,7 @@ inline void Run(unsigned kind=2){
                 "expired scope keeps the process count of accepted bound packets");
         auto nextRoom=link;++nextRoom.encounter;peer->LinkState(nextRoom);
         Require(!peer->Receive(firstBound,Read::tick)&&!peer->HasBoundMotion(Read::tick,hm::FreshUs/1000),"new encounter rejects the old bound sample");
-        std::puts("PASS r357 infected motion defaults to host with scoped capability and local fallback");
+        std::puts("PASS r357 explicit host motion with scoped capability and local fallback");
         hr::AnimationRefusal(map.scope,spawner,view.key.occurrence,map.id,map.generation,92,37);
         const auto submitHost=[&](hm::Site site,xyz expected){
             return hr::Drive(bound,map,site,GetTickCount64(),[&](const Pose& selected,const auto& current){

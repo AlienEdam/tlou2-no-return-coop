@@ -295,7 +295,7 @@ inline void Candidates(){
     constexpr Id now=18000;
     const auto saved=hc::settings.exchange(0);
     for(unsigned n=0;n<hc::groups.size();++n){
-        Check(!hc::Enabled(n),"candidate switches default off in isolation");hc::settings=1u<<n;
+        Check(!hc::Enabled(n),"clearing the mask disables every candidate group");hc::settings=1u<<n;
         for(unsigned j=0;j<3;++j)Check(hc::Enabled(j)==(j==n),"candidate switches select only their own group");
         hc::settings=0;
     }

@@ -518,7 +518,7 @@ PASS r357 six stock rescue programs cover every failure, bind refusal, unmatched
 PASS r357 archived shooter wounds, blood on all thirteen hits and single classified refusal for an older mask request
 PASS r357 human holder shot, melee and finisher settle once through 313 notices and preserve offensive P1
 PASS r357 invalid JOIN presses defer feedback and preserve the valid next submission
-PASS r357 infected motion defaults to host with scoped capability and local fallback
+PASS r357 explicit host motion with scoped capability and local fallback
 PASS r359 twelve human clip SIDs, both rigs, held-out life and independent stock operand controls (72/73 classified)
 PASS r359 human shots 9 through 14 in both queue orders, signed live gun, target, retirement and duplicate controls
 PASS r360 failed guest board deadline, PC1 51948 order, overlays, disconnect, return and same-process rejoin
@@ -837,3 +837,4 @@ PASS r608 late backpack read pauses placement, resumes without cycling for 100 m
 PASS r608 confirmed second backpack open survives a missed read and resumes placement without cycling
 PASS r608 ordinary leave after a missed read keeps the same backpack open until the next display
 PASS r608 failed loose-only second open waits 100 ms of signed time after a missed read
+PASS startup defaults agree for absent and shipped profiles and respect individual overrides
