@@ -155,9 +155,8 @@ struct Retired {
     }
 };
 inline Retired retired;
-// The visual episode and the guest's proposed action have independent
-// numbers. Remember their overlap through a late grant or a missed poll.
-// Local sample counters and channel revisions can restart on a failed read.
+// The physical action survives a visual END and republication. Use the
+// episode only when a physical number is missing on one or both samples.
 struct GuestFight {
     struct Participants {
         Time scope{},book{},spawner{},ordinal{},guest{},host{},handle{},enemy{},generation{};
@@ -168,8 +167,9 @@ struct GuestFight {
     Time visual{},claim{};
     bool Continue(const GuestFight& next){
         if(who!=next.who)return false;
-        if((visual&&next.visual&&visual!=next.visual)||(claim&&next.claim&&claim!=next.claim))return false;
-        if(!(visual&&next.visual)&&!(claim&&next.claim))return false;
+        if(claim&&next.claim){
+            if(claim!=next.claim)return false;
+        }else if(!visual||visual!=next.visual)return false;
         if(next.visual)visual=next.visual;
         if(next.claim)claim=next.claim;
         return true;

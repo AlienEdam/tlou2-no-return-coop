@@ -42,9 +42,20 @@ struct Seat {
 enum class Read {Unknown, Released, Paired};
 // Local evidence only. A pending proposal can identify a draw before
 // approval arrives. It never grants ownership or goes into a packet.
+struct ControllerAction {
+    U instance{},generation{};
+    bool operator==(const ControllerAction&)const=default;
+};
 struct Performers {
     U enemy{},player{},playerId{},playerGeneration{},move{};
-    bool operator==(const Performers&)const=default;
+    ControllerAction playerAction{},enemyAction{};
+    bool SamePair(const Performers& other)const{
+        return enemy==other.enemy&&player==other.player&&playerId==other.playerId&&
+               playerGeneration==other.playerGeneration;
+    }
+    bool Controls(ControllerAction current)const{
+        return current.instance&&current.generation&&(current==playerAction||current==enemyAction);
+    }
 };
 struct Observation {Read state{};Target target{};Binding binding{};Performers actors{};};
 struct Source {

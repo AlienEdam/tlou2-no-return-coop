@@ -343,17 +343,28 @@ inline constexpr char DefenseOwner[]="defense phase";
 inline constexpr char ParticipantOwner[]="native participant";
 inline constexpr char NativeSigned[]="native signed action";
 using host_timing::PairSource;
-// Inspect has verified the living body. Keep the existing owner priority,
-// and bind the draw to the participants and the episodes they proved.
+inline host_timing::GuestFight Fight(const Body& b,const Map& m,const pair_direction::Performers& actors,
+                                     bool defending,Time visual,Time claim){
+    return {{m.scope,b.key.book,m.spawner,m.occurrence,m.id,m.peerId,m.handle,m.actor,m.generation,
+             actors.player,actors.playerId,actors.playerGeneration,defending},visual,claim};
+}
+// A native owner can be the only observer between visual polls while the
+// grant is pending. Match its allocation before attaching the local number.
+template<class Action> PairSource ControllerSource(const Body& b,const Map& m,Time now,const char* writer,const Action& action){
+    PairSource source{writer,action.slot,action.generation};
+    if(!b.human&&action.slot&&action.instance&&action.generation){
+        const auto proposal=pair_direction::channel.Current(m.scope).proposal;
+        if(proposal.Matches(m,b.key.book,now)&&proposal.actors.Controls({action.instance,action.generation}))
+            source.fight=Fight(b,m,proposal.actors,false,0,proposal.number);
+    }
+    return source;
+}
+// Inspect has verified the living body. Keep the existing owner priority.
 inline std::optional<Owner> Observed(const Body& b,const Map& m,Time now,PairSource* source){
     using pair_direction::Performers;
     const auto protect=[&](const char* reason,Time action=0){
         if(source)*source={reason,action};
         return Owner::Signed;
-    };
-    const auto identify=[&](const Performers& actors,bool defending,Time visual,Time claim){
-        source->fight={{m.scope,b.key.book,m.spawner,m.occurrence,m.id,m.peerId,m.handle,m.actor,m.generation,
-                        actors.player,actors.playerId,actors.playerGeneration,defending},visual,claim};
     };
     const auto performers=[](const r97_melee::VisualPhase& p){
         return Performers{p.enemyActor,p.playerActor,p.playerId,p.playerGeneration,p.name};
@@ -368,8 +379,8 @@ inline std::optional<Owner> Observed(const Body& b,const Map& m,Time now,PairSou
         protect(Directing,claim);
         if(source&&proposal.Matches(m,b.key.book,now)){
             r97_melee::VisualPhase phase{};
-            const bool same=owns(r97_melee::visual,phase)&&performers(phase)==proposal.actors;
-            identify(proposal.actors,false,same?phase.episode:0,claim);
+            const bool same=owns(r97_melee::visual,phase)&&performers(phase).SamePair(proposal.actors);
+            source->fight=Fight(b,m,proposal.actors,false,same?phase.episode:0,claim);
         }
         return Owner::Signed;
     }
@@ -381,8 +392,8 @@ inline std::optional<Owner> Observed(const Body& b,const Map& m,Time now,PairSou
             const auto actors=performers(phase);
             *source={reason,phase.episode};
             if(!defending)proposal=pair_direction::channel.Current(m.scope).proposal;
-            const bool same=proposal.Matches(m,b.key.book,now)&&proposal.actors==actors;
-            identify(actors,defending,phase.episode,same?proposal.number:0);
+            const bool same=proposal.Matches(m,b.key.book,now)&&proposal.actors.SamePair(actors);
+            source->fight=Fight(b,m,actors,defending,phase.episode,same?proposal.number:0);
         }
         return Owner::Signed;
     };
@@ -424,7 +435,7 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
     }
     if(const auto owner=Observed(b,m,now,source))return *owner;
     if(const auto physical=readPhysicalAction.load())if(const auto pair=physical(m);pair.attached){
-        if(source)*source={nullptr,pair.slot,pair.generation};
+        if(source)*source=ControllerSource(b,m,now,nullptr,pair);
         return Owner::Attached;
     }
     if(!IndependentRootSpace(m.actor))return Owner::Space;
@@ -432,7 +443,10 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
     const auto reader=b.dog?dogController.load():controller.load();
     if(!reader)return Owner::Unknown;
     const auto native=reader(m.actor,m.id,m.generation);
-    if(native.reason==enemy_motion::RootAuthority::Participant)return protect(ParticipantOwner,native.slot,native.generation);
+    if(native.reason==enemy_motion::RootAuthority::Participant){
+        if(source)*source=ControllerSource(b,m,now,ParticipantOwner,native);
+        return Owner::Signed;
+    }
     if(native.reason==enemy_motion::RootAuthority::Signed)return protect(NativeSigned,native.move);
     if(native.Unknown())return Owner::Unknown;
     if(b.dog&&native.reason!=enemy_motion::RootAuthority::AI)return Owner::Attached;

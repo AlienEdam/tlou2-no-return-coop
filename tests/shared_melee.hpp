@@ -7,6 +7,7 @@
 #include "../src/bystander_lease.hpp"
 
 #include "fight_draw.hpp"
+#include "fight_restart.hpp"
 
 namespace shared_melee_tests {
 inline void Check(bool ok,const char* reason){if(!ok)throw std::runtime_error(reason);}
@@ -27,6 +28,9 @@ inline void Roots(){
     namespace motion=standalone::host_motion;
     using O=motion::Owner;
     const bool wasMatched=standalone::enemies::matchedTiming.exchange(true);
+    fight_draw::Restarts();
+    fight_draw::MissedReadings();
+    fight_draw::PendingAction();
     unsigned trials{};
     for(const auto& step:steps)for(unsigned frames=2;frames<=6;++frames)for(U interval:{8000u,16000u,20000u}){
         const ht::Pose a{step.shown},goal{step.goal},b=motion::Blend(a,goal,.5);

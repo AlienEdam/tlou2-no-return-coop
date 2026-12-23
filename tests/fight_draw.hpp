@@ -68,7 +68,8 @@ struct Scene {
         if(restart)action.Sample({dir::Read::Released},now);
         action.Sample({dir::Read::Paired,{map.spawner,map.occurrence,map.id,map.peerId},
                        {map.handle,map.generation,row.key.book},
-                       {map.actor,phase.playerActor,phase.playerId,phase.playerGeneration,phase.name}},now);
+                       {map.actor,phase.playerActor,phase.playerId,phase.playerGeneration,phase.name,
+                        {301,31},{302,32}}},now);
         dir::Table offered{action.seat,{}};
         dir::channel.Commit(map.scope,approved?offered:dir::Table{},offered,0,0,0,action.actors);
     }

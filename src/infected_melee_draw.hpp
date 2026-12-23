@@ -288,7 +288,7 @@ inline enemy_motion::RootAction HostRootController(std::uintptr_t body,Id id,std
     tw_player_paired::detail::Process participant{};
     const auto state=IndependentAction(body,id,generation,false,false,&move,nullptr,true,false,&participant);
     if(state==A::Unreadable)return {R::Unreadable,move};
-    if(state==A::Engaged)return {R::Participant,move,participant.slot,participant.generation};
+    if(state==A::Engaged)return {R::Participant,move,participant.slot,participant.generation,participant.live};
     return {state==A::Chase?R::AI:R::Solo,move};
 }
 inline enemy_motion::RootAction OrdinaryRootController(std::uintptr_t body,Id id,std::uint32_t generation){
@@ -377,7 +377,7 @@ inline enemies::SharedAction PhysicalAction(const enemy_animation::Map& map){
     if(mem::Read(action+0xe90,def)&&def)mem::Read(def,name);
     if(CurrentHandle(base,map.actor)!=npc||mem::Resolve(npc)!=action||mem::Seat(0)!=seat||
        !victim.Matches(map.actor)||tw_player_paired::detail::Observe(base,player)!=view)return {};
-    return {true,name,npc.slot,npc.generation};
+    return {true,name,npc.slot,npc.generation,action};
 }
 // Only the confirmed two-actor stock impact can keep drawing through a
 // native allocation change. Both controllers, authored tracks and current

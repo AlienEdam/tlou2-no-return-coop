@@ -96,6 +96,7 @@ struct RootAction {
     Id move{};
     std::uintptr_t slot{};
     std::uint32_t generation{};
+    std::uintptr_t instance{};
     bool Allowed()const{return reason==RootAuthority::AI||reason==RootAuthority::Solo;}
     bool Unknown()const{return reason==RootAuthority::Unreadable||reason==RootAuthority::Unobserved;}
     bool operator==(const RootAction&)const=default;
