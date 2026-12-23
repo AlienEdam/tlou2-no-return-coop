@@ -1,0 +1,258 @@
+#pragma once
+#include "../src/arcade_roster.hpp"
+
+namespace boss_room_tests {
+namespace br=standalone::boss_rooms;
+namespace ar=standalone::arcade;
+namespace bi=standalone::boss_infected;
+namespace hp=standalone::boss_setup;
+namespace es=standalone::encounter_scaling;
+namespace saved=boss_infected_tests;
+using br::Id;
+using br::Sid;
+using ar::Member;
+constexpr ar::Room room{76101,76103,6,1};
+constexpr ar::Epoch hostEpoch{19,12},guestEpoch{39,42};
+constexpr bi::Room host{19,room.host,room.guest,br::Arcade,6,1,true,br::Boss,12};
+constexpr bi::Room guest{39,room.host,room.guest,br::Arcade,6,1,false,br::Boss,42};
+constexpr Id r1=Sid("npc-rog-arcade-runner-reinf-1"),r2=Sid("npc-rog-arcade-runner-reinf-2"),
+             r3=Sid("npc-rog-arcade-runner-reinf-3"),c1=Sid("npc-rog-arcade-clicker-reinf-1"),
+             sh=Sid("npc-rog-arcade-shambler-reinf-1");
+constexpr Id locked[]{r1,r3,r2,r1,sh},unlocked[]{r1,r2,r3,c1,r1,sh};
+inline void Table(){
+    Check(bi::SupportedRoom(br::Boss,br::Arcade)&&!bi::SupportedRoom(br::Assault,br::Arcade)&&
+          !bi::SupportedRoom(br::Boss,br::Rattler)&&!bi::Context(br::Assault,br::Rattler,6,12,true,false).sub&&
+          !bi::Context(br::Assault,br::Rattler,6,0,true,true).sub&&
+          bi::Context(br::Assault,br::Rattler,6,12,true,true).sub==br::Rattler,"room and attempt admission");
+    Check(br::SetupRoute(Sid("ss-super-slaver-fight"))==br::Resort&&
+          br::SetupRoute(Sid("ss-theater-infected-fight"))==br::Theater&&
+          br::SetupRoute(Sid("ss-t2r-flo-arcade-bloater-fight"))==br::Arcade&&
+          !br::SetupRoute(br::Reinforcements)&&!br::SetupRoute(0)&&!hp::Target(br::Rattler)&&
+          hp::Target(br::Arcade)==0x2d765d412074fadeULL,"literal owners, no default to captain");
+    for(unsigned factor:{1u,2u,8u})for(unsigned issue=0;issue<12;++issue){
+        es::EncounterHistory history;
+        hp::Key key{11,12,6,9,br::Arcade};
+        hp::Agreement a{key,1000,factor,8,false};
+        hp::Sample s{key,90,br::Arcade,4,br::Bloater,1200,605};s.alive=true;
+        switch(issue){
+        case 1:++s.key.host;break;case 2:++s.key.guest;break;case 3:++s.key.attempt;break;
+        case 4:++s.key.start;break;case 5:s.key.sub=br::Resort;break;case 6:s.mode=255;break;
+        case 7:s.alive=false;break;case 8:a.until=s.tick;break;case 9:s.maximum=Id{INT_MAX}+1;break;
+        case 10:s.target=br::Captain;break;default:break;
+        }
+        Check(history.Setup(s,a,issue!=11)==(issue?1u:factor),"Arcade verified setup or stock");
+        if(!issue){
+            Check(!history.Setup(s,a,true),"no duplicate setter");
+            history.ResetSetup();Check(history.Setup(s,a,true)==factor,"new fight can set HP");
+            if(factor>1){s.maximum=INT_MAX;history.ResetSetup();Check(history.Setup(s,a,true)==1,"overflow");}
+        }
+    }
+    std::puts("PASS r793 room table, separate Assault gate, three literal setups, stale settings, overflow and reset");
+}
+inline ar::State Seat(bool hosting){
+    ar::State s{};s.host=hosting;s.room=room;s.until=20000;s.scope=hosting?19:39;s.attempt=hosting?12:42;
+    return s;
+}
+inline void Protocol(){
+    ej::Digest key{};key[0]=11;ej::Signer signer(key);
+    for(auto branch:{ar::Locked,ar::Unlocked}){
+        auto h=Seat(true),g=Seat(false);
+        Check(!h.Ready(100)&&!g.Ready(100)&&g.Trigger(0,true,100),"old peers keep stock");
+        Check(h.Receive({room,1,false,false,{},guestEpoch,hostEpoch},100)&&h.Choose(branch==ar::Unlocked,101)==branch,"opposite unlock negotiation");
+        auto sync=[&](Id now){
+            auto wire=ar::Encode(signer,{room,++h.serial,true,false,h.plan,hostEpoch,guestEpoch});
+            ar::Update update{};
+            Check(ar::Decode(signer,wire,update)&&g.Receive(update,now)&&!g.Receive(update,now+1),"signed monotonic prefix");
+            for(auto i:{0u,5u,8u,24u,32u,40u,48u,64u}){
+                auto bad=wire;bad[i]^=1;Check(!ar::Decode(signer,bad,update),"altered message");
+            }
+            wire.pop_back();Check(!ar::Decode(signer,wire,update),"truncated decision");
+        };
+        sync(101);
+        Check(g.Choose(branch!=ar::Unlocked,102)==branch,"guest save cannot choose the schedule");
+        const auto expected=branch==ar::Unlocked?std::span<const Id>(unlocked):std::span<const Id>(locked);
+        for(unsigned wave=0;wave<3;++wave){
+            Id tick=110+80*wave;
+            Check(h.Trigger(wave,true,tick+0)&&!h.Trigger(wave,false,tick+0)&&!g.Trigger(wave,true,tick+0),"host owns timer and threshold");
+            Check(h.Start(wave,tick+1)==19,"host loop token");
+            for(unsigned index=0;index<ar::Width(branch,wave);++index){
+                tick+=25;
+                const auto m=h.local.Next();
+                Check(m.source==expected[h.local.count]&&m.occurrence==unsigned(wave==2&&!index),"ordered sources and second R1");
+                auto accept=[](Member)->const char*{return nullptr;};
+                Check(h.Prepare(19,wave,index,m.source,m.occurrence,ar::Witness::Missing,tick+2)==ar::Track&&
+                      h.Finish(19,m,m.id,true,tick+3,accept)&&!h.Finish(19,m,m.id,true,tick+4,accept),"one host return");
+                sync(tick+5);
+                if(index==0)Check(g.Trigger(wave,false,tick+17)&&g.Start(wave,tick+17)==39,"guest follows committed host wave");
+                Check(g.Prepare(39,wave,index,m.source,m.occurrence,ar::Witness::Missing,tick+18)==ar::Wait&&
+                      g.Prepare(39,wave,index,m.source,m.occurrence,ar::Witness::Live,tick+19)==ar::Track&&
+                      g.Finish(39,m,m.id,true,tick+20,accept)&&
+                      g.Prepare(39,wave,index,m.source,m.occurrence,ar::Witness::Live,tick+21)==ar::Skip,"wait for host, no duplicate");
+            }
+        }
+        Check(g.local.count==expected.size()&&g.local.rows==h.local.rows&&!g.local.Next().source,"only original members");
+        auto changed=h.plan;changed.rows[0].id^=1;ar::Update update{};
+        Check(!ar::Decode(signer,ar::Encode(signer,{room,100,true,false,changed,hostEpoch,guestEpoch}),update),"signed mismatched ID");
+        changed=h.plan;changed.rows[1].index=7;
+        Check(!ar::Decode(signer,ar::Encode(signer,{room,100,true,false,changed,hostEpoch,guestEpoch}),update),"signed order mismatch");
+        Check(!g.Receive({room,100,true,false,{},hostEpoch,guestEpoch},450)&&
+              !g.Receive({room,100,false,false,{},hostEpoch,guestEpoch},450),"rollback or wrong sender");
+        for(auto other:{ar::Room{5,room.guest,6,1},ar::Room{room.host,4,6,1},ar::Room{room.host,room.guest,7,1},ar::Room{room.host,room.guest,6,2}})
+            Check(!g.Receive({other,100,true,false,h.plan,hostEpoch,guestEpoch},450),"wrong room");
+        g.closed=true;
+        Check(!g.Ready(450)&&!g.Receive({room,100,true,false,h.plan,hostEpoch,guestEpoch},450),"closed on score");
+    }
+    ar::Channel sender,receiver;
+    sender.Link(room,19,12,true,10000);receiver.Link(room,39,42,false,10000);
+    std::vector<std::uint8_t> wire;
+    auto echo=[&](auto bytes){wire=std::move(bytes);};
+    sender.SendDue(signer,100,echo);receiver.Receive(signer,wire,100);
+    Check(receiver.With([](auto& s){return !s.Ready(100);}),"beacon grants no authority");
+    receiver.SendDue(signer,101,echo);sender.Receive(signer,wire,101);
+    Check(sender.With([](auto& s){return s.Choose(true,105)==ar::Unlocked;}),"signed guest echo");
+    sender.SendDue(signer,205,echo);receiver.Receive(signer,wire,206);
+    Check(receiver.With([](auto& s){return s.Choose(false,210)==ar::Unlocked;}),"opposite local attempts negotiate");
+    receiver.Link(room,39,43,false,10000);receiver.Receive(signer,wire,211);
+    Check(receiver.With([](auto& s){return !s.Ready(211)&&!s.plan.branch;}),"same boots, run and epoch but stale local attempt");
+    std::puts("PASS r793 Arcade opposite saves, signed five and six member schedules, retries, order, room and closure");
+}
+inline void Refusals(){
+    for(unsigned issue=0;issue<6;++issue){
+        auto s=Seat(true);s.peerAt=100;s.Choose(true,100);s.Start(0,101);
+        const auto m=s.local.Next();
+        Check(s.Prepare(19,0,0,r1,0,ar::Witness::Missing,105)==ar::Track,"host reservation");
+        if(issue==3)s.closed=true;
+        if(issue==4)s.until=110;
+        Check(!s.Finish(19,m,issue==0?0:issue==1?m.id+1:m.id,issue!=2,110,
+               [](Member)->const char*{return "roster conflict";})&&s.refused[1]&&!s.plan.rows[0].id,"quarantine failed return");
+        if(issue==3||issue==4)continue;
+        for(unsigned n=1;n<6;++n){
+            const auto next=s.local.Next();
+            const auto choice=s.Prepare(19,next.wave,next.index,next.source,0,ar::Witness::Missing,110+n);
+            if(next.source==r1){Check(choice==ar::Stock&&next.occurrence==0,"quarantined repeat cannot shift");continue;}
+            Check(choice==ar::Track&&s.Finish(19,next,next.id,true,110+n,[](Member)->const char*{return nullptr;}),
+                  "unrelated member still enrolls");
+        }
+        Check(s.plan.count==6&&!s.plan.rows[4].id&&s.plan.rows[5].id,"no ordinal assigned to either refused R1");
+    }
+    for(unsigned issue=0;issue<5;++issue){
+        auto g=Seat(false);g.peerAt=100;g.plan.branch=ar::Unlocked;g.Start(0,100);
+        if(issue==0){
+            Check(g.Prepare(39,0,0,r1,0,ar::Witness::Missing,101)==ar::Wait,"wait only before stock call");
+            g.peerAt=2600;
+        }
+        if(issue==1){auto m=g.plan.Next();m.id=0;g.plan.Push(m);}
+        Check(g.Prepare(39,0,0,issue==2?r3:r1,issue==3?1:0,issue==4?ar::Witness::Terminal:ar::Witness::Missing,
+                        issue==0?2601:102)==ar::Stock&&g.refused[1]&&!g.armed.id,"guest quarantine");
+    }
+    ar::Channel link;link.Link(room,19,12,true,2000);
+    link.With([](auto& s){s.peerAt=100;s.Choose(true,100);s.Start(0,100);});
+    link.Link(room,19,13,true,2000);
+    Check(link.With([](auto& s){return !s.Ready(101)&&!s.plan.branch&&!s.local.count;}),"attempt reset");
+    std::puts("PASS r793 Arcade failure, quarantine, late or absent witness, no shifted ordinal, reset");
+}
+// IDs, first generations and four later redraws from r740 play 2.
+// The local handles, descriptors, factions and native polling are fixtures.
+struct Life {Id source,id,type;unsigned pc1,pc3,redraw;};
+constexpr Life lives[]{
+    {br::Bloater,3275908313257409246ULL,Sid("infected-bloater"),693450,835631,0},
+    {r1,15588196653370544403ULL,saved::Runner,718319,853833,748605},
+    {r2,14969770840688616798ULL,saved::Runner,720352,855696,750306},
+    {r3,14286297920094593733ULL,saved::Runner,739662,871923,761175},
+    {c1,14264440366639885988ULL,saved::Clicker,741834,873488,791403},
+    {r1,15588195553858916192ULL,saved::Runner,841955,953951,0},
+    {sh,5668325951685102849ULL,Sid("infected-shambler"),843556,955214,0}
+};
+inline bi::Row Body(unsigned i,bool hosting){
+    const auto& life=lives[i];
+    auto r=saved::Draw(life.id,hosting?life.pc1:life.pc3,life.type,true);
+    r.body.handle=(hosting?0x6000:0x8000)+16*i;
+    r.faction=5;r.playerFaction=3;
+    return r;
+}
+struct Scene : saved::Scene {
+    bool hosting{};
+    ej::MeleeBody MeleeBinding(Id id,std::uintptr_t)const{
+        for(unsigned i=0;i<std::size(lives);++i)if(lives[i].id==id){
+            const auto body=Body(i,hosting).body;return {body.handle,body.generation};
+        }
+        return {};
+    }
+    void Poll(Id tick){now=tick;roster->AfterStandaloneFrame(*this,ej::VmCallSite,1);}
+};
+inline void Replay(){
+    auto h=std::make_unique<bi::Book>(),g=std::make_unique<bi::Book>();
+    saved::Start(*h,true);saved::Start(*g);
+    Scene a,b;a.roster=h.get();a.hosting=true;b.roster=g.get();
+    ar::Plan plan{ar::Unlocked};
+    auto send=[](bi::Book& from,bi::Book& to,bool hosting,Id now){
+        ej::EnemyPage p{};
+        Check(from.Build(now,true,hosting?room.host:room.guest,hosting?room.guest:room.host,p),"build live roster");
+        ej::EnemyPage decoded{};
+        Check(ej::DecodeEnemies(ej::EncodeEnemies(p),decoded)&&decoded==p,"ordinary roster exchange");
+        to.Receive(decoded,now+1);
+    };
+    bi::Census census;census.Activate(host);
+    for(unsigned i=0;i<std::size(lives);++i){
+        const auto& v=lives[i];
+        auto x=Body(i,true),y=Body(i,false);
+        const Id now=1000+i*1000;
+        auto unsolicited=x;unsolicited.constructor=false;
+        bi::Admit(*h,host,unsolicited,now);
+        Check(!h->Local(v.id).key&&!unsolicited.registered,"a draw cannot enroll");
+        auto m=plan.Next();
+        if(!i){
+            Check(v.id==v.source&&v.id!=bi::ScriptId(v.source,0),"original exact Bloater key");
+            for(auto* book:{h.get(),g.get()}){
+                const auto key=book->NaturalSpawn(v.source).key;
+                Check(book->RecordSpawn(key,0,v.id,0,false,now,false,0,true,book==h.get()?v.pc1:v.pc3),"original constructor");
+            }
+        }else{
+            Check(m.source==v.source&&m.id==v.id&&m.occurrence==unsigned(i==5)&&plan.Push(m),"recorded order and suffix");
+            Check(ar::Register(*g,guest,plan.branch,m,y,now)!=nullptr,"no witness yet");
+            Check(!ar::Register(*h,host,plan.branch,m,x,now),"host return enters once");
+        }
+        a.Poll(now+5);send(*h,*g,true,now+10);
+        if(i)Check(!ar::Register(*g,guest,plan.branch,m,y,now+12),"matching host life and guest return");
+        b.Poll(now+20);send(*g,*h,false,now+25);
+        a.Poll(now+260);b.Poll(now+260);
+        x.gate=bi::Admit(*h,host,x,now+265);y.gate=bi::Admit(*g,guest,y,now+265);
+        Check(x.paired&&y.paired&&x.spawner==v.source&&y.spawner==v.source&&x.peer==v.id&&y.peer==v.id&&
+              !x.named&&!y.named&&x.occurrence==unsigned(i==5),"two-way pairing without named fallback");
+        census.Offer(host.scope,x.body,true,now);
+        if(v.redraw){
+            auto retry=Body(i,true);retry.body.generation=v.redraw;retry.constructor=false;
+            census.Offer(host.scope,retry.body,false,now+500);
+            bi::Admit(*h,host,retry,now+501);
+            Check(!retry.registered&&!census.UniqueName(host,retry.body)&&
+                  !h->Local(v.id).AdmitsBody(v.id,retry.body.handle,v.redraw)&&
+                  ar::Register(*h,host,plan.branch,m,retry,now+502)!=nullptr,"r740 reused ID refuses new generation");
+        }
+    }
+    Check(h->ScriptFree()==ej::MaxEnemies-7&&g->ScriptFree()==ej::MaxEnemies-7&&
+          h->PeekNaturalSpawn(r1).occurrence==2&&g->PeekNaturalSpawn(r1).occurrence==2,"only seven roster lives");
+    Check(census.Status().find("\"role\":\"bloater\"")!=std::string::npos,"status identifies exact boss");
+    std::puts("PASS r793 r740 Arcade exact Bloater, six two-way script bindings, four redraw refusals and R1 0/1");
+}
+inline void InvalidBodies(){
+    const auto m=ar::Plan{ar::Unlocked}.Next();
+    for(unsigned issue=0;issue<13;++issue){
+        auto h=std::make_unique<bi::Book>();saved::Start(*h,true);
+        auto r=Body(1,true);auto here=host;auto member=m;
+        switch(issue){
+        case 0:r.signature.npcClass=0x2b9c020;break;case 1:r.signature.archetype=saved::Clicker;break;
+        case 2:r.faction=r.playerFaction;break;case 3:r.faction=0;break;case 4:r.body.generation=0;break;
+        case 5:r.body.handle=0;break;case 6:r.ambiguous=true;break;case 7:here.attempt=0;break;
+        case 8:here.node=br::Assault;break;case 9:++member.occurrence;break;case 10:++member.id;break;
+        case 11:here.sub=br::Theater;break;
+        case 12:for(unsigned i=0;i<ej::MaxEnemies;++i)
+            Check(h->RecordSpawn(h->NaturalSpawn(100+i).key,0,1000+i,0,false,100),"fill roster");
+            break;
+        }
+        Check(ar::Register(*h,here,ar::Unlocked,member,r,200)!=nullptr&&!h->Local(m.id).key&&
+              h->PeekNaturalSpawn(m.source).occurrence==0,"bad proof leaves roster and occurrence alone");
+    }
+    std::puts("PASS r793 Arcade class, descriptor, faction, ambiguity, capacity and body refusals");
+}
+inline void Run(){Table();Protocol();Refusals();Replay();InvalidBodies();}
+}

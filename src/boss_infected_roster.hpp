@@ -13,13 +13,23 @@ inline const char* Admit(Book& roster,Room room,Row& row,Id now){
     const auto generation=row.body.generation;
     const auto archetype=row.signature.archetype;
     const auto namedKey=NamedKey(room.sub,id,archetype,row.signature.npcClass,row.skeleton);
+    const auto* exact=room.sub==Arcade?ArcadeRole(id):nullptr;
     if(!room.scope||!room.host||!room.guest||room.host==room.guest||
        !(SupportedRoom(room.node,room.sub)||(OrdinaryRoom(room.node,room.sub)&&room.attempt))||
        !room.run||!room.encounter||!id||!generation||!row.body.handle||!row.signature.npcClass||
-       !namedKey||wave_spawns::WaveTemplate(namedKey))return "unsupported identity";
+       (!namedKey&&!exact)||wave_spawns::WaveTemplate(namedKey))return "unsupported identity";
     auto view=roster.Local(id);
+    if(exact){
+        if(!view.key||row.signature.npcClass!=0x2b9e658||view.key.spawner!=exact->source||
+           (exact->identity==boss_rooms::Identity::Constructor?
+            (view.key.occurrence||id!=view.key.spawner||
+             (infected_archetype::FromActor(archetype)!=boss_rooms::Kind::Unknown&&
+              infected_archetype::FromActor(archetype)!=exact->kind)):
+            (!view.enrolledHandle||ScriptId(view.key.spawner,view.key.occurrence)!=id||
+             infected_archetype::FromActor(archetype)!=exact->kind)))return "missing or different script return";
+    }
     // Constructor lives and waves keep their existing enrollment, even on a later draw.
-    if(room.sub==Resort&&(row.constructor||(view.key&&!view.enrolledHandle)))return "existing constructor";
+    if(boss_rooms::HasNames(room.sub,boss_rooms::Identity::HumanName)&&(row.constructor||(view.key&&!view.enrolledHandle)))return "existing constructor";
     if(!view.key){
         if(row.registered||row.constructor||row.registration!=Registration::Absent)return "constructor missing";
         if(room.sub==Rattler){
@@ -38,7 +48,7 @@ inline const char* Admit(Book& roster,Room room,Row& row,Id now){
        wave_spawns::WaveTemplate(key.spawner))return "not a scripted life";
     const auto life=roster.ScriptBody(key,generation,row.body.handle);
     if(!life.valid||view.killed)return "different or retired life";
-    if(life.named?(key.spawner!=namedKey||key.occurrence!=0):ScriptId(key.spawner,key.occurrence)!=id)
+    if(life.named?(exact||key.spawner!=namedKey||key.occurrence!=0):(!exact&&ScriptId(key.spawner,key.occurrence)!=id))
         return "script identity differs";
     row.named=life.named;row.spawner=key.spawner;row.occurrence=key.occurrence;
     if(!row.registered)row.registered=now;

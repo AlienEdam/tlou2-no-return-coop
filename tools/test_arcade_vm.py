@@ -1,0 +1,184 @@
+"""Replay the pinned Arcade actions using the existing offline instruction interpreter."""
+from collections import Counter
+import operator
+from pathlib import Path
+import sys
+
+from test_encounter_scaling_vm import Vm, program, sid
+
+R1, R2, R3, CLICKER, SHAMBLER = (
+    "npc-rog-arcade-" + name for name in
+    ("runner-reinf-1", "runner-reinf-2", "runner-reinf-3", "clicker-reinf-1", "shambler-reinf-1"))
+LISTS = (((R1,), (R3, R2), (R1, SHAMBLER)), ((R1, R2), (R3, CLICKER), (R1, SHAMBLER)))
+SOURCES = {sid(s): s for s in (R1, R2, R3, CLICKER, SHAMBLER)}
+WAVE = sid("wave-count")
+COUNT = sid("enemies-spawned-this-wave")
+LIVE = sid("rog-arcade-bloater-reinf")
+THRESHOLD = sid("current-threshold")
+
+
+class Arcade(Vm):
+    arithmetic = {**Vm.arithmetic, 38: operator.le}
+
+    def __init__(self, local, host, guest, active, death, refusal):
+        super().__init__()
+        self.local, self.host, self.guest = local, host, guest
+        self.active, self.death, self.refusal = active, death, refusal
+        self.memory[4096] = 4
+        self.fields.update({WAVE: 0, COUNT: 0})
+        self.arrays[LIVE] = []
+        self.floats = {sid(name): value for name, value in (
+            ("wave-one-threshold", .95), ("wave-one-pre-meta-threshold", .85),
+            ("wave-two-threshold", .75), ("wave-two-pre-meta-threshold", .625),
+            ("wave-three-threshold", .4), ("respawn-cooldown", 12.),
+            ("respawn-cooldown-pre-meta", 22.), ("seconds-between-enemy-spawns", 1.5))}
+        for unlocked, waves in enumerate(LISTS):
+            for wave, names in enumerate(waves):
+                pre = "pre-meta-" if not unlocked and wave != 2 else ""
+                symbol = "rog-arcade-bloater-reinf-spawners-" + pre + "wave-" + ("one", "two", "three")[wave]
+                self.arrays[sid(symbol)] = list(map(sid, names))
+        self.calls, self.recorded, self.pending = [], [], set()
+        self.ordinals = Counter()
+        self.frames = self.transitions = 0
+        self.released = False
+
+    def call(self, name, args):
+        if name == sid("player-beat-arcade-in-meta?"):
+            return self.local
+        if name == sid("send-event"):
+            cmd, *a = args
+            if cmd == sid("nr-arcade-select"):
+                assert a == [4, self.local]
+                return 1 + self.host if self.active else 0
+            if cmd == sid("nr-arcade-gate"):
+                assert a[0] == self.fields[WAVE]
+                return self.released if self.guest and self.active else a[1]
+            if cmd == sid("nr-arcade-begin"):
+                assert a == [self.fields[WAVE], 4]
+                return 39 if self.active else 0
+            if cmd == sid("nr-arcade-before"):
+                token, wave, index, source = a
+                assert token == 39 and wave == self.fields[WAVE]
+                assert source == sid(LISTS[self.host][wave][index])
+                if self.guest and (wave, index) not in self.pending:
+                    self.pending.add((wave, index))
+                    return 2
+                return int((wave, index) != self.refusal)
+            if cmd == sid("nr-arcade-append"):
+                token, wave, index, source, result, appended = a
+                assert token == 39 and wave == self.fields[WAVE] and appended
+                assert source == sid(LISTS[self.host][wave][index]) and result == self.arrays[LIVE][-1]
+                self.recorded.append((source, result))
+                return 1
+        if name == sid("get-float"):
+            return self.floats[args[0]]
+        if name == sid("set-float"):
+            self.floats[args[0]] = args[1]
+            return 0
+        if name == sid("get-object-health-percentage"):
+            return self.percent
+        if name == sid("timer-running?"):
+            return self.timer
+        if name == sid("go"):
+            assert args == [sid("spawn-reinforcements"), 1]
+            self.transitions += 1
+            return 0
+        if name == sid("spawn-entity"):
+            source = args[0]
+            assert args[1:] == [0, 0]
+            entity = sid(f"{SOURCES[source]}-{self.ordinals[source]}")
+            self.ordinals[source] += 1
+            self.calls.append(("spawn", source, entity))
+            return entity
+        if name == sid("npc-set-force-drop-table"):
+            assert args[1] == sid("*t2r-boss-support-ammo-only-drop-table*")
+            self.calls.append(("drop", args[0]))
+            return 0
+        if name == sid("npc-set-zone-region"):
+            assert args[1] == sid("rgn-zone-arcade-boss-fight-reinforcements-1")
+            self.calls.append(("zone", args[0]))
+            return 0
+        if name == sid("new-boxed-value"):
+            assert args[0] == 7
+            return args[1]
+        if name == sid("darray-append"):
+            assert args[0] == LIVE and args[2] == 1
+            self.calls.append(("append", args[1]))
+            self.arrays[LIVE].append(args[1])
+            return 0
+        if name == sid("++"):
+            assert args[0] == COUNT
+            self.fields[COUNT] += 1
+            return self.fields[COUNT]
+        if name == sid("wait-one-frame"):
+            self.frames += 1
+            return 0
+        if name == sid("wait"):
+            assert args == [1.5]
+            self.calls.append(("wait", 1.5))
+            if self.death:
+                # A1 removes the sole member and clears this counter.
+                assert len(self.arrays[LIVE]) == 1
+                self.arrays[LIVE].clear()
+                self.fields[COUNT] = 0
+            return 0
+        if name == sid("start-timer"):
+            assert args == [sid("respawn-timer"), 12. if self.host else 22., sid("self"), 1]
+            return 0
+        return super().call(name, args)
+
+
+def check(directory):
+    select, trigger, loop, timer = [
+        program(directory / f"ss-t2r-flo-arcade-bloater-fight-reinforcements-{i}.bin")
+        for i in (26, 27, 28, 29)]
+    setup = program(directory / "ss-t2r-flo-arcade-bloater-fight-9.bin")
+    target = sid("npc-rog-arcade-bloater-1")
+    for mode in (0, 4, 255):
+        vm = Vm()
+        vm.memory[4096] = mode
+        for _ in range(2):
+            vm.reg[:6] = [sid("set-health-parameters"), target, 0., 0., 1200, 855]
+            vm.run(setup, 22)
+        expected = [[target, 0., 0., 3600, 2565]] if mode == 4 else [[target, 0., 0., 1200, 855]] * 2
+        assert vm.health == expected and vm.commands[0][1][:3] == [sid("t2r-arcade-fight"), mode, target]
+    cases = 0
+    for host in (0, 1):
+        for active, guest in ((False, False), (True, False), (True, True)):
+            for death in ((False, True) if active else (False,)):
+                for refusal in ((None, (0, 0)) if active else (None,)):
+                    v = Arcade(host ^ guest, host, guest, active, death, refusal)
+                    expected, counts = [], Counter()
+                    for wave, sources in enumerate(LISTS[host]):
+                        v.fields[WAVE], v.fields[COUNT], v.released = wave, 0, False
+                        v.run(select, 0)
+                        threshold = ((.85, .625, .4), (.95, .75, .4))[host][wave]
+                        assert v.floats[THRESHOLD] == threshold
+                        v.timer, v.percent = False, threshold + .001
+                        v.run(trigger, 0)
+                        v.timer, v.percent = True, threshold
+                        v.run(trigger, 0)
+                        assert v.transitions == wave
+                        v.timer = False
+                        if guest:
+                            v.run(trigger, 0)
+                            assert v.transitions == wave
+                            v.released, v.percent, v.timer = True, 1., True
+                        v.run(trigger, 0)
+                        assert v.transitions == wave + 1
+                        v.run(loop, 0)
+                        v.run(timer, 0)
+                        for source in sources:
+                            entity = sid(f"{source}-{counts[source]}")
+                            counts[source] += 1
+                            expected.extend([("spawn", sid(source), entity), ("drop", entity),
+                                             ("zone", entity), ("append", entity), ("wait", 1.5)])
+                        assert v.calls == expected
+                    assert len(v.recorded) == (sum(counts.values()) - bool(refusal) if active else 0)
+                    assert v.frames == (sum(counts.values()) if guest else 0)
+                    cases += 1
+    print(f"PASS r793 Arcade {cases} compiled VM cases, thresholds, timers, opposite saves, death during wait and stock calls")
+
+
+if __name__ == "__main__":
+    check(Path(sys.argv[1]))

@@ -1,6 +1,6 @@
 #pragma once
 #include "wave_spawns.hpp"
-#include "theater_arrivals.hpp"
+#include "arcade_arrivals.hpp"
 #include "lib/run-join/encounter-start/start_core.hpp"
 #include <charconv>
 #include <atomic>
@@ -121,7 +121,7 @@ inline constexpr Id HoldoutTarget=Sid("nr-holdout-stock-target"),HoldoutGroup=Si
 inline constexpr Id HoldoutWait=Sid("nr-holdout-wait-for-peer");
 inline constexpr Id HoldoutScope=Sid("nr-holdout-scope"),HoldoutGoal=Sid("nr-holdout-host-goal"),
     HoldoutProgress=Sid("nr-holdout-progress"),HoldoutSuccess=Sid("nr-holdout-success");
-inline constexpr std::array Commands{theater::Open,theater::Before,theater::Append,boss_setup::Setup,boss_setup::Readback,HoldoutScope,HoldoutGoal,HoldoutProgress,HoldoutSuccess,HoldoutWait,HoldoutTarget,HoldoutGroup,Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
+inline constexpr std::array Commands{arcade::Select,arcade::Gate,arcade::Begin,arcade::Before,arcade::Append,theater::Open,theater::Before,theater::Append,boss_setup::Setup,boss_setup::Readback,HoldoutScope,HoldoutGoal,HoldoutProgress,HoldoutSuccess,HoldoutWait,HoldoutTarget,HoldoutGroup,Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
 inline float Float(Id bits){return std::bit_cast<float>(static_cast<std::uint32_t>(bits));}
 inline HuntedClock clock;
 inline std::mutex clockLock,bossLock;
@@ -290,6 +290,6 @@ inline void Json(std::ostream& out,Id now,Id activeHostScope=0){
             <<",\"baseCap\":"<<a.base<<",\"liveCount\":"<<a.live<<",\"factor\":"<<a.factor
             <<",\"effectiveCap\":"<<a.effective<<",\"usedExtraCapacity\":"<<(a.Extra()?"true":"false")<<'}';
      }out<<']';}
-    CensusJson(out,activeHostScope);hunted.Json(out);history.Json(out);theater::arrivals.Json(out);out<<'}';
+    CensusJson(out,activeHostScope);hunted.Json(out);history.Json(out);theater::arrivals.Json(out);arcade::arrivals.Json(out);out<<'}';
 }
 }

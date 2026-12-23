@@ -1018,7 +1018,7 @@ std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const 
            (ObserveSpawnChoice(out,std::span(args).first(count),context)||
             encounter_spawn::Event(out,std::span(args).first(count),context)||
             CoopTimeEvent(out,std::span(args).first(count))||
-            ScalingEvent(out,std::span(args).first(count)))){SetLastError(saved);return out;}
+            ScalingEvent(out,std::span(args).first(count),context))){SetLastError(saved);return out;}
         SetLastError(saved);
     }
     if((count==2||count==4)&&out&&argv&&context&&reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase==VmCallSite){
@@ -1114,10 +1114,9 @@ std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const
                 // The initial action can precede our first regular manager callback.
                 const auto place=actors::CurrentPlace(nj::Scene::Encounter);
                 if(!nj::practiceProfile&&encounter_buddy::definition&&boss_infected::SupportedRoom(place.node,place.sub)){
-                    const auto name=place.sub==boss_infected::Theater?encounter_start::Sid("ss-theater-infected-fight"):
-                                                                  encounter_start::Sid("ss-super-slaver-fight");
-                    if(const auto schema=encounter_buddy::definition(name,nullptr))
-                        assault_director::script::scaling_vm::EnsureRules(schema,name);
+                    for(const auto name:boss_rooms::Find(place.sub)->owners)if(name)
+                        if(const auto schema=encounter_buddy::definition(name,nullptr))
+                            assault_director::script::scaling_vm::EnsureRules(schema,name);
                 }
                 const bool suppress=encounter_buddy::MarkReady([]{return actors::CurrentPlace(nj::Scene::Encounter).node;});
                 SetLastError(error);

@@ -11,7 +11,9 @@ using boss_infected::Resort;
 using encounter_start::Sid;
 constexpr Id Setup=Sid("nr-boss-setup"),Readback=Sid("nr-boss-readback");
 constexpr Id Target(Id sub){
-    return sub==Theater?boss_infected::Special:sub==Resort?boss_infected::Captain:0;
+    const auto* room=boss_rooms::Find(sub);
+    const auto* role=room?room->Setup():nullptr;
+    return role?role->source:0;
 }
 struct Key {
     Id host{},guest{},start{},attempt{},sub{};
@@ -50,8 +52,13 @@ inline Departure departure;
 struct Routes {
     std::atomic<unsigned> resolved{},installed{},refused{};
 };
-inline Routes theater,captain;
-inline Routes& Route(Id sub){return sub==Theater?theater:captain;}
+inline std::array<Routes,std::size(boss_rooms::rooms)> counters{};
+inline Routes& Route(Id sub){
+    // Callers have already selected a verified setup owner.
+    static Routes unknown;
+    const auto* room=boss_rooms::Find(sub);
+    return room&&room->Setup()?counters[room-boss_rooms::rooms]:unknown;
+}
 struct Sample {
     Key key{};
     Id tick{},route{},mode{},target{},maximum{},hp{},afterMax{},afterHp{},readAt{};

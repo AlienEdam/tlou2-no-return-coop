@@ -57,7 +57,7 @@
 #include "grab.hpp"
 #include "player_dodge.hpp"
 #include "infected_finisher_order.hpp"
-#include "boss_infected_roster.hpp"
+#include "arcade_roster.hpp"
 
 namespace standalone::enemies {
 inline void Configure(bool host){
@@ -265,6 +265,7 @@ template<class Key> inline void SpawnEvidence(const Key& key,std::uint64_t id,st
 #include "wave_spawn_native.inl"
 #include "boss_infected_native.inl"
 #include "theater_native.inl"
+#include "arcade_native.inl"
 inline bool WaveGate(std::uint64_t spawner,std::uint64_t vmFrame,std::uint64_t now,std::uint64_t scriptFrame){
     birthDeadline={};
     const auto version=scopeVersion.load();
@@ -362,6 +363,13 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
         return r97_look::Call(nullptr,original,out,count,argv,context);
     std::uint64_t source{};
     if(!nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),source))return r97_look::Call(nullptr,original,out,count,argv,context);
+    // Arcade owns these sources at the successful spawn-entity return.
+    // A nested constructor must not allocate an earlier, unverified ordinal.
+    if(source!=boss_rooms::Bloater&&(arcade::Source(source)||boss_infected::ArcadeRole(source))&&
+       (boss_infected::current.load().sub==boss_rooms::Arcade||bossCensus.Active(version,boss_rooms::Arcade)||
+        arcade::arrivals.With([&](const auto& s){return version&&s.scope==version&&
+            s.room==arcade::Room{scope.hostBoot,scope.joinBoot,scope.run,scope.encounter};})))
+        return r97_look::Call(nullptr,original,out,count,argv,context);
     const auto ticket=TheaterTicket(source);
     const bool optional=ticket&&ticket.row.request.copy;
     if(optional&&!TheaterAllowed(ticket)){*out=0;return out;}
