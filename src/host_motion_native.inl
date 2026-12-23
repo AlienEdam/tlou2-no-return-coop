@@ -213,6 +213,10 @@ inline void Receive(const nr_enemy::Sample& sample,std::uint64_t scope,Time rece
                                   intent?*intent:infected_matcher::Intent{},nr_enemy::GroundSpeed(sample)});
             if(trace)infected_matcher::Note(Step::GuestMotionAccepted);
         }else refusal(Step::GuestMotionRejectedBinding);
+        if(view.enrolledHandle)bossCensus.Observe(scope,{view.key.id,view.enrolledHandle,view.enrolledGeneration},
+            view.key.spawner,[&](boss_infected::Motion& m){
+                if(!m.received){m.received=GetTickCount64();m.host=sample.pose.position;m.age=sample.age;}
+            });
         s.lastSequence=sample.sequence;s.look=sample.look;s.sourceGeneration=sample.sourceGeneration;s.sourceSkeleton=sample.sourceSkeleton;
     }else refusal(Step::GuestMotionRejectedRoot);
 }
@@ -547,6 +551,13 @@ inline void ObservedWrite(const enemy_motion::WriterCall& w){
     auto& s=slots[v.slot];std::lock_guard lock(s.mutex);
     if(s.body.key!=v.key||s.body.generation!=w.actor.generation||s.body.handle!=w.actor.handle)return;
     s.observedFrame=w.lastFrame;s.observedWriter=w.replaced&&w.disposition?w.disposition:w.site;
+    if(w.replaced&&boss_infected::Known(v.key.id))
+        bossCensus.Observe(s.body.scope,{v.key.id,s.body.handle,s.body.generation},v.key.spawner,[&](boss_infected::Motion& m){
+            if(!m.afterAt&&m.received&&wave_spawns::ValidPoint(w.before)&&wave_spawns::ValidPoint(w.after)){
+                m.beforeAt=m.afterAt=GetTickCount64();m.before=w.before;m.after=w.after;
+                m.owner=OwnerNames[static_cast<unsigned>(s.latestOwner)];
+            }
+        });
     if(w.stockProposal)s.proposed=*w.stockProposal;
     else if(w.submitted)s.proposed=*w.submitted;
 }
@@ -575,6 +586,13 @@ inline void Draw(const nr_enemy::View& v,enemy_motion::Draw& d,const Pose* drawn
         s.offers,s.yields,s.ends,s.duplicates,s.refusals,s.sourceGeneration,s.look,s.guestLook,s.sourceSkeleton,
         s.receiverSkeleton,s.refusedSender,s.births,s.teleports,s.signedEnds,s.offerWires[1],s.offerWires[0],s.lastEndWire,s.firstOrdinaryDraw,selected?s.render.choice.lowerSequence:0,s.resetFrame==frame?s.resetMask:0},s.phases,s.proposed,s.lastSubmitted.position,
         s.proposedRotation,s.lastSubmitted.rotation,s.proposalFrame==frame,wrote};
+    if(v.enrolledHandle&&boss_infected::Known(v.key.id))
+        bossCensus.Observe(s.body.scope,{v.key.id,s.body.handle,s.body.generation},v.key.spawner,[&](boss_infected::Motion& m){
+            if(!m.afterAt)m.owner=OwnerNames[static_cast<unsigned>(owner)];
+            if(!d.body||!wave_spawns::ValidPoint(*d.body))return;
+            if(!m.beforeAt&&!wrote){m.beforeAt=GetTickCount64();m.before=*d.body;}
+            if(wrote&&m.received&&!m.afterAt){m.afterAt=GetTickCount64();m.after=*d.body;}
+        });
     if(owner==Owner::Signed)d.hostRoot.signedBy=s.render.signedBy;
     auto& metrics=d.hostRoot.timing;auto& blend=s.timed.handback;
     metrics.matched=Matched(s.body);

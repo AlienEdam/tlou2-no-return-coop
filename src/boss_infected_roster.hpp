@@ -13,12 +13,19 @@ inline const char* Admit(Book& roster,Room room,Row& row,Id now){
     const auto generation=row.body.generation;
     const auto archetype=row.signature.archetype;
     const auto namedKey=NamedKey(room.sub,id,archetype);
-    if(!room.scope||!room.host||!room.guest||room.host==room.guest||room.sub!=Theater||
+    if(!room.scope||!room.host||!room.guest||room.host==room.guest||
+       !(SupportedRoom(room.node,room.sub)||(OrdinaryRoom(room.node,room.sub)&&room.attempt))||
        !room.run||!room.encounter||!id||!generation||!row.body.handle||!row.signature.npcClass||
        !namedKey||wave_spawns::WaveTemplate(namedKey))return "unsupported identity";
     auto view=roster.Local(id);
     if(!view.key){
-        if(row.registered||row.constructor)return "constructor missing";
+        if(row.registered||row.constructor||row.registration!=Registration::Absent)return "constructor missing";
+        if(room.sub==Rattler){
+            if(!row.draw||row.ambiguous||row.signature.npcClass!=0x2b9e658)return "ambiguous draw";
+            if(!row.verified||now<=row.verified||now-row.verified>500){
+                row.verified=now;return "awaiting stable draw";
+            }
+        }
         const auto key=roster.OrderedKey(room.run,room.encounter,namedKey,0);
         if(!key.run||!roster.RecordSpawn(key,0,id,0,false,now,false,0,false,generation,false,row.body.handle))
             return "name conflict or roster full";

@@ -50,7 +50,6 @@ inline std::unique_ptr<nr::AppearanceAssetLoader<appearance::NativeAssets>> load
 inline auto& posesApplied=animation::rootApplied;
 inline std::atomic<unsigned long long> refused{}, cleanupRequests{};
 inline std::atomic<std::uint32_t> encounterStart{};
-inline std::atomic<std::uint32_t> infectedBossRun{};
 inline thread_local bool spawningPartner{};
 inline std::atomic<std::uintptr_t> registeringActor{};
 inline std::atomic<std::uintptr_t> cameraPartner{};
@@ -249,8 +248,9 @@ inline void Frame(std::uint64_t now,void* vm) {
         if(failed_board::lifetime.Active())
             disconnectedGuest=failed_board::DisconnectedGuestAttempt(shared.flow,shared.sessionPresent,shared.peerFresh,shared.modalOpen);
     }
-    infectedBossRun=scene==Scene::Encounter&&paired&&authenticated&&!departing&&hasBody&&
-        boss_infected::SupportedRoom(place.node,place.sub)?place.start:0;
+    const bool roomReady=scene==Scene::Encounter&&paired&&authenticated&&!departing&&hasBody;
+    boss_infected::current.store(boss_infected::Context(place.node,place.sub,place.start,ticket,roomReady,
+        SamePlace(scene,place,other.scene,other.place)));
     bench::extra::Tick(benchScene,departing,benchConnected,owner,body,now,vm);
     // The peer can advertise a character before either partner actor exists. Only
     // request packages here. Equipment mutations require the actual owner inventory.

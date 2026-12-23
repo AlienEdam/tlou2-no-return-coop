@@ -1,5 +1,11 @@
 # Status
 
+## Existing infected in Rattler Assault
+
+Only the three observed names in Assault subtask 8783156611744500662 qualify. Each PC must see the same living hostile Clicker twice, with a stable local handle, generation and signature, a free AI controller and an independent root. A pending wave or failed constructor reserves the name. A peer without that name leaves the actor local. The wave still has its original human members.
+
+Run the boss-infected, wave-gate and birth-lifetime groups offline. Compare both PCs' bossInfected rows for first draw, faction, release, peer binding, received root, movement owner and confirmed death. Registration codes 0 through 4 mean absent, pending, recorded, refused and wave. Zero timestamps mean no observation. The saved encounter cannot verify the runtime descriptors, a separate restraint script or the first shared position.
+
 ## Theater Infestation
 
 r761 uses the existing animation job and constructor observations to find living hostile infected in this boss room. The script thread verifies the handle, ID, generation and recognized archetype. Named bodies enter the ordinary roster once. Scripted arrivals retain their original spawner and ordinal. A guest that missed the live binding can use a previously witnessed living host occurrence and its later death to enter the regular guarded death queue.

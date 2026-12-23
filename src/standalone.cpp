@@ -603,7 +603,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         enemies::Script(context,caller,symbol,held,[](wave_spawns::Scope scope){
             const auto place=actors::CurrentPlace(nj::Scene::Encounter);
             return place.start==scope.run&&assault_waves::journal.MayBackfill(place.node,{scope,place.sub,false});
-        },actors::infectedBossRun.load());
+        },boss_infected::current.load());
     });
     bystander::native::Script(context,GetTickCount64(),held,now);
     host_frame::Measure(Part::VictimRoots,[&]{victim_roots::Script(context,now,held);});

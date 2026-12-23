@@ -176,6 +176,7 @@ inline void Hunted(){
 }
 inline void Run(){
     CreditSchedules();LifeSchedules();Hunted();
+    wave_gate_fixture::AssaultWithNames(true);
     tr::Journal<4> receipts;
     auto live=tr::Birth(tr::Event::Received,Room,Record(0).birth,730);
     auto closed=live;closed.terminal=true;closed.tick=760;

@@ -23,6 +23,7 @@ struct Fixture {
         slot[1]=image.Address();
         image.Put(0,anim::game+0x2b9e658);image.Put(0x80,reinterpret_cast<Id>(slot.data()));
         image.Put(0x94,gen);image.Put(0xc0,id);image.Put(0x180,Id{11});
+        if(bi::Known(id))image.Put(0x12c,1.f);
         current={image.Address(),1,1,1,1,id,11,gen};
     }
     nr_enemy::Binding RootIdentity(Id)const{return current;}
@@ -37,6 +38,11 @@ constexpr Name names[]{
     {Sid("npc-infected-clicker-2"),Clicker,1288887,964791,1391905,1008178},
     {Sid("npc-infected-shambler-2"),Sid("infected-shambler"),1288889,964793,1388424,1148560},
     {Sid("npc-infected-super-stalker-3"),Sid("fixture-unclassified-descriptor"),1288906,964810,1507676,964811}
+};
+constexpr Name assaultNames[]{
+    {extras[0].id,Clicker,209614,290060,209615,290061},
+    {extras[1].id,Clicker,209619,290065,209620,290066},
+    {extras[2].id,Clicker,209623,290069,209624,290070}
 };
 enum class Change {Stay,Move,NewSlot,NewGeneration,Respawn,Dead,OtherId};
 // The oracle knows only the script of physical events. Neither discovery, a
@@ -76,7 +82,7 @@ inline void Receive(const nr_enemy::View& original,Id sequence,unsigned source,b
           "a packet between roster refreshes cannot enter a replacement's history");
     if(!expected)Check(!latest&&!hr::bodies[original.slot].load().handle,"withdraw the stale mapping and history");
 }
-inline void Run(){
+inline void RunSet(std::span<const Name> cases,bool assault){
     const auto scope=en::scopeVersion.exchange(Guest.scope);
     const auto motion=en::requestHostMotion.exchange(true);
     const auto hosting=anim::host.exchange(false);
@@ -85,9 +91,10 @@ inline void Run(){
     std::array<mem::Handle,2> seats{};
     mem::game=reinterpret_cast<Id>(seats.data())-0x41227b0;
     standalone::infected_archetype::registry.Begin(Guest.scope);
-    Id tick=Id{1}<<50,sequence=0;
+    // Link resets the encounter but the shared roster retains its last poll time.
+    Id tick=(Id{1}<<50)+(assault?(Id{1}<<32):0),sequence=0;
     unsigned schedules{},prefixes{},rejected{},accepted{};
-    for(const auto& name:names)for(bool host:{false,true})
+    for(const auto& name:cases)for(bool host:{false,true})
     for(const auto change:{Change::Stay,Change::Move,Change::NewSlot,Change::NewGeneration,Change::Respawn,Change::Dead,Change::OtherId})
     for(unsigned step:{50u,55u,63u,75u,100u,125u,200u})for(unsigned delay=1;delay<=200;++delay){
         tick+=1000;const Model model{change,delay};
@@ -95,11 +102,11 @@ inline void Run(){
         const unsigned gen=host?name.host:name.guest,next=host?name.nextHost:name.nextGuest;
         f.Set(f.first,false,name.id,gen);
         scene.handle=reinterpret_cast<Id>(f.original.data());scene.generation=gen;
-        auto room=Guest;room.hosting=host;
+        auto room=assault?RattlerRoom(host):Guest;room.hosting=host;
         nr_enemy::Link link{Guest.host,Guest.guest,Guest.run,Guest.encounter,tick,true,host,true};
         en::book.Link(0,false);Start(en::book,host);en::channel.LinkState(link);
         auto row=Draw(name.id,gen,name.type,false);row.body.handle=scene.handle;
-        bi::Admit(en::book,room,row,tick-10);
+        Enroll(en::book,room,row,tick-10);
         ej::EnemyPage p{};p.role=host?ej::Role::Join:ej::Role::Host;
         p.sender=host?Guest.guest:Guest.host;p.receiver=host?Guest.host:Guest.guest;
         p.seq=Guest.run;p.epoch=Guest.encounter;p.serial=p.total=p.count=1;
@@ -121,7 +128,7 @@ inline void Run(){
                 scene.handle=reinterpret_cast<Id>((slot?f.replacement:f.original).data());
                 if(respawn||change==Change::NewSlot||change==Change::NewGeneration){
                     auto again=Draw(name.id,scene.generation,name.type,false);again.body.handle=scene.handle;
-                    bi::Admit(en::book,room,again,tick+elapsed);
+                    Enroll(en::book,room,again,tick+elapsed);
                     Check(!again.registered,"a new observation does not enroll into an occupied name");
                 }
             }
@@ -146,8 +153,9 @@ inline void Run(){
     en::channel.Reset();en::book.Link(0,false);mem::game=image;
     en::scopeVersion=scope;en::requestHostMotion=motion;anim::host=hosting;native_join::practiceProfile=practice;
     standalone::infected_archetype::registry.Begin(0);
-    Check(schedules==78400&&accepted&&rejected,"all service intervals and replacement delays covered");
-    std::cout<<"PASS boss infected independent movement model "<<schedules<<" schedules "<<prefixes<<" prefixes "
+    Check(schedules==(assault?58800u:78400u)&&accepted&&rejected,"all service intervals and replacement delays covered");
+    std::cout<<(assault?"PASS Rattler movement model ":"PASS boss infected independent movement model ")<<schedules<<" schedules "<<prefixes<<" prefixes "
              <<accepted<<" original or moved "<<rejected<<" rejected\n";
 }
+inline void Run(){RunSet(names,false);RunSet(assaultNames,true);}
 }
