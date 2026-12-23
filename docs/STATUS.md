@@ -1,12 +1,20 @@
 # Status
 
-## Theater Infestation
+## Boss encounters
+
+Theater Infestation uses the agreed AssaultEnemiesPerWave for ordinary arrivals. The host reserves stock rows and allows repeats only when both seats support the verified Theater helper. Four paired opening names add four ordinary repeats per additional multiple. With six stock arrivals, 2× means 20 lives including one Super Stalker. The limit is 24 with replacement headroom. Check theaterArrivals for successful appends, refusals and timeouts. A missing decision cannot authorize an extra.
+
+Theater and Resort Farm use the agreed BossHealth at the verified stock setup. Compare bossRoutes, bossSetups and the retained encounter history on both seats. Check initial maximum and current health, the post-call reading and resets. A missing mode or unconfirmed room leaves the stock arguments in place.
+
+At Resort Farm, the captain and eligible hostile humans use the same named roster with a separate human key. Both seats must agree on the authored ID, descriptor, class and skeleton. Check actual guard identities, host weapon ownership, guest contacts, physical struggles and deaths in paired play. The guard count is unchanged.
+
+### Theater Infestation
 
 r761 uses the existing animation job and constructor observations to find living hostile infected in this boss room. The script thread verifies the handle, ID, generation and recognized archetype. Named bodies enter the ordinary roster once. Scripted arrivals retain their original spawner and ordinal. A guest that missed the live binding can use a previously witnessed living host occurrence and its later death to enter the regular guarded death queue.
 
 Movement, melee, hits, deaths, stuns and audio share one rule. Each PC checks the current actor ID, handle and generation against the named enrollment before using that body. A move to another address under the same handle is valid. A readable replacement retires the row at a life check. A missing binding cannot prove death. In paired play check a reused name between polls, a held death and a valid relocation on both seats.
 
-Run `standalone-tests.exe boss-infected` offline. On both seats, compare `enemies.bossInfected.rows` with roster death receipts, motion and command evidence. Check the first draw, constructor, registration, peer binding, recovered death and local confirmation separately. The named Super Stalker uses common infected movement and has its own root counters. Its v1 motion records stay in the untyped bucket. The runtime descriptor, scripted phase timing, attacks and in-game results still need paired play.
+Run `standalone-tests.exe boss-infected` offline. On both seats, compare `enemies.bossInfected.rows` with roster death receipts, motion and command evidence. Check the first draw, constructor, registration, peer binding, recovered death and local confirmation separately. The named Super Stalker uses common infected movement and has its own root counters. Its v1 motion records stay in the untyped bucket. The guest recorded the Super Stalker descriptor. Host agreement, scripted phase timing, attacks and in-game results still need paired play.
 
 The camera history worker writes `NoReturnStandalone.camera-history.v1.PID.TICK.jsonl`. TraceImpactFeedback and TraceCameraHistory both default on. Run `python tools/camera_history.py HISTORY OUTPUT` to index fights and primary frames. Check the release, tail, gaps, losses and file footer for each fight. Physical sets and resets reuse the selector observed by the physical camera journal. When it is missing, the reader can recover the pending selector from the same manager, function and line on a completed projection.
 

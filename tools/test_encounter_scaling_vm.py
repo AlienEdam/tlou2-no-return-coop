@@ -86,6 +86,15 @@ class Vm:
             if command == sid("nr-hunted-tick"):
                 assert values == [self.time, self.fields[sid("survival-time-countdown")], values[2]]
                 return self.tick_due and values[2]
+            if command == sid("nr-boss-setup"):
+                route, mode, target, maximum, hp, living = values
+                if not self.lease or mode != 4 or not living or not 0 < hp <= maximum: return 1
+                if getattr(self, "setup", None) == (route, target): return 0
+                self.setup = (route, target)
+                return self.settings[4]
+            if command == sid("nr-boss-readback"):
+                assert values[2:4] == values[4:] == self.life
+                return 0
             if command == sid("nr-boss-factor"):
                 return self.settings[4] if values == [4] else 1
             if command == sid("nr-boss-secondary"):
@@ -186,7 +195,86 @@ def roster(program, mode, used=0, lose_after=100, failed_first=False, factor=2):
     return vm
 
 
+class Theater(Vm):
+    """Run the emitted instructions with simulated native returns at both thresholds."""
+    arithmetic = {**Vm.arithmetic, 38: operator.le}
+
+    def __init__(self, phase, repeats, fault=None):
+        super().__init__()
+        self.phase, self.repeats, self.fault = phase, repeats, fault
+        runner, stalker, clicker = 0x72869bcb2f45e204, 0xd77e65ec54cef8ba, 0xfe1ee49a9990090d
+        self.arrays = {1: [stalker,runner,clicker], 2:[clicker,clicker,stalker], 3:[]}
+        self.clearance = self.waits = self.completed = self.combat = self.stock = 0
+        self.pending = set()
+
+    def call(self, name, args):
+        if name == sid("get-symbol"):
+            assert args[1] == sid("self")
+            return 3 if args[0] == 0x841c9885ce33d25e else self.phase
+        if name == 0x7e9b258728a55b2f:
+            assert args == [self.phase]
+            self.stock += 1
+            return 0
+        if name == sid("send-event"):
+            cmd, *values = args
+            if cmd == sid("nr-theater-open"):
+                assert values == [self.phase]
+                return 25 if self.repeats else 0
+            token, phase, index, source, copy = values[:5]
+            assert token == 25 and phase == self.phase and self.arrays[phase][index] == source
+            if cmd == sid("nr-theater-before"):
+                if self.fault == "closed" and copy: return 0
+                if (index,copy) not in self.pending:
+                    self.pending.add((index,copy))
+                    return 2
+                self.fail = self.fault == "failed" and bool(copy)
+                return 1
+            assert cmd == sid("nr-theater-append")
+            if not values[-1]: return 0
+            assert values[-1] == self.arrays[3][-1]
+            return int(copy < (2 if phase == 1 or index == 0 else 1))
+        if name == 0x332313ec0e2cb328: return args[1]
+        if name == 0x2e1754e916bac4f7:
+            assert args[0] == 3 and args[1] and args[2] == 1
+            self.arrays[3].append(args[1])
+            return 1
+        if name in (0x8067a910027e351a,0x1991ec40aa470114,0x3ecb7f69984e7aff,0x112e1f2d6043b09d):
+            assert args[0] == self.arrays[3][-1]
+            self.combat += 1
+            return 1
+        if name == 0xda32fa0240df12: return args[0]
+        if name == 0x2659575c9085b5dd:
+            self.clearance += 1
+            return 2. if self.clearance % 2 else 0.
+        if name == sid("wait-one-frame"):
+            self.waits += 1
+            return 0
+        if name == 0x6ea932f74d4e2d09:
+            assert args == [0xd3b25472fd7bc9a1]
+            self.completed += 1
+            return 1
+        return super().call(name,args)
+
+
+def theater(directory):
+    for phase in (1,2):
+        code = program(directory / f"ss-theater-infected-fight-{17+phase}.bin")
+        solo = Theater(phase,False)
+        solo.run(code,0)
+        assert solo.stock == 1 and not solo.spawned
+        for fault in (None,"failed","closed"):
+            vm = Theater(phase,True,fault)
+            vm.run(code,0)
+            expected = 3 if fault else 9 if phase == 1 else 7
+            assert len(vm.arrays[3]) == expected and vm.combat == 4*expected
+            assert vm.clearance == 2*expected and vm.waits == len(vm.pending)+expected
+            assert vm.completed == 1 and vm.stock == 0
+            assert all(args[1:] == (0,0) for args in vm.spawned)
+    print("PASS r782 compiled Theater loops, native arguments, append, combat, wait, failure, closure and phase end")
+
+
 def main(directory, roster_file):
+    theater(directory)
     wave = program(roster_file)
     for mode in (0, 2, 3):
         v = roster(wave, mode)
@@ -239,7 +327,19 @@ def main(directory, roster_file):
         f=program(next(directory.glob(f"*-{idx}.bin")))
         # Last seven stock instructions marshal the two computed HP values.
         count={5:36, 6:36, 7:31, 8:31, 9:29, 10:31, 15:15}[idx]
-        v.reg[4:6]=[125,84];v.run(f,count-7,count-6);assert v.reg[4:6]==[375,252]
+        if idx in (7,8):
+            boss = Vm()
+            boss.memory[4096] = 4
+            target = sid("npc-super-slaver-1" if idx == 7 else "npc-infected-super-stalker-3")
+            boss.reg[:6] = [sid("set-health-parameters"),target,0.,0.,125,84]
+            boss.run(f,count-7)
+            assert boss.health == [[target,0.,0.,375,252]]
+            assert boss.commands[-1][0] == sid("nr-boss-readback")
+            boss.reg[:6] = [sid("set-health-parameters"),target,0.,0.,125,84]
+            boss.run(f,count-7)
+            assert len(boss.health) == 1
+        else:
+            v.reg[4:6]=[125,84];v.run(f,count-7,count-6);assert v.reg[4:6]==[375,252]
     garage = program(next(directory.glob("*-11.bin")))
     v.reg[2] = 150
     v.run(garage, 11, 12)

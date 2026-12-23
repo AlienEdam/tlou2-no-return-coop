@@ -196,16 +196,15 @@ inline void Opening(){
     constexpr Id special=Sid("npc-infected-super-stalker-3");
     static_assert(special==11229474498180851716ULL);
     struct OpeningBody {Id name{},type{};std::uint32_t host{},guest{};};
-    // The special's unknown descriptor is intentionally synthetic. Both seats
-    // must independently resolve the same nonzero descriptor for a matching key.
+    // The guest recorded this descriptor and generation in Theater.
     constexpr OpeningBody cases[]{
         {id,Stalker,1288891,964795},{Sid("npc-infected-clicker-2"),Clicker,1288887,964791},
         {Sid("npc-infected-shambler-2"),Sid("infected-shambler"),1288889,964793},
-        {special,Sid("fixture-unclassified-descriptor"),1288906,964810},
+        {special,bi::SpecialType,657604,938081},
         {Sid("fixture-runner"),Runner,51,52},{Sid("fixture-bloater"),Sid("infected-bloater"),61,62}};
     Check(bi::SuperStalker(special)&&bi::SuperStalker(Sid("npc-infected-super-stalker-12"))&&
           !bi::SuperStalker(id)&&!bi::NamedKey(Guest.sub,special,0)&&!bi::NamedKey(Guest.sub,special,Clicker)&&
-          bi::NamedKey(Guest.sub,special,1)!=bi::NamedKey(Guest.sub,special,2),"special requires matching typed identity");
+          !bi::NamedKey(Guest.sub,special,1)&&bi::NamedKey(Guest.sub,special,bi::SpecialType)==0xbcf0dbebf1c1a82bULL,"special requires matching typed identity");
     Check(bi::SupportedRoom(Sid("t2r-bosses"),Guest.sub)&&!bi::SupportedRoom(Sid("t2r-assault"),Guest.sub)&&
           !bi::SupportedRoom(Sid("t2r-bosses"),42)&&!bi::NamedKey(Guest.sub,id,Sid("unknown")),"theater boss and recognized actors only");
     Check(bi::ScriptId(Sid("test"),123)==Sid("test-123"),"multi-digit occurrence is decimal");

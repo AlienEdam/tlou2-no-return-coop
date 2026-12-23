@@ -17,7 +17,7 @@ struct Consumption {
     Id first{},last{},lastScaled{},reads{};
     double firstFactor{},factor{},input{},result{},scaledFactor{},scaledInput{},scaledResult{};
 };
-struct EncounterKey {Id host{},guest{},seq{};bool operator==(const EncounterKey&)const=default;};
+struct EncounterKey {Id host{},guest{},seq{},attempt{},sub{};bool operator==(const EncounterKey&)const=default;};
 struct HoldoutGroup { Id tick{},authored{},factor{},planned{}; };
 struct SettingsRecord {
     Id holdoutTarget{},appliedTarget{},targetTick{},groupCount{};
@@ -40,13 +40,57 @@ class EncounterHistory {
     std::deque<SettingsRecord> rows_;
     Id dropped_{};
     std::atomic<Id> holdoutMisses_{};
+    std::array<boss_setup::Sample,32> setups_{};
+    Id setupCount_{};
+    boss_setup::Sample decision_{};
+    void Attach(boss_setup::Sample& sample){
+        if(sample.attached||!sample.key||rows_.empty()||rows_.back().closed)return;
+        const auto& k=sample.key;
+        if(rows_.back().key!=EncounterKey{k.host,k.guest,k.start,k.attempt,k.sub})return;
+        sample.attached=true;
+        if(sample.decided)ConsumeLocked(Consumer::Boss,sample.factor,double(sample.maximum),double(sample.afterMax),sample.tick);
+    }
+    void ConsumeLocked(Consumer kind,double factor,double input,double result,Id now){
+        if(rows_.empty()||rows_.back().closed)return;
+        auto& c=rows_.back().reads[static_cast<unsigned>(kind)];
+        if(!c.reads){c.first=now;c.firstFactor=factor;}
+        ++c.reads;c.last=now;c.factor=factor;c.input=input;c.result=result;
+        if(factor!=1){c.lastScaled=now;c.scaledFactor=factor;c.scaledInput=input;c.scaledResult=result;}
+    }
 public:
+    // Zero skips a repeated setter on this exact attempt. One runs stock.
+    unsigned Setup(boss_setup::Sample s,boss_setup::Agreement agreement,bool active){
+        std::lock_guard g(lock_);
+        if(s.key&&s.key==decision_.key&&s.route==decision_.route&&s.target==decision_.target&&active){
+            ++decision_.duplicates;
+            for(auto& prior:setups_)if(prior.tick==decision_.tick&&prior.key==decision_.key)
+                prior.duplicates=decision_.duplicates;
+            return 0;
+        }
+        const auto result=boss_setup::Decide(s,agreement,active);
+        if(s.decided)decision_=s;
+        auto& saved=setups_[setupCount_++%setups_.size()];saved=s;Attach(saved);
+        return result;
+    }
+    void ResetSetup(){std::lock_guard g(lock_);decision_={};}
+    void Readback(boss_setup::Key key,Id route,Id target,Id maximum,Id hp,float a,float b,Id now){
+        std::lock_guard g(lock_);
+        for(Id i=0;i<setupCount_&&i<setups_.size();++i){
+            auto& s=setups_[(setupCount_-1-i)%setups_.size()];
+            if(s.key!=key||s.route!=route||s.target!=target||s.afterMax!=maximum||s.afterHp!=hp)continue;
+            if(!s.readAt){
+                s.readAt=now;s.validRead=std::isfinite(a)&&std::isfinite(b)&&a>0&&b>=0&&b<=a;
+                if(s.validRead){s.observedMax=a;s.observedHp=b;}
+            }
+            break;
+        }
+    }
     void Network(EncounterKey key,bool host,bool localCap,bool peerCap,const char* admission,
                  const ExchangeEvidence& exchange,Settings applied,Id expiry,Id now){
         std::lock_guard g(lock_);
         if(!rows_.empty()){
             auto& prior=rows_.back();
-            if(key.seq&&!prior.closed&&prior.key.seq==key.seq&&prior.localHost==host&&
+            if(key.seq&&!prior.closed&&prior.key.seq==key.seq&&prior.localHost==host&&prior.key.attempt==key.attempt&&prior.key.sub==key.sub&&
                (!key.host||key.host==prior.key.host)&&(!key.guest||key.guest==prior.key.guest))key=prior.key;
             if(prior.key!=key&&!prior.closed){
                 prior.closed=true;prior.ended=now;
@@ -61,6 +105,7 @@ public:
         if(rows_.empty()||rows_.back().key!=key||rows_.back().closed){
             if(rows_.size()==32){rows_.pop_front();++dropped_;}
             auto& row=rows_.emplace_back();row.key=key;row.began=now;row.localHost=host;
+            if(key.sub)for(auto& sample:setups_)Attach(sample);
         }
         auto& r=rows_.back();r.localCap=localCap;r.peerCap=peerCap;
         r.sawLocalCap|=localCap;r.sawPeerCap|=peerCap;r.link=admission;
@@ -83,15 +128,23 @@ public:
     }
     void Consume(Consumer kind,double factor,double input,double result,Id now){
         std::lock_guard g(lock_);
-        if(rows_.empty()||rows_.back().closed)return;
-        auto& c=rows_.back().reads[static_cast<unsigned>(kind)];
-        if(!c.reads){c.first=now;c.firstFactor=factor;}
-        ++c.reads;c.last=now;c.factor=factor;c.input=input;c.result=result;
-        if(factor!=1){c.lastScaled=now;c.scaledFactor=factor;c.scaledInput=input;c.scaledResult=result;}
+        ConsumeLocked(kind,factor,input,result,now);
     }
     void Json(std::ostream& out){
         std::deque<SettingsRecord> rows;Id dropped{};
-        {std::lock_guard g(lock_);rows=rows_;dropped=dropped_;}
+        decltype(setups_) samples;Id count{};
+        {std::lock_guard g(lock_);rows=rows_;dropped=dropped_;samples=setups_;count=setupCount_;}
+        out<<",\"bossRoutes\":[";
+        for(auto sub:{boss_setup::Theater,boss_setup::Resort}){
+            const auto& r=boss_setup::Route(sub);
+            if(sub==boss_setup::Resort)out<<',';
+            out<<"{\"sub\":"<<sub<<",\"resolved\":"<<r.resolved.load()<<",\"installed\":"<<r.installed.load()
+               <<",\"refused\":"<<r.refused.load()<<"}";
+        }
+        out<<"],\"setupEntries\":"<<count<<",\"bossSetups\":[";
+        const auto begin=count>samples.size()?count-samples.size():0;
+        for(auto i=begin;i<count;++i){if(i!=begin)out<<',';boss_setup::Write(out,samples[i%samples.size()]);}
+        out<<']';
         out<<",\"holdoutSampleMisses\":"<<holdoutMisses_.load()<<",\"historyDropped\":"<<dropped<<",\"encounters\":[";
         bool comma=false;
         for(const auto& r:rows){

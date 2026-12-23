@@ -11,12 +11,20 @@ namespace standalone::boss_infected {
 using Id=std::uint64_t;
 using encounter_start::Sid;
 inline constexpr Id Theater=Sid("t2r-theater-fight");
+inline constexpr Id Resort=Sid("t2r-resort-farm-fight");
+inline constexpr Id Special=Sid("npc-infected-super-stalker-3"),Captain=Sid("npc-super-slaver-1");
+inline constexpr Id SpecialType=0x29306a49de3afe22ULL;
+constexpr unsigned Family(Id sub){return sub==Theater?1u:sub==Resort?2u:0u;}
+// Publish the signed board start and its sub-map in a single read.
+constexpr Id Start(Id sub,std::uint32_t run){return run&&Family(sub)?(Id{run}<<2)|Family(sub):0;}
+constexpr Id Sub(Id start,std::uint32_t run){
+    return start&&start==Start(Theater,run)?Theater:start&&start==Start(Resort,run)?Resort:0;
+}
 constexpr bool SupportedRoom(Id node,Id sub){
-    return node==Sid("t2r-bosses")&&sub==Theater;
+    return node==Sid("t2r-bosses")&&Family(sub)!=0;
 }
 constexpr Id ScriptId(Id spawner,std::uint16_t occurrence);
-// Retail uses a distinct authored name for this infected. Its numeric runtime
-// archetype was absent from the old records. Never guess a Stalker descriptor.
+// A named Super Stalker is distinct from an ordinary Stalker.
 constexpr bool SuperStalker(Id id){
     for(std::uint16_t i=0;i<128;++i)if(ScriptId(Sid("npc-infected-super-stalker"),i)==id)return true;
     return false;
@@ -24,13 +32,23 @@ constexpr bool SuperStalker(Id id){
 constexpr bool SupportedBody(Id id,Id archetype){
     if(!id||!archetype)return false;
     const auto kind=infected_archetype::FromActor(archetype);
+    if(id==Special)return archetype==SpecialType;
     if(SuperStalker(id))return kind==infected_archetype::Kind::Unknown||kind==infected_archetype::Kind::Stalker;
     return infected_archetype::OrdinaryRoot(kind);
 }
 // A named map actor has no c-spawn-npc ordinal. Give its regular roster row
 // a domain separate from the retail spawners. Handles, generation, position,
 // discovery order and local time are deliberately absent from this key.
-constexpr Id NamedKey(Id sub,Id id,Id archetype){
+constexpr Id NamedKey(Id sub,Id id,Id archetype,unsigned npcClass=0,unsigned skeleton=0){
+    if(sub==Resort){
+        if(!id||!archetype||!skeleton||(npcClass!=0x2badd30&&npcClass!=0x2b9c020)||
+           infected_archetype::FromActor(archetype)!=infected_archetype::Kind::Unknown||
+           archetype==SpecialType||SuperStalker(id))return 0;
+        Id hash=Sid("nr-boss-named-human");
+        for(const auto word:{sub,id,archetype,Id{npcClass},Id{skeleton}})for(unsigned i=0;i<8;++i)
+            hash=(hash^static_cast<std::uint8_t>(word>>(i*8)))*1099511628211ULL;
+        return hash;
+    }
     if(sub!=Theater||!SupportedBody(id,archetype))return 0;
     Id hash=Sid("nr-boss-named-infected");
     for(const auto word:{sub,id,archetype})for(unsigned i=0;i<8;++i)
@@ -60,6 +78,7 @@ struct Candidate {
 struct Row {
     Candidate body{};
     wave_spawns::Signature signature{};
+    unsigned skeleton{};
     Id first{},last{},checked{},registered{},paired{},recovered{},dead{},spawner{},peer{},hostLive{},hostDeath{};
     std::uint16_t occurrence{};
     bool constructor{},draw{},named{},peerAlive{},peerDead{};
@@ -75,17 +94,29 @@ struct Snapshot {
 class Census {
     mutable std::mutex mutex_;
     Snapshot snapshot_{};
-    std::atomic<Id> enabled_{};
+    std::atomic<Id> enabled_{},sub_{};
     std::atomic<unsigned> busy_{};
     unsigned next_{};
 public:
     Id Enabled()const{return enabled_.load(std::memory_order_acquire);}
+    bool Accepts(Id scope,unsigned family)const{
+        return scope&&scope==Enabled()&&family&&family==Family(sub_.load());
+    }
+    bool Unique(Room room,Candidate body)const{
+        std::lock_guard guard(mutex_);
+        if(snapshot_.room!=room||Enabled()!=room.scope)return false;
+        for(unsigned i=0;i<snapshot_.count;++i){
+            const auto& other=snapshot_.rows[i].body;
+            if(other.id==body.id&&other!=body)return false;
+        }
+        return true;
+    }
     void Activate(Room r){
         if(!r.scope){enabled_=0;return;} // retain the last evidence after leaving
-        if(Enabled()==r.scope)return;
+        if(Enabled()==r.scope&&sub_==r.sub)return;
         std::lock_guard guard(mutex_);
         if(snapshot_.room!=r){snapshot_={};snapshot_.room=r;next_=0;busy_=0;}
-        enabled_=r.scope;
+        sub_=r.sub;enabled_=r.scope;
     }
     void Offer(Id scope,Candidate body,bool constructor,Id now){
         if(!body.id||!body.handle||!body.generation||!scope||!now||scope!=Enabled())return;
@@ -121,6 +152,20 @@ public:
             break;
         }
     }
+    unsigned TheaterFree(Id scope,bool& opening)const{
+        std::lock_guard guard(mutex_);
+        opening=false;
+        if(!scope||Enabled()!=scope||snapshot_.room.scope!=scope||snapshot_.room.sub!=Theater)return 0;
+        constexpr Id ids[]{Special,Sid("npc-infected-clicker-2"),Sid("npc-infected-shambler-2"),Sid("npc-infected-stalker-2")};
+        unsigned mask{};
+        for(unsigned i=0;i<snapshot_.count;++i){
+            const auto& r=snapshot_.rows[i];
+            if(!r.named||!r.registered||!r.paired||r.peer!=r.body.id)continue;
+            for(unsigned j=0;j<4;++j)if(r.body.id==ids[j])mask|=1u<<j;
+        }
+        opening=mask==15;
+        return static_cast<unsigned>(snapshot_.rows.size()-snapshot_.count)/2;
+    }
     Snapshot Copy()const{std::lock_guard guard(mutex_);return snapshot_;}
     std::string Status()const{
         const auto data=Copy();const auto& room=data.room;
@@ -133,7 +178,7 @@ public:
             const auto& r=data.rows[i];
             if(i)out+=',';
             out+="{\"id\":"+to_string(r.body.id)+",\"generation\":"+to_string(r.body.generation)+
-                ",\"npcClass\":"+to_string(r.signature.npcClass)+",\"source\":"+to_string(r.signature.sourceId)+
+                ",\"npcClass\":"+to_string(r.signature.npcClass)+",\"source\":"+to_string(r.signature.sourceId)+",\"skeleton\":"+to_string(r.skeleton)+
                 ",\"archetype\":"+to_string(r.signature.archetype)+",\"superStalker\":"+to_string(SuperStalker(r.body.id))+
                 ",\"hostLiveReceived\":"+to_string(r.hostLive)+",\"hostDeathReceived\":"+to_string(r.hostDeath)+
                 ",\"constructor\":"+to_string(r.constructor)+

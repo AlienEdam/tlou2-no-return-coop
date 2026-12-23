@@ -133,6 +133,16 @@ public:
     }
     // The room can survive a presence gap. A new local attempt gets its own
     // record even if the peer, board sequence and map are all reused.
+    bool OpenForBirths(Id sequence,Id sub,Id attempt)const{
+        std::lock_guard guard(mutex_);
+        if(!count_||active_!=count_||!sequence||!sub||!attempt)return false;
+        const auto& e=records_[(count_-1)%records_.size()];
+        if(e.ticket!=attempt||e.sequence!=sequence||e.map!=sub||e.postFinished)return false;
+        for(auto event:{Event::Credited,Event::Score,Event::RunFailed,Event::ObjectiveFailed,Event::Complete,
+                        Event::Abandoned,Event::PostFlow,Event::Retirement,Event::Hideout,Event::Statistics})
+            if(e.points[static_cast<unsigned>(event)].count)return false;
+        return true;
+    }
     Id GuestCredit(wave_trace::Room room)const{
         std::lock_guard guard(mutex_);
         if(!count_||!room.run)return 0;

@@ -20,15 +20,22 @@ inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss
     namespace mem=native_join::native;
     const mem::Handle handle{candidate.handle,candidate.generation};
     const auto actor=mem::Resolve(handle);
-    if(!actor||actor==mem::Player(0)||actor==mem::Player(1)||enemy_animation::Family(actor)!=1)
-        return "handle retired or not infected";
+    if(!actor||actor==mem::Player(0)||actor==mem::Player(1)||enemy_animation::Family(actor)!=boss_infected::Family(room.sub))
+        return "retired handle or wrong family";
     const wave_spawns::LocalBody body{candidate.id,actor,candidate.generation,candidate.handle};
     wave_spawns::Signature signature{};
     WaveSignature(body,&signature);
     if(!signature.npcClass||!signature.archetype)return "signature unavailable";
     if(row.registered&&row.signature!=signature)return "signature changed";
     row.signature=signature;
-    if(!boss_infected::SupportedBody(candidate.id,signature.archetype))
+    const bool human=room.sub==boss_infected::Resort;
+    if(human){
+        if(row.constructor||(local.key&&!local.enrolledHandle))return "existing constructor";
+        const auto skeleton=r97_commands::ReceiverSkeleton(actor);
+        if(!skeleton||(row.skeleton&&row.skeleton!=skeleton))return "unknown or changed human rig";
+        row.skeleton=skeleton;
+        if(!bossCensus.Unique(room,candidate))return "ambiguous human name";
+    }else if(!boss_infected::SupportedBody(candidate.id,signature.archetype))
         return "unsupported archetype";
     if(enemy_death::retail::ReadBound(base,actor,candidate.id,candidate.generation)!=enemy_death::Life::Alive)
         return "unconfirmed life";
@@ -37,7 +44,8 @@ inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss
         return "id lookup differs";
     Game query{context};
     const auto faction=query.Faction(candidate.id);
-    if(query.Faulted()||faction==query.Faction(encounter_join::PlayerSymbol)||query.Faulted()||
+    const auto playerFaction=query.Faction(encounter_join::PlayerSymbol);
+    if(query.Faulted()||faction==playerFaction||(human&&(!faction||!playerFaction))||
        !query.ReadEnemyLife(candidate.id).alive||query.Faulted())return "no living hostile";
     const auto latest=channel.Raw();
     if(!latest.Same(link)||latest.host!=link.host||!latest.Fresh(query.Tick())||room.scope!=scopeVersion.load()||
@@ -46,13 +54,13 @@ inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss
     return boss_infected::Admit(book,room,row,now);
 }
 
-inline void ServiceBossBodies(void* context,const nr_enemy::Link& link,std::uint64_t version,std::uint64_t now,bool eligible){
-    if(!eligible||!version||!link.Fresh(now)||native_join::practiceProfile||!native_join::shared.actorAllowed||
+inline void ServiceBossBodies(void* context,const nr_enemy::Link& link,std::uint64_t version,std::uint64_t now,std::uint64_t sub){
+    if(!sub||!version||!link.Fresh(now)||native_join::practiceProfile||!native_join::shared.actorAllowed||
        link.hostBoot==link.joinBoot||version!=scopeVersion.load()){
         if(bossCensus.Enabled())bossCensus.Activate({});
         return;
     }
-    const boss_infected::Room room{version,link.hostBoot,link.joinBoot,boss_infected::Theater,link.run,link.encounter,link.host};
+    const boss_infected::Room room{version,link.hostBoot,link.joinBoot,sub,link.run,link.encounter,link.host};
     bossCensus.Activate(room);
     std::unique_lock guard(spawnCalls,std::try_to_lock);
     if(!guard)return;

@@ -70,7 +70,7 @@ inline void Orders(){
         auto arena=Guest;arena.hosting=host;
         en::book.Link(0,false);Start(en::book,host);
         auto born=Draw(name.id,gen,name.type,false);born.body.handle=world.Slot();
-        bi::Admit(en::book,arena,born,tick-10);
+        motion::Human(name,arena,born);bi::Admit(en::book,arena,born,tick-10);
         ej::EnemyPage p{};p.role=host?ej::Role::Join:ej::Role::Host;
         p.sender=host?Guest.guest:Guest.host;p.receiver=host?Guest.host:Guest.guest;
         p.seq=Guest.run;p.epoch=Guest.encounter;p.serial=p.total=p.count=1;
@@ -160,7 +160,7 @@ inline void Orders(){
     en::book.Link(0,false);en::channel.Reset();en::scopeVersion=version;mem::game=image;
     en::worldActive=active;native_join::shared.actorAllowed=allowed;
     standalone::infected_archetype::registry.Begin(0);
-    Check(schedules==282240&&accepted+rejected==schedules*6,"every channel permutation and change boundary");
+    Check(schedules==70560*std::size(motion::names)&&accepted+rejected==schedules*6,"every channel permutation and change boundary");
     std::cout<<"PASS boss infected six channels "<<schedules<<" orders "<<accepted<<" original or relocated "<<rejected<<" refused\n";
 }
 
@@ -196,7 +196,7 @@ inline void Deaths(){
         auto roster=std::make_unique<bi::Book>();Start(*roster,host);
         auto arena=Guest;arena.hosting=host;
         auto row=Draw(name.id,gen,name.type,false);
-        bi::Admit(*roster,arena,row,900);
+        motion::Human(name,arena,row);bi::Admit(*roster,arena,row,900);
         Changing game;game.roster=roster.get();game.generation=gen;game.Step(1000);
         ej::EnemyPage p{};p.role=host?ej::Role::Join:ej::Role::Host;
         p.sender=host?Guest.guest:Guest.host;p.receiver=host?Guest.host:Guest.guest;
@@ -224,5 +224,61 @@ inline void Deaths(){
     }
     std::cout<<"PASS boss infected "<<cases<<" held, missing and changed life reads on both seats\n";
 }
-inline void Run(){Orders();Deaths();}
+inline void Resort(){
+    static_assert(bi::Captain==5491210265261420448ULL);
+    auto room=Guest;room.sub=bi::Resort;
+    bi::Census census;census.Activate(room);
+    Check(census.Accepts(room.scope,2)&&!census.Accepts(room.scope,1)&&
+          bi::Sub(bi::Start(room.sub,6),6)==room.sub&&!bi::Sub(bi::Start(room.sub,6),7)&&
+          !bi::SupportedRoom(Sid("t2r-assault"),bi::Resort),"human offers only at the signed Resort Farm start");
+    const auto trace=standalone::trace_options::wave;standalone::trace_options::wave=false;
+    for(const auto& name:motion::names)if(name.human){
+        const auto row=Draw(name.id,name.guest,name.type,false);
+        if(census.Accepts(room.scope,2))census.Offer(room.scope,row.body,false,173644078);
+        Check(census.Unique(room,row.body),"one physical owner per name");
+        const auto key=bi::NamedKey(room.sub,name.id,name.type,0x2badd30,171);
+        Check(key&&key!=bi::NamedKey(room.sub,name.id,name.type,0x2badd30,172)&&
+              key!=bi::NamedKey(room.sub,name.id,name.type+1,0x2badd30,171)&&
+              !bi::NamedKey(room.sub,name.id,name.type,0x2b9e658,171)&&
+              standalone::infected_archetype::registry.Find(key)==standalone::infected_archetype::Kind::Unknown,
+              "both peers must agree on the human descriptor and rig");
+    }
+    Check(census.Copy().count==5,"trace-off gameplay offers");
+    standalone::trace_options::wave=trace;
+    const auto& attacker=motion::names[5];
+    census.Offer(room.scope,{attacker.id,0x8100,1879385},false,173686343);
+    Check(!census.Unique(room,{attacker.id,0x8000,1836269}),"two names cannot share the later struggle");
+    auto book=std::make_unique<bi::Book>();Start(*book);
+    for(Id id:{1345272150431008401ULL,11024872865724605127ULL,7793544255646298675ULL,11024873965236233338ULL}){
+        auto unknown=Draw(id,10,0,false);
+        bi::Admit(*book,room,unknown,173644078);
+        Check(!book->Local(id).key,"a draw without human type and rig is not a guard");
+    }
+    using F=r15_awareness_fixture::EngagementPair;
+    struct Emission{unsigned name;Id tick;};
+    for(const auto& fire:{Emission{7,173687062},Emission{8,173707953},Emission{8,173715000},Emission{7,173727625}}){
+        const auto& name=motion::names[fire.name];
+        const auto key=bi::NamedKey(room.sub,name.id,name.type,0x2badd30,171);
+        auto f=std::make_unique<F>();
+        f->host.target=f->guest.target={key,name.id,name.id,0};
+        f->host.npc.id=f->guest.npc.id=name.id;
+        f->host.npc.generation=name.host;f->guest.npc.generation=name.guest;
+        auto owner=[&](Id tick){return f->p2.authority.GuestWeapon(F::Link(false,tick),F::GuestScope,f->guest,tick);};
+        Check(!owner(fire.tick-500),"unowned guest keeps physical fire");
+        f->Read(fire.tick-380);
+        f->p1.authority.ObserveHost(F::Link(true,F::H),F::HostScope,F::HostSlot,f->host,F::H,true,{},r67_weapons::Revolver);
+        f->Round(F::H,fire.tick-380);f->Round(F::H+190,fire.tick-190);
+        Check(owner(fire.tick)==r67_weapons::Revolver&&!owner(fire.tick+1200),"one guest suppression under fresh host ownership only");
+        ++f->guest.npc.generation;Check(!owner(fire.tick),"a later name cannot inherit weapon control");
+    }
+    for(unsigned index:{5u,6u,8u}){
+        const auto& n=motion::names[index];auto row=Draw(n.id,n.guest,n.type,false);
+        motion::Human(n,room,row);bi::Admit(*book,room,row,173644078);
+        const auto v=book->Local(n.id);
+        Check(v.key&&v.AdmitsBody(n.id,row.body.handle,n.guest)&&!v.AdmitsBody(n.id,row.body.handle,n.nextGuest),
+              "contacts 197 and 198 and struggle 67/68 never migrate to a later occupant");
+    }
+    std::cout<<"PASS r782 Resort Farm captain, four guards, four guest emissions, contacts 197/198 and changed struggle name\n";
+}
+inline void Run(){Orders();Deaths();Resort();}
 }

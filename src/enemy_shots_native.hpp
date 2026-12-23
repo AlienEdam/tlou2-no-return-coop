@@ -98,7 +98,7 @@ inline void ObserveHumanEmission(Ptr gun,Ptr body,Ptr args,Id now,bool hostRecor
     const auto scope=enemies::scopeVersion.load();const auto link=enemies::CurrentLink();
     if(!link.Fresh(now))return;
     const auto actor=guest_combat::Identify(body);
-    const auto view=enemies::FindLocal(actor.id);
+    const auto view=enemies::FindActor(actor);
     const auto target=r15_awareness::Paired(view,link);
     mem::Handle source{},aimed{};Id weapon{};
     if(!target||view.slot>=enemy_motion::emissions.size()||!actor.Matches(body)||
@@ -111,7 +111,7 @@ inline void ObserveHumanEmission(Ptr gun,Ptr body,Ptr args,Id now,bool hostRecor
     auto player=Player::World;
     if(victim&&victim==mem::Player(0))player=Player::Host;
     else if(victim&&victim==mem::Player(1))player=Player::Guest;
-    if(scope==enemies::scopeVersion.load()&&actor.Matches(body)&&r15_awareness::Paired(enemies::FindLocal(actor.id),link)==target){
+    if(scope==enemies::scopeVersion.load()&&actor.Matches(body)&&r15_awareness::Paired(enemies::FindActor(actor),link)==target){
         journal.Add({link,target,0,weapon,0,player,"host-fired-without-relay",0,true,1,first,refused});
         journal.CountItem(weapon,Name(refused==Gate::None?first:refused));
     }

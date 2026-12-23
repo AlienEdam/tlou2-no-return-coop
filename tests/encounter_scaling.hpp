@@ -10,7 +10,56 @@ namespace sc=ad::script;
 namespace ej=encounter_join;
 using Id=std::uint64_t;
 inline es::Settings Parse(std::string text){std::istringstream in(text);return es::Parse(in);}
+inline void BossSetup(){
+    namespace hp=standalone::boss_setup;
+    unsigned checks{};
+    for(auto sub:{hp::Theater,hp::Resort})for(bool host:{false,true})for(bool early:{false,true})
+    for(unsigned count:{1u,2u})for(unsigned health:{1u,2u}){
+        const hp::Key k{11,12,6,9,sub};
+        hp::Agreement a{k,2000,health,count,true};
+        hp::Departure departure;auto start=a;start.key.sub=0;departure.Publish(start);
+        Check(!departure.Read(5,9,sub).key&&!departure.Read(6,8,sub).key,"departure belongs to start and attempt");
+        a=departure.Read(6,9,sub);
+        es::EncounterHistory journal;
+        const Id at=sub==hp::Theater?100:1200;
+        auto open=[&](Id attempt){journal.Network({11,12,6,attempt,sub},host,true,true,"eligible",{},es::Defaults,2000,at+1);};
+        if(!early)open(9);
+        hp::Sample s{k,at,sub,4,hp::Target(sub),400,137};s.alive=true;
+        const auto factor=journal.Setup(s,a,true);
+        Check(factor==health,"independent boss setting on both seats");
+        journal.Readback(k,sub,s.target,400*factor,137*factor,float(400*factor),float(137*factor),at+1);
+        if(early){
+            open(8);std::ostringstream old;journal.Json(old);
+            Check(old.str().find("\"bossHealth\":")==std::string::npos,"pending setup cannot attach to a later attempt");
+            open(9);
+        }
+        a.until=0;s.tick=2100;
+        Check(!journal.Setup(s,a,true),"disconnect and repeated initialization cannot overwrite wounds");
+        std::ostringstream status;journal.Json(status);const auto json=status.str();
+        Check(json.find("\"duplicates\":1,\"attached\":1")!=std::string::npos&&
+              json.find("\"bossHealth\":{\"reads\":1")!=std::string::npos&&
+              json.find(health==2?"\"readback\":[800,274]":"\"readback\":[400,137]")!=std::string::npos,
+              "one verified pair of setter arguments and independent post-call reading");
+        journal.ResetSetup();
+        Check(journal.Setup(s,a,true)==1,"an expired agreement keeps stock");
+        for(unsigned issue=0;issue<11;++issue){
+            auto b=s;auto agreement=a;agreement.health=2;agreement.until=3000;
+            switch(issue){
+            case 0:b.mode=255;break;case 1:b.mode=0;break;case 2:b.alive=false;break;case 3:b.maximum=INT_MAX;break;
+            case 4:b.hp=401;break;case 5:b.hp=0;break;case 6:b.target++;break;case 7:b.key.guest++;break;
+            case 8:b.route++;break;case 9:b.key.attempt++;break;default:break;
+            }
+            Check(journal.Setup(b,agreement,issue!=10)==1,"invalid, detached or unrelated setup runs stock");
+            ++checks;
+        }
+        const es::Settings selected{3,count,1,health,1.f,1};
+        Check(es::RowWidth(selected,3,true)==3&&es::RowWidth(selected,0,true)==(count==2?2u:0u)&&
+              !es::RowWidth(selected,4,true),"Capture and Assault widths stay separate from the boss helper");
+    }
+    std::cout<<"PASS r782 Theater and captain health, early setup, wounded pair, one write, independent controls and "<<checks<<" refusals\n";
+}
 inline void Units(){
+    BossSetup();
     const auto chosen=Parse("\xef\xbb\xbf[encounters]\r\ncaptureenemies=8 ; guards\r\nAssaultEnemiesPerWave=3\n"
         "HuntedSpawnRate=1.5 # reinforcements\nBossHealth=1\n[Else]\nHuntedActiveEnemyCap=8\n");
     Check(chosen==es::Settings{8,3,2,1,1.5f,2}&&Parse("")==es::Defaults,"decimal, BOM, section, defaults");
@@ -230,6 +279,13 @@ inline void Scripts(const std::filesystem::path& dir,const std::filesystem::path
         }
         const auto address=base+schema;
         const bool hunted=manager==es::Sid("ss-survival-manager");
+        if(manager==es::Sid("ss-theater-infected-fight")){
+            std::vector<Id> producer;
+            Check(sc::scaling_vm::Producer(address,producer),"verified Theater repeat helper");
+            auto& word=*reinterpret_cast<Id*>(base+0x2f0+63*8);word^=1;
+            Check(!sc::scaling_vm::Producer(address,producer),"reject a changed constructor before enabling repeats");
+            word^=1;RefuseUnknownAction(address,manager);
+        }
         if(hunted)RefuseExtraHuntedTrack(address);
         if(hunted||manager==es::Sid("ss-encounter-manager"))RefuseUnknownAction(address,manager);
         for(unsigned attempt=0;attempt<2;++attempt)if(!sc::scaling_vm::EnsureRules(address,manager)){

@@ -139,8 +139,12 @@ inline void Roster(Adapter& native,const nr_enemy::Link& link,std::uint64_t scop
             if(v.peerKilled){Publish(i,{},us);BindRig(i,{});continue;}
             if(v.enrolledHandle){
                 // Never reacquire a named slot by ID. Resolve only its original handle.
-                const Body enrolled{v.key,scope,link.hostBoot,link.joinBoot,v.peerId,v.enrolledHandle,v.enrolledGeneration,i,false};
-                if(Resolve(enrolled))next=enrolled;
+                Body enrolled{v.key,scope,link.hostBoot,link.joinBoot,v.peerId,v.enrolledHandle,v.enrolledGeneration,i,false};
+                if(const auto m=Resolve(enrolled)){
+                    enrolled.human=enemy_animation::Family(m->actor)==2;
+                    if(enrolled.human?HumanCandidate(v):infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(v.key.spawner)))
+                        next=enrolled;
+                }
             }else if(const auto binding=native.RootIdentity(v.key.id);binding.id==v.key.id&&binding.actor){
                 const auto m=enemy_animation::Mapping(binding,v.key,scope,v.peerId);
                 const bool human=HumanCandidate(v)&&enemy_animation::Family(m.actor)==2;

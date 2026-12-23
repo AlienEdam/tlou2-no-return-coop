@@ -1,7 +1,8 @@
 // Runtime overlays for the retail Hunted and boss state actions. Only the
 // enumerated action is changed. Other actions sharing its lambda keep the original.
 namespace scaling_vm {
-enum class Edit { Clock,Spawn,Full,Health,Garage,Attached,Detached,Split,Attacked,Inactive,Reset };
+#include "theater_script.inl"
+enum class Edit { Clock,Spawn,Full,Health,Garage,Attached,Detached,Split,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals };
 struct Route {
     const char* manager;const char* state;const char* track;unsigned index,kind;Id event,hash;
     Edit edit;std::array<unsigned,2> strings{};
@@ -25,7 +26,9 @@ constexpr Route routes[]{
     {"ss-t2r-med-ratking-split","setup-split","main",0,3,0,0x8c9781df825284ec,Edit::Split},
     {"ss-t2r-med-ratking-split","damage-split-active","check-cleanup",0,0,0,0x25cc419abe4c87e8,Edit::Health},
     {"ss-t2r-med-ratking-split","damage-split-active","main",0,2,Sid("npc-attacked"),0x75e39fbeb1bc3a7a,Edit::Attacked},
-    {"ss-t2r-med-ratking-split","damage-split-inactive","main",0,0,0,0x1ffabf37cb38857c,Edit::Inactive}
+    {"ss-t2r-med-ratking-split","damage-split-inactive","main",0,0,0,0x1ffabf37cb38857c,Edit::Inactive},
+    {"ss-theater-infected-fight","threshold","first",3,0,0,0xf624b1524c26b000,Edit::FirstArrivals},
+    {"ss-theater-infected-fight","threshold","second",2,0,0,0xb2967fb8db75757e,Edit::SecondArrivals}
 };
 inline void Hunted(Code c,Edit edit){
     if(edit==Edit::Clock){
@@ -73,6 +76,27 @@ inline void Hunted(Code c,Edit edit){
     c.Event(es::Admit,46,{41,45,46});
     c.Here(skip);c.Resume(104,stock);
 }
+inline Id BossRoute(Id manager){
+    return manager==Sid("ss-theater-infected-fight")?boss_setup::Theater:
+           manager==Sid("ss-super-slaver-fight")?boss_setup::Resort:0;
+}
+// Both pinned setters end in five moves, the original setter and a return.
+// Observe the actual target and difficulty-adjusted pair before the first move.
+inline bool SetupBoss(Code c,unsigned count,Id route){
+    if(count<8||c.pool.size()<2||c.pool[0]!=Sid("set-health-parameters")||c.pool[1]!=boss_setup::Target(route)||
+       c.body[0]!=Ins(Lookup)||c.body[1]!=Ins(Symbol,1,1)||c.body[count-2]!=Ins(FastCall,0,0,5))return false;
+    for(unsigned i=0;i<5;++i)if(c.body[count-7+i]!=Ins(Move,49+i,1+i))return false;
+    auto stock=c.Redirect(count-7);
+    c.Mode(30);c.Sym(32,route);c.Call(Sid("npc-alive?"),33,{1});
+    c.Event(boss_setup::Setup,31,{32,30,1,4,5,33});
+    auto duplicate=c.JumpTo(IfNot,31);
+    c.Op(3,4,4,31);c.Op(3,5,5,31);c.Resume(count-7,stock);
+    c.Here(duplicate);c.Op(U16,0);c.Op(Ret);
+    const auto ret=c.Redirect(count-1);
+    c.Call(Sid("get-object-max-health"),34,{1});c.Call(Sid("get-object-health"),35,{1});
+    c.Event(boss_setup::Readback,46,{32,1,4,5,34,35});c.body.push_back(ret);
+    return true;
+}
 inline void Boss(Code c,Edit edit,unsigned count){
     auto factor=[&]{c.Mode(30);c.Event(es::Boss,31,{30});};
     auto health=[&](unsigned pc,std::initializer_list<unsigned> regs,bool fp){
@@ -114,7 +138,7 @@ inline Id RuleHash(const Route& r,const Lambda& fn,std::vector<Id>& words){
     }
     return Fingerprint(words);
 }
-inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Program& out,Id& observed){
+inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Program& out,Id& observed,Id schema=0){
     if(fn.count>=words.size())return false;
     std::vector<Id> symbols(words.begin()+fn.count,words.end());
     observed=RuleHash(route,fn,words);
@@ -122,18 +146,26 @@ inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Progr
     words.resize(fn.count);out.body=std::move(words);
     Code c{out.body,symbols};
     if(route.edit<=Edit::Full)Hunted(c,route.edit);
-    else Boss(c,route.edit,fn.count);
+    else if(route.edit==Edit::FirstArrivals||route.edit==Edit::SecondArrivals){
+        std::vector<Id> producer;
+        if(!Producer(schema,producer)||!Arrivals(c,route.edit==Edit::FirstArrivals?1u:2u,producer))return false;
+    }else if(const auto sub=BossRoute(route.moduleId)){
+        if(!SetupBoss(c,fn.count,sub))return false;
+    }else Boss(c,route.edit,fn.count);
     fn.count=c.Pc();out.body.insert(out.body.end(),symbols.begin(),symbols.end());
     fn.code=reinterpret_cast<Id>(out.body.data());fn.symbols=fn.code+8ULL*fn.count;
     fn.size=12+4ULL*out.body.size();out.fn=fn;return true;
 }
 inline bool LocateRule(Id schema,const Route& r,Slot& slot,unsigned* trackCount=nullptr){
+    const bool arrivals=r.edit==Edit::FirstArrivals||r.edit==Edit::SecondArrivals;
+    const Id stateId=arrivals?TheaterState:Sid(r.state);
+    const Id trackId=arrivals?TheaterTracks[r.edit==Edit::FirstArrivals?0:1]:Sid(r.track);
     if(trackCount)*trackCount=0;
     Id states{};std::uint16_t n{};
     if(!mem::Read(schema+40,states)||!states||!mem::Read(schema+48,n)||n>256)return false;
     for(unsigned i=0;i<n;++i){
         std::array<Id,3> state{};if(!mem::Read(states+24*i,state)||state[1]>256)return false;
-        if(state[0]!=Sid(r.state))continue;
+        if(state[0]!=stateId)continue;
         for(unsigned j=0;j<state[1];++j){
             Id block=state[2]+80*j,event{},tracks{};unsigned kind{};std::uint16_t size{};
             if(!mem::Read(block,kind)||!mem::Read(block+8,event)||!mem::Read(block+34,size)||size>128||!mem::Read(block+40,tracks))return false;
@@ -142,7 +174,7 @@ inline bool LocateRule(Id schema,const Route& r,Slot& slot,unsigned* trackCount=
             for(unsigned k=0;k<size;++k){
                 Id row=tracks+24*k,name{},actions{};std::uint16_t len{};
                 if(!mem::Read(row,name)||!mem::Read(row+10,len)||!mem::Read(row+16,actions))return false;
-                if(name!=Sid(r.track)||len<=r.index)continue;
+                if(name!=trackId||len<=r.index)continue;
                 if(slot.address||!actions)return false;
                 slot.address=actions+16*r.index;
                 if(!mem::Read(slot.address,slot.original)||!slot.original)return false;
@@ -184,6 +216,8 @@ inline bool EnsureRules(Id schema,Id name){
         }
         if(same)return previous.ready;
     }
+    const auto sub=BossRoute(name);
+    if(sub)++boss_setup::Route(sub).resolved;
     RuleRegistry next{};next.schema=schema;next.checked=now;
     auto fail=[&](const Route& r,const char* reason,Id observed=0,Id expected=0){
         es::RuleFailure issue{r.manager,r.state,r.track,r.index,reason,expected?expected:r.hash,observed};
@@ -192,6 +226,8 @@ inline bool EnsureRules(Id schema,Id name){
             if(!es::firstFailure.manager)es::firstFailure=issue;
             es::lastFailure=issue;++es::overlayRefusals;
         }
+        if(sub==boss_setup::Theater)theater::installed=false;
+        if(sub)++boss_setup::Route(sub).refused;
         next.failure=issue;previous=std::move(next);es::blockedManagers.fetch_or(bit);
         return false;
     };
@@ -222,7 +258,7 @@ inline bool EnsureRules(Id schema,Id name){
             std::vector<Id> words((fn.size-12)/4);
             if(!mem::ReadBytes(fn.code,words.data(),words.size()*8))return fail(r,"action unreadable");
             auto p=std::make_unique<RuleProgram>();Id observed{};
-            if(!ExtendRules(r,fn,std::move(words),*p,observed))return fail(r,"action fingerprint",observed);
+            if(!ExtendRules(r,fn,std::move(words),*p,observed,schema))return fail(r,"action fingerprint",observed);
             p->rule=&r;p->fingerprint=p->ImageHash();
             auto same=std::find_if(rulePrograms.begin(),rulePrograms.end(),[&](const auto& other){
                 return other->rule==&r&&other->body==p->body&&
@@ -250,6 +286,8 @@ inline bool EnsureRules(Id schema,Id name){
             return fail(*next.slots[i].route,"action slot changed");
         }
     }catch(...){return fail(*inspecting,"action verification exception");}
+    if(sub==boss_setup::Theater)theater::installed=true;
+    if(sub)++boss_setup::Route(sub).installed;
     next.ready=true;previous=std::move(next);es::blockedManagers.fetch_and(~bit);return true;
 }
 }
