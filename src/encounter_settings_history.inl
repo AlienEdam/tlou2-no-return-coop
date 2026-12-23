@@ -135,9 +135,12 @@ public:
         decltype(setups_) samples;Id count{};
         {std::lock_guard g(lock_);rows=rows_;dropped=dropped_;samples=setups_;count=setupCount_;}
         out<<",\"bossRoutes\":[";
-        for(auto sub:{boss_setup::Theater,boss_setup::Resort}){
+        bool firstRoute=true;
+        for(const auto& room:boss_rooms::rooms)if(room.Setup()){
+            const auto sub=room.sub;
             const auto& r=boss_setup::Route(sub);
-            if(sub==boss_setup::Resort)out<<',';
+            if(!firstRoute)out<<',';
+            firstRoute=false;
             out<<"{\"sub\":"<<sub<<",\"resolved\":"<<r.resolved.load()<<",\"installed\":"<<r.installed.load()
                <<",\"refused\":"<<r.refused.load()<<"}";
         }

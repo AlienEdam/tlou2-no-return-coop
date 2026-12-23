@@ -2,7 +2,7 @@
 // enumerated action is changed. Other actions sharing its lambda keep the original.
 namespace scaling_vm {
 #include "theater_script.inl"
-enum class Edit { Clock,Spawn,Full,Health,Garage,Attached,Detached,Split,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals,Preparation,BagOpen,BagClose,PrepEnd,LiveMenu };
+enum class Edit { Clock,Spawn,Full,Health,Garage,Attached,Detached,Split,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals,ArcadeThreshold,ArcadeTrigger,ArcadeMembers,ArcadeTimer,Preparation,BagOpen,BagClose,PrepEnd,LiveMenu };
 struct Route {
     const char* manager;const char* state;const char* track;unsigned index,kind;Id event,hash;
     Edit edit;std::array<unsigned,2> strings{};
@@ -34,8 +34,13 @@ constexpr Route routes[]{
     {"ss-survival-manager","survival-preparation","main",6,0,0,0xa4e6c5523f88198f,Edit::PrepEnd},
     {"ss-encounter-manager","--script--","main",0,3,0,0x1f9a9fb03a06174d,Edit::LiveMenu,{8}},
     {"ss-theater-infected-fight","threshold","first",3,0,0,0xf624b1524c26b000,Edit::FirstArrivals},
-    {"ss-theater-infected-fight","threshold","second",2,0,0,0xb2967fb8db75757e,Edit::SecondArrivals}
+    {"ss-theater-infected-fight","threshold","second",2,0,0,0xb2967fb8db75757e,Edit::SecondArrivals},
+    {"ss-t2r-flo-arcade-bloater-fight-reinforcements","wait-reinforce","main",0,0,0,0xcc895b0024836ab3,Edit::ArcadeThreshold},
+    {"ss-t2r-flo-arcade-bloater-fight-reinforcements","wait-reinforce","main",0,3,0,0xeabfc8917c5567fd,Edit::ArcadeTrigger},
+    {"ss-t2r-flo-arcade-bloater-fight-reinforcements","spawn-reinforcements","main",1,0,0,0x7500c461747edee5,Edit::ArcadeMembers},
+    {"ss-t2r-flo-arcade-bloater-fight-reinforcements","spawn-reinforcements","main",3,0,0,0xa4a05841e6c493fc,Edit::ArcadeTimer}
 };
+#include "arcade_script.inl"
 #include "hunted_script.inl"
 inline void Hunted(Code c,Edit edit){
     if(edit==Edit::Clock){
@@ -84,8 +89,7 @@ inline void Hunted(Code c,Edit edit){
     c.Here(skip);c.Resume(104,stock);
 }
 inline Id BossRoute(Id manager){
-    return manager==Sid("ss-theater-infected-fight")?boss_setup::Theater:
-           manager==Sid("ss-super-slaver-fight")?boss_setup::Resort:0;
+    return boss_rooms::SetupRoute(manager);
 }
 // Both pinned setters end in five moves, the original setter and a return.
 // Observe the actual target and difficulty-adjusted pair before the first move.
@@ -155,7 +159,9 @@ inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Progr
     if(route.edit<=Edit::Full)Hunted(c,route.edit);
     else if(route.edit==Edit::LiveMenu)PauseMenu(c);
     else if(route.edit>=Edit::Preparation)Preparation(c,route.edit);
-    else if(route.edit==Edit::FirstArrivals||route.edit==Edit::SecondArrivals){
+    else if(route.moduleId==boss_rooms::Reinforcements){
+        if(!ArcadeScript(c,route.edit))return false;
+    }else if(route.edit==Edit::FirstArrivals||route.edit==Edit::SecondArrivals){
         std::vector<Id> producer;
         if(!Producer(schema,producer)||!Arrivals(c,route.edit==Edit::FirstArrivals?1u:2u,producer))return false;
     }else if(const auto sub=BossRoute(route.moduleId)){
@@ -235,7 +241,8 @@ inline bool EnsureRules(Id schema,Id name){
             if(!es::firstFailure.manager)es::firstFailure=issue;
             es::lastFailure=issue;++es::overlayRefusals;
         }
-        if(sub==boss_setup::Theater)theater::installed=false;
+        if(boss_rooms::Uses(sub,boss_rooms::Arrivals::Repeat))theater::installed=false;
+        if(name==boss_rooms::Reinforcements)arcade::installed=false;
         if(sub)++boss_setup::Route(sub).refused;
         next.failure=issue;previous=std::move(next);es::blockedManagers.fetch_or(bit);
         return false;
@@ -295,7 +302,8 @@ inline bool EnsureRules(Id schema,Id name){
             return fail(*next.slots[i].route,"action slot changed");
         }
     }catch(...){return fail(*inspecting,"action verification exception");}
-    if(sub==boss_setup::Theater)theater::installed=true;
+    if(boss_rooms::Uses(sub,boss_rooms::Arrivals::Repeat))theater::installed=true;
+    if(name==boss_rooms::Reinforcements)arcade::installed=true;
     if(sub)++boss_setup::Route(sub).installed;
     next.ready=true;previous=std::move(next);es::blockedManagers.fetch_and(~bit);return true;
 }

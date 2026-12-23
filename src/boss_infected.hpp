@@ -1,5 +1,5 @@
 #pragma once
-#include "infected_archetype.hpp"
+#include "boss_rooms.hpp"
 #include "wave_identity.hpp"
 #include <array>
 #include <atomic>
@@ -10,22 +10,29 @@
 namespace standalone::boss_infected {
 using Id=std::uint64_t;
 using encounter_start::Sid;
-inline constexpr Id Theater=Sid("t2r-theater-fight");
-inline constexpr Id Resort=Sid("t2r-resort-farm-fight");
-inline constexpr Id Special=Sid("npc-infected-super-stalker-3"),Captain=Sid("npc-super-slaver-1");
+using boss_rooms::Theater;
+using boss_rooms::Resort;
+using boss_rooms::Assault;
+using boss_rooms::Rattler;
+using boss_rooms::Arcade;
+using boss_rooms::Special;
+using boss_rooms::Captain;
+using boss_rooms::Names;
 inline constexpr Id SpecialType=0x29306a49de3afe22ULL;
 constexpr bool SupportedRoom(Id node,Id sub){
-    return node==Sid("t2r-bosses")&&(sub==Theater||sub==Resort);
+    const auto* room=boss_rooms::Find(sub);
+    return room&&node==boss_rooms::Boss&&room->node==node;
 }
-inline constexpr Id Assault=Sid("t2r-assault"),Rattler=8783156611744500662ULL;
-constexpr unsigned Family(Id sub){return sub==Theater||sub==Rattler?1u:sub==Resort?2u:0u;}
-inline constexpr std::array<Id,3> Names{7832596307242700966ULL,7832598506265957388ULL,7832599605777585599ULL};
+constexpr unsigned Family(Id sub){
+    const auto* room=boss_rooms::Find(sub);
+    return room?room->family:0;
+}
 constexpr unsigned NameIndex(Id id){
     for(unsigned i=0;i<Names.size();++i)if(Names[i]==id)return i;
     return static_cast<unsigned>(Names.size());
 }
 constexpr bool Known(Id id){return NameIndex(id)<Names.size();}
-constexpr bool OrdinaryRoom(Id node,Id sub){return node==Assault&&sub==Rattler;}
+constexpr bool OrdinaryRoom(Id node,Id sub){const auto* room=boss_rooms::Find(sub);return room&&node==Assault&&room->node==node;}
 struct Encounter {
     Id node{},sub{},attempt{};
     std::uint32_t start{};
@@ -54,7 +61,7 @@ constexpr bool SupportedBody(Id id,Id archetype){
 // a domain separate from the retail spawners. Handles, generation, position,
 // discovery order and local time are deliberately absent from this key.
 constexpr Id NamedKey(Id sub,Id id,Id archetype,unsigned npcClass=0,unsigned skeleton=0){
-    if(sub==Resort){
+    if(boss_rooms::HasNames(sub,boss_rooms::Identity::HumanName)){
         if(!id||!archetype||!skeleton||(npcClass!=0x2badd30&&npcClass!=0x2b9c020)||
            infected_archetype::FromActor(archetype)!=infected_archetype::Kind::Unknown||
            archetype==SpecialType||SuperStalker(id))return 0;
@@ -63,10 +70,11 @@ constexpr Id NamedKey(Id sub,Id id,Id archetype,unsigned npcClass=0,unsigned ske
             hash=(hash^static_cast<std::uint8_t>(word>>(i*8)))*1099511628211ULL;
         return hash;
     }
-    if(sub==Theater){
+    const bool infected=boss_rooms::HasNames(sub,boss_rooms::Identity::InfectedName);
+    if(infected){
         if(!SupportedBody(id,archetype))return 0;
     }else if(sub!=Rattler||!Known(id)||infected_archetype::FromActor(archetype)!=infected_archetype::Kind::Clicker)return 0;
-    Id hash=sub==Theater?Sid("nr-boss-named-infected"):Sid("nr-encounter-named-infected");
+    Id hash=infected?Sid("nr-boss-named-infected"):Sid("nr-encounter-named-infected");
     for(const auto word:{sub,id,archetype})for(unsigned i=0;i<8;++i)
         hash=(hash^static_cast<std::uint8_t>(word>>(i*8)))*1099511628211ULL;
     return hash;
@@ -80,6 +88,20 @@ constexpr Id ScriptId(Id spawner,std::uint16_t occurrence){
     return hash;
 }
 
+// Only exact constructor/return IDs are eligible in rooms with no named fallback.
+constexpr const boss_rooms::Role* ArcadeRole(Id id){
+    for(const auto& role:boss_rooms::arcade){
+        if(role.identity==boss_rooms::Identity::Constructor){
+            if(id==role.source)return &role;
+        }else if(ScriptId(role.source,0)==id||((role.phases&boss_rooms::Third)&&
+                 (role.phases&boss_rooms::First)&&ScriptId(role.source,1)==id))return &role;
+    }
+    return nullptr;
+}
+constexpr bool EligibleId(Id sub,Id id){
+    if(sub==Rattler)return Known(id);
+    return sub!=Arcade||ArcadeRole(id);
+}
 constexpr bool RattlerKey(Id spawner,Id id){
     return Known(id)&&spawner==NamedKey(Rattler,id,Sid("infected-clicker"));
 }
@@ -193,7 +215,7 @@ public:
         sub_=r.sub;enabled_=r.scope;
     }
     bool AcceptsId(Id scope,Id id)const{
-        return scope&&Enabled()==scope&&(sub_.load()!=Rattler||Known(id));
+        return scope&&Enabled()==scope&&EligibleId(sub_.load(),id);
     }
     void Draw(Id scope,Candidate body,Id now,unsigned family){
         if(Accepts(scope,family)&&AcceptsId(scope,body.id))Offer(scope,body,false,now);
@@ -203,13 +225,13 @@ public:
         std::unique_lock guard(mutex_,std::try_to_lock);
         if(!guard){++busy_;return;}
         if(scope!=snapshot_.room.scope||scope!=Enabled()||
-           (snapshot_.room.sub==Rattler&&!Known(body.id)))return;
+           !EligibleId(snapshot_.room.sub,body.id))return;
         unsigned i=0;
         while(i<snapshot_.count&&snapshot_.rows[i].body!=body)++i;
         if(i==snapshot_.rows.size()){++snapshot_.full;return;}
         auto& row=snapshot_.rows[i];
         if(i==snapshot_.count){
-            if(snapshot_.room.sub==Rattler)for(unsigned j=0;j<i;++j)
+            if(snapshot_.room.sub==Rattler||snapshot_.room.sub==Arcade)for(unsigned j=0;j<i;++j)
                 if(snapshot_.rows[j].body.id==body.id)row.ambiguous=snapshot_.rows[j].ambiguous=true;
             ++snapshot_.count;row.body=body;row.first=now;
         }
@@ -264,12 +286,15 @@ public:
         std::lock_guard guard(mutex_);
         opening=false;
         if(!scope||Enabled()!=scope||snapshot_.room.scope!=scope||snapshot_.room.sub!=Theater)return 0;
-        constexpr Id ids[]{Special,Sid("npc-infected-clicker-2"),Sid("npc-infected-shambler-2"),Sid("npc-infected-stalker-2")};
         unsigned mask{};
         for(unsigned i=0;i<snapshot_.count;++i){
             const auto& r=snapshot_.rows[i];
             if(!r.named||!r.registered||!r.paired||r.peer!=r.body.id)continue;
-            for(unsigned j=0;j<4;++j)if(r.body.id==ids[j])mask|=1u<<j;
+            unsigned bit=1;
+            for(const auto& role:boss_rooms::theater)if(role.phases==boss_rooms::Opening&&role.source){
+                if(r.body.id==role.source)mask|=bit;
+                bit<<=1;
+            }
         }
         opening=mask==15;
         return static_cast<unsigned>(snapshot_.rows.size()-snapshot_.count)/2;
@@ -288,7 +313,10 @@ public:
         for(unsigned i=0;i<data.count;++i){
             const auto& r=data.rows[i];
             if(i)out+=',';
-            out+="{";
+            const auto* role=room.sub==Arcade?ArcadeRole(r.body.id):boss_rooms::Actor(room.sub,r.body.id,r.spawner);
+            const auto source=role&&role->source?role->source:r.named?r.body.id:r.spawner;
+            out+="{\"role\":\""+std::string(role?role->name:"unknown")+"\",\"roleSource\":"+to_string(source)+
+                ",\"paired\":"+to_string(r.paired!=0)+",\"refused\":\""+(r.paired?"":r.gate)+"\",";
             if(room.sub==Rattler){
                 const auto& m=r.motion;
                 out+="\"initialAt\":"+to_string(r.initialAt)+",\"initial\":"+Position(r.initial)+",\"firstDraw\":"+to_string(r.firstDraw)+",\"registration\":"+to_string(unsigned(r.registration))+

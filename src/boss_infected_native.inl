@@ -37,13 +37,15 @@ inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss
     if(!signature.npcClass||!signature.archetype)return "signature unavailable";
     if((row.registered||row.verified)&&row.signature!=signature)return "signature changed";
     row.signature=signature;
-    const bool human=room.sub==boss_infected::Resort;
+    const bool human=boss_rooms::HasNames(room.sub,boss_rooms::Identity::HumanName);
     if(human){
         if(row.constructor||(local.key&&!local.enrolledHandle))return "existing constructor";
         const auto skeleton=r97_commands::ReceiverSkeleton(actor);
         if(!skeleton||(row.skeleton&&row.skeleton!=skeleton))return "unknown or changed human rig";
         row.skeleton=skeleton;
         if(!bossCensus.UniqueName(room,candidate))return "ambiguous human name";
+    }else if(room.sub==boss_rooms::Arcade){
+        if(!local.key)return "no verified return";
     }else if(assault?!boss_infected::NamedKey(room.sub,candidate.id,signature.archetype):
        !boss_infected::SupportedBody(candidate.id,signature.archetype))
         return "unsupported archetype";

@@ -64,12 +64,15 @@ bool ObserveSpawnChoice(std::uint64_t* out,std::span<const std::uint64_t> a,void
     return true;
 }
 // The command and its arguments come from a fingerprinted Standalone script action.
-bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
+bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* context){
     namespace es=encounter_scaling;
     const auto cmd=a[0];
     if(std::find(es::Commands.begin(),es::Commands.end(),cmd)==es::Commands.end())return false;
     *out=0;
     const auto now=GetTickCount64();
+    if(cmd==arcade::Select||cmd==arcade::Gate||cmd==arcade::Begin||cmd==arcade::Before||cmd==arcade::Append){
+        *out=enemies::ArcadeEvent(a,now,context);return true;
+    }
     if(cmd==theater::Open||cmd==theater::Before||cmd==theater::Append){
         *out=enemies::TheaterEvent(a,now);return true;
     }

@@ -44,7 +44,9 @@ Check ignored preferences and aimed-at shots in paired play before enabling a re
 
 Theater Infestation uses the agreed AssaultEnemiesPerWave for ordinary arrivals. The host reserves stock rows and allows repeats only when both seats support the verified Theater helper. Four paired opening names add four ordinary repeats per additional multiple. With six stock arrivals, 2× means 20 lives including one Super Stalker. The limit is 24 with replacement headroom. Check theaterArrivals for successful appends, refusals and timeouts. A missing decision cannot authorize an extra.
 
-Theater and Resort Farm use the agreed BossHealth at the verified stock setup. Compare bossRoutes, bossSetups and the retained encounter history on both seats. Check initial maximum and current health, the post-call reading and resets. A missing mode or unconfirmed room leaves the stock arguments in place.
+Arcade keeps the original Bloater constructor key and uses the host's unlock branch and successful reinforcement returns. With compatible peers the guest waits for each signed result and its live roster entry. The three waves keep five or six original calls even when AssaultEnemiesPerWave is higher. Check arcadeArrivals and the boss census for each source, occurrence, pair and refusal. A mismatch quarantines that source for this encounter. Compare opposite saves, an early support death, the second Runner 1 and a failed return in paired play. Courthouse, Brute and Archer, and Rat King still use their earlier health rules.
+
+Theater, Resort Farm and Arcade use the agreed BossHealth at the verified stock setup. Compare bossRoutes, bossSetups and the retained encounter history on both seats. Check initial maximum and current health, the post-call reading and resets. A missing mode or unconfirmed room leaves the stock arguments in place.
 
 At Resort Farm, the captain and eligible hostile humans use the same named roster with a separate human key. Both seats must agree on the authored ID, descriptor, class and skeleton. Check actual guard identities, host weapon ownership, guest contacts, physical struggles and deaths in paired play. The guard count is unchanged.
 

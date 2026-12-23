@@ -10,7 +10,7 @@ using boss_infected::Id;
 using boss_infected::ScriptId;
 using encounter_start::Sid;
 constexpr Id Open=Sid("nr-theater-open"),Before=Sid("nr-theater-before"),Append=Sid("nr-theater-append");
-constexpr Id Sources[]{0x72869bcb2f45e204ULL,0xd77e65ec54cef8baULL,0xfe1ee49a9990090dULL};
+constexpr Id Sources[]{boss_rooms::theater[1].source,boss_rooms::theater[2].source,boss_rooms::theater[3].source};
 constexpr unsigned Source(Id s){for(unsigned i=0;i<3;++i)if(Sources[i]==s)return i;return 3;}
 constexpr Id Types[]{Sid("infected-runner"),Sid("infected-stalker"),Sid("infected-clicker")};
 constexpr unsigned Opening=4,Originals=6,Limit=24,MaxRows=Limit-Opening;
