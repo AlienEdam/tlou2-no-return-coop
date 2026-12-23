@@ -213,9 +213,9 @@ inline void PartnerRegions(){
         });
     };
     obs::Row row{};
-    auto decide=[&](Id pass=0,Id stock=0,Id inside=1,Id locator=190,Id key=region){
+    auto decide=[&](Id pass=0,Id stock=0,Id inside=1,Id locator=190,Id key=0){
         row={};row.tick=tick;
-        return obs::Decision(std::array<Id,7>{obs::AvoidPartner,key,stock,0,inside,pass,locator},&lease,tick,current,row);
+        return obs::Decision(std::array<Id,7>{obs::AvoidPartner,key?key:region,stock,0,inside,pass,locator},&lease,tick,current,row);
     };
     sp::Publisher publisher;
     publisher.Publish(sample);
