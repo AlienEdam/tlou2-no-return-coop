@@ -640,6 +640,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 return theater::arrivals.Receive(*signer,wire,now)||scaling.Receive(*signer,wire,now)||guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
             };
             Pump(udp,*signer,peer,*session,role==Role::Join?&hooks.latch:nullptr,counters,now,run.live,cache.Now(),fresh,send,progress,offer.get(),rules,&enemies::book,nullptr,extra);
+            arcade::arrivals.ProcessedThrough(udp.ProcessedThrough());
             enemies::Link(*session,now,run.live);guest_combat::Link(now);
             linkScaling();scaling.SendDue(*signer,now,send);
             const auto link=enemies::channel.Raw();

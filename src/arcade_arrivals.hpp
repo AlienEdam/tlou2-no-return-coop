@@ -14,13 +14,14 @@ inline std::atomic<bool> installed{};
 enum Branch : unsigned {Unknown,Locked,Unlocked};
 // Only the script reply carries this flag. Begin requires an unflagged choice.
 constexpr unsigned LocalOnly=4,PendingList=3;
-constexpr Id ScheduleWaitMs=2500;
-enum class Choice {Pending,HostSave,SignedHost,GuestSave};
+constexpr Id ScheduleWaitMs=2500,WorkerGraceMs=5000;
+enum class Choice {Pending,HostSave,SignedHost,GuestSave,GuestSaveStalled};
 inline const char* ChosenBy(Choice choice){
     switch(choice){
     case Choice::HostSave:return "host-save";
     case Choice::SignedHost:return "signed-host";
     case Choice::GuestSave:return "guest-save-timeout";
+    case Choice::GuestSaveStalled:return "guest-save-stalled";
     default:return "pending";
     }
 }
@@ -130,7 +131,7 @@ struct State {
     // The wire prefix and the schedule actually running here can differ.
     Branch schedule{};
     Choice chosenBy{};
-    Id firstTrigger{};
+    Id firstTrigger{},processedThrough{};
     Member armed{};
     std::array<const char*,Max> refused{};
     const char* reason{""};
@@ -210,8 +211,14 @@ struct State {
             plan.branch=schedule;
         }else{
             if(!firstTrigger)firstTrigger=now;
-            if(LocalObservationAge(now,firstTrigger)<ScheduleWaitMs)return PendingList;
-            Commit(unlocked?Unlocked:Locked,Choice::GuestSave);
+            const auto elapsed=LocalObservationAge(now,firstTrigger);
+            if(elapsed<ScheduleWaitMs)return PendingList;
+            // Receive commits under this same lock. Let every read through
+            // the inclusive deadline finish before choosing the local list.
+            const bool stalled=LocalObservationAge(processedThrough,firstTrigger)<ScheduleWaitMs;
+            if(stalled&&elapsed<ScheduleWaitMs+WorkerGraceMs)return PendingList;
+            Commit(unlocked?Unlocked:Locked,stalled?Choice::GuestSaveStalled:Choice::GuestSave);
+            if(stalled)Stop("network worker stalled");
             if(plan.branch&&schedule!=plan.branch)Stop("different schedules");
         }
         return schedule;
@@ -310,18 +317,25 @@ class Channel {
     State state_{};
 public:
     template<class F> auto With(F f){std::lock_guard guard(lock_);return f(state_);}
+    void ProcessedThrough(Id tick){
+        std::lock_guard guard(lock_);
+        if(tick>state_.processedThrough)state_.processedThrough=tick;
+    }
     void Link(Room room={},Id scope=0,Id attempt=0,bool host=false,Id until=0,bool closed=false){
         std::lock_guard guard(lock_);auto& s=state_;
         if(!room||!scope||!attempt){s.until=0;return;}
         if(s.room!=room||s.attempt!=attempt||s.host!=host){
-            s={};s.room=room;s.scope=scope;s.attempt=attempt;s.host=host;
+            // Socket progress belongs to the worker, not to either player.
+            const auto through=s.processedThrough;
+            s={};s.processedThrough=through;
+            s.room=room;s.scope=scope;s.attempt=attempt;s.host=host;
         }else if(s.scope!=scope){
             // A reconnect changes the receipt scope, not the fight. Discard
             // every old receipt, reservation and result. Never restart a
             // partially executed list under a new pairing token.
             State next{};
             next.room=room;next.scope=scope;next.attempt=attempt;next.host=host;
-            next.closed=s.closed;next.firstTrigger=s.firstTrigger;
+            next.closed=s.closed;next.firstTrigger=s.firstTrigger;next.processedThrough=s.processedThrough;
             next.Commit(s.schedule,s.chosenBy);
             if(host)next.plan.branch=next.schedule;
             if(s.fallback||s.local.branch)next.Stop(s.fallback?s.reason:"connection changed during schedule");

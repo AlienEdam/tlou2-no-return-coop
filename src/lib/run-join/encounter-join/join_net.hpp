@@ -210,7 +210,23 @@ private:
     native_join::ingress::SourceRate rates_;
     sockaddr_in admitted_{};
     bool gated_{};
+    std::uint64_t OldestPendingRead()const{
+        auto oldest=kept_.empty()?0ull:kept_.front().readAt;
+        if(nr_netsim::On()){
+            const auto delayed=nr_netsim::queue.OldestRead();
+            if(delayed&&(!oldest||delayed<oldest))oldest=delayed;
+        }
+        return oldest;
+    }
 public:
+    // Only the network worker calls this, after Pump returns. Another read
+    // can still share this tick. A bounded pass may also leave older reads
+    // in either queue, including several with the same timestamp.
+    std::uint64_t ProcessedThrough()const{
+        const auto now=readClock_(),pending=OldestPendingRead();
+        const auto firstOpen=pending&&pending<now?pending:now;
+        return firstOpen?firstOpen-1:0;
+    }
     // Cover the read itself, the idle queue and the entire authentication
     // pass. A subsequent pass cannot move an older queued read past expiry.
     struct ReceivePass {
@@ -221,12 +237,7 @@ public:
         }
         ~ReceivePass(){
             if(!book)return;
-            auto oldest=udp.kept_.empty()?0ull:udp.kept_.front().readAt;
-            if(nr_netsim::On()){
-                const auto delayed=nr_netsim::queue.OldestRead();
-                if(delayed&&(!oldest||delayed<oldest))oldest=delayed;
-            }
-            book->pendingReceive=oldest;
+            book->pendingReceive=udp.OldestPendingRead();
         }
     };
     RunSocketTrace trace;

@@ -236,7 +236,13 @@ class ScheduleArcade(Arcade):
     """One guest VM across all waves, including a late first signed decision."""
 
     def __init__(self, row, window=None):
-        if window:
+        if window == "B7":
+            host, local, _, order, _, network, read, queued, *self.replies = row
+            delay = read - 9990 if order <= 3 else 60000
+            frames = 157 if order == 1 else 160 if order >= 5 else 158
+            if order >= 5 or (read > 12490 or order == 4) and host != local:
+                assert not any(self.replies[1::4]) and not any(self.replies[2::4])
+        elif window:
             host, local, wave, point, age, network, read, queued, *self.replies = row
             delay = read - 9990 if window == "B6" else 10
             frames = 157 if window == "B6" else 1 + int(not wave and point <= 2)
@@ -324,7 +330,7 @@ class ScheduleArcade(Arcade):
 def timing(executable, select, trigger, loop, timer):
     output = subprocess.check_output([executable, "arcade-timing"], text=True)
     ages, orders, recovery, schedules = [], [], [], []
-    gaps, reads, requests = [], [], Counter()
+    gaps, reads, races, requests = [], [], [], Counter()
     originals = 0
     for line in output.splitlines():
         if line.startswith("B1 "):
@@ -344,14 +350,16 @@ def timing(executable, select, trigger, loop, timer):
             row = tuple(map(int, line.split()[1:]))
             schedules.append(row[:4])
             originals += ScheduleArcade(row).replay(select, trigger, loop, timer)
-        elif line.startswith(("B5 ", "B6 ")):
+        elif line.startswith(("B5 ", "B6 ", "B7 ")):
             window, *values = line.split()
             row = tuple(map(int, values))
             h, local, wave, point, age, network, read, queued = row[:8]
             if window == "B5":
                 gaps.append((h, local, wave, point, age))
-            else:
+            elif window == "B6":
                 reads.append((h, local, network, read, queued))
+            else:
+                races.append((queued, h, local, network, read, point))
             requests[window] += ScheduleArcade(row, window).replay(select, trigger, loop, timer)
     assert ages == [499, 500, 501, 550, 575]
     assert orders == [(h, g, d) for h in (0, 1) for g in (0, 1) for d in (0, 1, 16, 32)]
@@ -367,8 +375,19 @@ def timing(executable, select, trigger, loop, timer):
                     for age in (15, 516) if not (p == 2 and w or p == 7 and not w and not h)]
     clocks = [(12480, 12496), (12496, 12480), (12480, 12480), (12496, 12496), (12490, 12490), (12491, 12491)]
     assert reads == [(h, g, n, r, q) for h in (0, 1) for g in (0, 1) for n, r in clocks for q in (0, 1)]
-    assert requests == {"B5": 540, "B6": 264}
+    assert requests["B5"] == 540 and requests["B6"] == 264
     print("PASS r793 Arcade 98 reconnect and 48 socket VM schedules, 804 originals with all effects")
+    pairs = [(12480, 12480), (12480, 12488), (12488, 12488), (12488, 12490),
+             (12490, 12490), (12496, 12480), (12496, 12496), (12480, 12496)]
+    expected = []
+    for q in (0, 1):
+        for h in (0, 1):
+            for g in (0, 1):
+                expected.extend((q, h, g, n, r, order) for n, r in pairs for order in (1, 2, 3)
+                                if order != 3 or h != g and max(n, r) <= 12490)
+                expected.extend((q, h, g, 12488, 12488, order) for order in (4, 5, 6))
+    assert races == expected and len(races) == 172 and requests["B7"] == 946
+    print("PASS r793 Arcade 148 deadline and 24 invalid or stalled VM schedules, 946 originals with all effects")
 
 
 def check(directory, executable=None):
