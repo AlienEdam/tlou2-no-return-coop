@@ -628,7 +628,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 return bound||scoreLease.Allows(kept,now)?kept:scoreboard::Room{};
             };
             auto scoring=scoreRoom();
-            auto extra=[&](std::span<const std::uint8_t> wire,const sockaddr_in& from){
+            auto extra=[&](std::span<const std::uint8_t> wire,const sockaddr_in& from,std::uint64_t readAt){
                 if(scoreboard::Marker(wire)){
                     scoreboard::Packet packet;
                     if(scoring&&scoreboard::Decode(*signer,wire,packet)&&scoring==packet.room)scoreboard::ledger.Receive(packet);
@@ -636,7 +636,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 }
                 if(world_resources::Receive(*signer,wire))return true;
                 if(world_resources::loot::Receive(*signer,wire))return true;
-                return arcade::arrivals.Receive(*signer,wire,now)||theater::arrivals.Receive(*signer,wire,now)||scaling.Receive(*signer,wire,now)||guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
+                if(arcade::arrivals.Receive(*signer,wire,now,readAt,enemies::scopeVersion.load()))return true;
+                return theater::arrivals.Receive(*signer,wire,now)||scaling.Receive(*signer,wire,now)||guest_combat::channel.Receive(wire,now)||host_wounds::channel.Receive(wire,now)||enemies::Receive(wire,from,peer,now);
             };
             Pump(udp,*signer,peer,*session,role==Role::Join?&hooks.latch:nullptr,counters,now,run.live,cache.Now(),fresh,send,progress,offer.get(),rules,&enemies::book,nullptr,extra);
             enemies::Link(*session,now,run.live);guest_combat::Link(now);

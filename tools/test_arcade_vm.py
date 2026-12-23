@@ -235,16 +235,22 @@ def recovery_pair(row, select, trigger, loop, timer):
 class ScheduleArcade(Arcade):
     """One guest VM across all waves, including a late first signed decision."""
 
-    def __init__(self, row):
-        host, local, delay, order, frames, elapsed, *self.replies = row
+    def __init__(self, row, window=None):
+        if window:
+            host, local, wave, point, age, network, read, queued, *self.replies = row
+            delay = read - 9990 if window == "B6" else 10
+            frames = 157 if window == "B6" else 1 + int(not wave and point <= 2)
+        else:
+            host, local, delay, order, frames, elapsed, *self.replies = row
+            assert elapsed >= min(delay, 2500) and (elapsed <= 2500 or order == 1)
         super().__init__(local, host if delay <= 2500 else local, True, False, False, None)
+        self.window = window
         self.polls = frames
         self.expected_frames = frames
         self.cooldowns = []
         self.before = self.paired = 0
         self.begins = []
         self.selecting = False
-        assert elapsed >= min(delay, 2500) and (elapsed <= 2500 or order == 1)
         assert bool(frames) == (delay != 0)
 
     def call(self, name, args):
@@ -268,7 +274,7 @@ class ScheduleArcade(Arcade):
                 assert a == [wave, 4, choice] and self.frames == self.expected_frames
                 self.begins.append(wave)
                 return token
-            assert a[:2] == [token, wave] and token == 39
+            assert a[:2] == [token, wave] and (token == 39 or self.window == "B5" and token == 41)
             index = a[2]
             assert a[3] == sid(LISTS[self.host][wave][index])
             if cmd == sid("nr-arcade-before"):
@@ -306,7 +312,8 @@ class ScheduleArcade(Arcade):
                 expected.extend([("spawn", sid(source), entity), ("drop", entity), ("zone", entity),
                                  ("append", entity), ("wait", 1.5)])
             assert self.calls == expected and self.arrays[LIVE] == [c[2] for c in expected if c[0] == "spawn"]
-            self.local ^= 1  # Later save queries cannot replace the first choice.
+            if not self.window:
+                self.local ^= 1  # Later save queries cannot replace the first choice.
         assert self.transitions == 3 and self.begins == [0, 1, 2] and occurrences[R2] == 1
         assert self.cooldowns == [12. if self.host else 22.] * 3
         assert self.frames == self.expected_frames and not self.polls
@@ -317,6 +324,7 @@ class ScheduleArcade(Arcade):
 def timing(executable, select, trigger, loop, timer):
     output = subprocess.check_output([executable, "arcade-timing"], text=True)
     ages, orders, recovery, schedules = [], [], [], []
+    gaps, reads, requests = [], [], Counter()
     originals = 0
     for line in output.splitlines():
         if line.startswith("B1 "):
@@ -336,6 +344,15 @@ def timing(executable, select, trigger, loop, timer):
             row = tuple(map(int, line.split()[1:]))
             schedules.append(row[:4])
             originals += ScheduleArcade(row).replay(select, trigger, loop, timer)
+        elif line.startswith(("B5 ", "B6 ")):
+            window, *values = line.split()
+            row = tuple(map(int, values))
+            h, local, wave, point, age, network, read, queued = row[:8]
+            if window == "B5":
+                gaps.append((h, local, wave, point, age))
+            else:
+                reads.append((h, local, network, read, queued))
+            requests[window] += ScheduleArcade(row, window).replay(select, trigger, loop, timer)
     assert ages == [499, 500, 501, 550, 575]
     assert orders == [(h, g, d) for h in (0, 1) for g in (0, 1) for d in (0, 1, 16, 32)]
     print("PASS r793 Arcade 10 final-wave and 16 first-wave VM replays with C++ replies and exact side effects")
@@ -346,6 +363,12 @@ def timing(executable, select, trigger, loop, timer):
                          for d in (0, 8, 2400, 2500, 2600, 60000) for order in range(4)]
     assert originals == 528
     print("PASS r793 Arcade 96 three-wave VM schedules, one Runner 2 each, 528 originals with all effects")
+    assert gaps == [(h, 1-h, w, p, age) for h in (0, 1) for w in range(3) for p in range(9)
+                    for age in (15, 516) if not (p == 2 and w or p == 7 and not w and not h)]
+    clocks = [(12480, 12496), (12496, 12480), (12480, 12480), (12496, 12496), (12490, 12490), (12491, 12491)]
+    assert reads == [(h, g, n, r, q) for h in (0, 1) for g in (0, 1) for n, r in clocks for q in (0, 1)]
+    assert requests == {"B5": 540, "B6": 264}
+    print("PASS r793 Arcade 98 reconnect and 48 socket VM schedules, 804 originals with all effects")
 
 
 def check(directory, executable=None):

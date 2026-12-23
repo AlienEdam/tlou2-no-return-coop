@@ -410,7 +410,7 @@ public:
     }
 };
 struct IgnoreRules {void operator()(const HostRules&) const {}};
-struct IgnoreExtra {bool operator()(std::span<const std::uint8_t>,const sockaddr_in&) const {return false;}};
+struct IgnoreExtra {bool operator()(std::span<const std::uint8_t>,const sockaddr_in&,std::uint64_t) const {return false;}};
 // One pass of the network loop. Reads are bounded so a flood can't hold the thread.
 template<class Fresh,class Transmit,class OnRules=IgnoreRules,class OnExtra=IgnoreExtra,class Peer=const Address&> void Pump(Udp& udp,const Signer& signer,Peer&& peer,Session& session,JoinLatch* latch,NetCounters& net,
     std::uint64_t now,bool active,const BoardState& board,Fresh&& fresh,Transmit&& transmit,const Progress& progress={},const HostRules* offer=nullptr,OnRules&& onRules=OnRules{},EnemyBook* enemies=nullptr,FriendBook* friends=nullptr,OnExtra&& onExtra=OnExtra{}) {
@@ -441,7 +441,7 @@ template<class Fresh,class Transmit,class OnRules=IgnoreRules,class OnExtra=Igno
         const bool learning=!peer.value.sin_port;
         if(!peer.Accept(from,wire,signer,session,&row)){net.wrongPeer.fetch_add(1);continue;}
         if(learning&&peer.value.sin_port)++udp.trace.Current().learnedPort;
-        if(onExtra(wire,from)){++row.routed;continue;}
+        if(onExtra(wire,from,readAt)){++row.routed;continue;}
         if(bytes!=WireBytes && bytes!=RulesWireBytes && bytes!=EnemyWireBytes && bytes!=FriendWireBytes){row.Reject(T::Size);net.badSize.fetch_add(1);continue;}
         if(!signer.Authentic(wire)){row.Reject(T::Mac);net.badMac.fetch_add(1);continue;}
         if(bytes==RulesWireBytes) {

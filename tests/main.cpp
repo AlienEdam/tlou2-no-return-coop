@@ -816,7 +816,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
             // The two real processes finish their local checks on different ticks.
             // Publish the host fixture NPC ID only after its own assertions pass.
             if(!guest&&sawPeerInFight&&entryWaitVerified&&enemy.Complete()&&npcPose.Complete()&&victimCommands.Complete()&&meleeSelector->Complete()&&hubItems&&encounterItems)pr.spawn=enemy.Id();
-            auto hit=[&](std::span<const std::uint8_t> b,const sockaddr_in& from){return meleeSelector->Receive(b,from,peer,now)||victimCommands.Receive(b,from,peer,now)||enemy.ReceiveHits(b,now)||npcPose.Receive(b,from,peer,now);};
+            auto hit=[&](std::span<const std::uint8_t> b,const sockaddr_in& from,std::uint64_t){return meleeSelector->Receive(b,from,peer,now)||victimCommands.Receive(b,from,peer,now)||enemy.ReceiveHits(b,now)||npcPose.Receive(b,from,peer,now);};
             ej::Pump(udp,*signer,peer,session,guest?&hooks.latch:nullptr,net,now,live,live?run.state:ej::BoardState{},
                      fresh,tx,pr,offer?&*offer:nullptr,rules,&enemy.book,nullptr,hit);
             enemy.TransmitHits(now,tx);npcPose.Send(now,tx);victimCommands.Send(now,tx);meleeSelector->Send(now,tx);

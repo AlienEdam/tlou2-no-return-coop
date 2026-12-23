@@ -141,7 +141,10 @@ struct State {
     bool Ready(Id now)const{
         return Active(now)&&!fallback&&peerAt&&(!schedule||schedule==plan.branch)&&LocalObservationAge(now,peerAt)<1800;
     }
-    bool Receive(const Update& u,Id now){
+    bool Receive(const Update& u,Id now){return Receive(u,now,now);}
+    // Keep the current lease and pairing checks on the network pass clock.
+    // Only the first choice depends on when this datagram left the socket.
+    bool Receive(const Update& u,Id now,Id readAt){
         if(!Active(now)||u.room!=room||u.host==host||u.serial<=seen)return false;
         // Local attempt numbers need not agree. A beacon advertises only
         // the sender's scope. No decisions are usable until our own scope
@@ -155,7 +158,7 @@ struct State {
             plan=u.plan;
             // Use the receipt clock. A VM frame may span the deadline, and
             // a repeat of an on-time decision must not move its arrival time.
-            if(!firstTrigger||LocalObservationAge(now,firstTrigger)<=ScheduleWaitMs)
+            if(!firstTrigger||LocalObservationAge(readAt,firstTrigger)<=ScheduleWaitMs)
                 Commit(plan.branch,Choice::SignedHost);
             if(schedule&&plan.branch&&schedule!=plan.branch)Stop("different schedules");
             if(u.fallback)Stop("host using stock");
@@ -189,29 +192,52 @@ struct State {
         if(go&&!host&&!closed&&!wave&&!firstTrigger)firstTrigger=now;
         return go;
     }
-    bool Matches(const boss_infected::Room& here)const{
-        return here.scope&&scope==here.scope&&attempt==here.attempt&&host==here.hosting&&
+    bool SameAttempt(const boss_infected::Room& here)const{
+        return room&&attempt&&attempt==here.attempt&&host==here.hosting&&
                here.node==boss_rooms::Boss&&here.sub==boss_rooms::Arcade&&
                room==Room{here.host,here.guest,here.run,here.encounter};
     }
-    Id SelectList(const boss_infected::Room& here,bool current,bool unlocked,Id now,bool first=false){
-        if(!Matches(here)||closed)return Unknown;
+    bool Matches(const boss_infected::Room& here)const{
+        return SameAttempt(here)&&here.scope&&scope==here.scope;
+    }
+    // Resolve the array and the guest's first deadline using only the fight.
+    // A connection can be halfway through publishing a new scope here.
+    Id ListForAttempt(const boss_infected::Room& here,bool unlocked,Id now,bool first){
+        if(!SameAttempt(here)||closed)return Unknown;
+        if(schedule||!first)return schedule;
         if(host){
-            if(current)Choose(unlocked,now);
-            // A local first wave during a link gap still fixes the host list.
-            if(first&&!schedule){Commit(unlocked?Unlocked:Locked,Choice::HostSave);plan.branch=schedule;}
-        }else if(first&&!schedule){
+            Commit(unlocked?Unlocked:Locked,Choice::HostSave);
+            plan.branch=schedule;
+        }else{
             if(!firstTrigger)firstTrigger=now;
             if(LocalObservationAge(now,firstTrigger)<ScheduleWaitMs)return PendingList;
             Commit(unlocked?Unlocked:Locked,Choice::GuestSave);
             if(plan.branch&&schedule!=plan.branch)Stop("different schedules");
         }
-        if(!schedule)return Unknown;
-        // Recovery before Begin must not promote a local-only selection.
-        return current&&Ready(now)?unsigned(schedule):(LocalOnly|schedule);
+        return schedule;
+    }
+    Id ListReply(Id list,const boss_infected::Room& proof,bool current,bool unlocked,Id now){
+        if(list==PendingList)return list;
+        if(!current||!Matches(proof)||closed)return list?(LocalOnly|list):0;
+        // A host threshold may establish the schedule before the first list.
+        // A signed choice may also have arrived during the room checks.
+        if(host)Choose(unlocked,now);
+        if(!list)list=schedule;
+        if(!list)return Unknown;
+        return schedule==list&&Ready(now)?list:(LocalOnly|list);
+    }
+    Id SelectList(const boss_infected::Room& here,bool current,bool unlocked,Id now,bool first=false){
+        return ListReply(ListForAttempt(here,unlocked,now,first),here,current,unlocked,now);
     }
     Id BeginWave(const boss_infected::Room& here,bool current,Id wave,Id mode,Id selected,Id now){
-        if(!Matches(here)||closed)return 0;
+        if(!SameAttempt(here)||closed)return 0;
+        // A host can already have started its first local wave in the gap
+        // before Link retires the old scope. Keep that fallback on recovery.
+        if(!Matches(here)){
+            if(host&&!wave&&mode==4&&schedule&&!local.branch&&
+               (selected==schedule||selected==(LocalOnly|schedule)))Stop("host started during connection change");
+            return 0;
+        }
         // An unpaired guest start cannot supply a successful occurrence.
         // Keep its places refused so a later matching host can prove other
         // sources, but can never bind a repeat to the wrong life.
@@ -314,9 +340,14 @@ public:
         send(Encode(signer,u));
     }
     template<class Signer> bool Receive(const Signer& signer,std::span<const std::uint8_t> bytes,Id now){
+        return Receive(signer,bytes,now,now,With([](const State& s){return s.scope;}));
+    }
+    template<class Signer> bool Receive(const Signer& signer,std::span<const std::uint8_t> bytes,Id now,Id readAt,Id connection){
         if(!Marker(bytes))return false;
         Update u{};
-        if(Decode(signer,bytes,u))With([&](State& s){s.Receive(u,now);});
+        if(Decode(signer,bytes,u))With([&](State& s){
+            if(s.scope==connection)s.Receive(u,now,readAt);
+        });
         return true;
     }
     void Json(std::ostream& out)const{
