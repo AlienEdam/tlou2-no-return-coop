@@ -12,7 +12,7 @@ inline std::atomic<bool> stockMode{};
 inline std::atomic<Id> retargetImage{};
 inline void ReadLookupOption(const wchar_t* ini){
     wchar_t word[16]{};
-    GetPrivateProfileStringW(coop_profile::Section(ini),L"HumanClipLookup",L"strict",word,16,ini);
+    GetPrivateProfileStringW(coop_profile::Section(ini),L"HumanClipLookup",L"stock",word,16,ini);
     stockMode.store(_wcsicmp(word,L"stock")==0);
 }
 inline void ConfigureRetarget(Id image){

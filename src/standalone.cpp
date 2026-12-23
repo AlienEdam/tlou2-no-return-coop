@@ -1733,13 +1733,13 @@ DWORD WINAPI RunWorker(void* module) {
             return link.Fresh(GetTickCount64())&&link.hostBoot==host&&link.joinBoot==guest&&link.run==run?link.encounter:0;
         };
         hit_candidates::settings.store(
-            (GetPrivateProfileIntW(section,L"HitSprayParticle",0,iniPath.c_str())==1?1u:0u)|
-            (GetPrivateProfileIntW(section,L"HitSkinRibbon",0,iniPath.c_str())==1?2u:0u)|
-            (GetPrivateProfileIntW(section,L"HitDripSpawner",0,iniPath.c_str())==1?4u:0u));
+            (GetPrivateProfileIntW(section,L"HitSprayParticle",1,iniPath.c_str())==1?1u:0u)|
+            (GetPrivateProfileIntW(section,L"HitSkinRibbon",1,iniPath.c_str())==1?2u:0u)|
+            (GetPrivateProfileIntW(section,L"HitDripSpawner",1,iniPath.c_str())==1?4u:0u));
         human_clip::ReadLookupOption(iniPath.c_str());
-        playback_options::grabKillRelay=GetPrivateProfileIntW(section,L"GrabKillRelay",0,iniPath.c_str())==1;
+        playback_options::grabKillRelay=GetPrivateProfileIntW(section,L"GrabKillRelay",1,iniPath.c_str())==1;
         playback_options::rescueApproachAssist=GetPrivateProfileIntW(section,L"RescueApproachAssist",1,iniPath.c_str())!=0;
-        playback_options::rescueHostDecides=GetPrivateProfileIntW(section,L"RescueHostDecides",0,iniPath.c_str())==1;
+        playback_options::rescueHostDecides=GetPrivateProfileIntW(section,L"RescueHostDecides",1,iniPath.c_str())==1;
         wchar_t traversalMode[24]{};
         GetPrivateProfileStringW(section,L"PartnerTraversalRoot",L"legacy",traversalMode,static_cast<DWORD>(std::size(traversalMode)),iniPath.c_str());
         wchar_t rootMode[24]{}, pairMode[24]{};

@@ -1106,7 +1106,8 @@ inline void ReadRootLocatorOption(const wchar_t* ini){
     setting.resize(std::wcslen(setting.c_str()));
     using M=ordinary_locator::CopyMotion;
     const auto mode=_wcsicmp(setting.c_str(),L"local")==0?M::Local:_wcsicmp(setting.c_str(),L"puppet")==0?M::Puppet:M::Host;
-    const bool hybrid=_wcsicmp(setting.c_str(),L"hybrid")==0;
+    // Release default (2026-12-23, user): a missing or empty value selects hybrid, the tested mode.
+    const bool hybrid=setting.empty()||_wcsicmp(setting.c_str(),L"hybrid")==0;
     infected_matcher::enabled.store(hybrid);
     std::ostringstream unknown;
     if(mode==M::Host&&!hybrid&&!setting.empty()&&_wcsicmp(setting.c_str(),L"host")!=0){
@@ -1118,15 +1119,15 @@ inline void ReadRootLocatorOption(const wchar_t* ini){
     {std::lock_guard guard(motionSettingMutex);unknownMotionSetting=unknown.str();}
     copyMotion.store(mode);requestHostMotion.store(mode==M::Host);
     wchar_t timing[32]{};
-    finisher_presentation::stageFirst=GetPrivateProfileIntW(coop_profile::Section(ini),L"FinisherStageFirst",0,ini)==1;
-    finisher_presentation::ownsDeath=GetPrivateProfileIntW(coop_profile::Section(ini),L"FinisherOwnsDeath",0,ini)==1;
+    finisher_presentation::stageFirst=GetPrivateProfileIntW(coop_profile::Section(ini),L"FinisherStageFirst",1,ini)==1;
+    finisher_presentation::ownsDeath=GetPrivateProfileIntW(coop_profile::Section(ini),L"FinisherOwnsDeath",1,ini)==1;
     partner_packages::enabled=GetPrivateProfileIntW(coop_profile::Section(ini),L"PartnerLoadPackages",1,ini)==1;
     partner_clips::resolve=GetPrivateProfileIntW(coop_profile::Section(ini),L"PartnerClipResolve",0,ini)==1;
     finisher_presentation::noEmptyPose=GetPrivateProfileIntW(coop_profile::Section(ini),L"PartnerNoEmptyPose",0,ini)==1;
-    GetPrivateProfileStringW(coop_profile::Section(ini),L"HostMotionTiming",L"newest",timing,32,ini);
+    GetPrivateProfileStringW(coop_profile::Section(ini),L"HostMotionTiming",L"matched",timing,32,ini);
     const bool matched=_wcsicmp(timing,L"matched")==0;
     matchedTiming.store(matched);
-    humanFreeMotion=matched&&mode==M::Host&&GetPrivateProfileIntW(coop_profile::Section(ini),L"HumanFreeMotion",0,ini)==1;
+    humanFreeMotion=matched&&mode==M::Host&&GetPrivateProfileIntW(coop_profile::Section(ini),L"HumanFreeMotion",1,ini)==1;
     traceHumanStance=GetPrivateProfileIntW(coop_profile::Section(ini),L"TraceHumanStance",1,ini)==1;
     const bool allHumans=mode==M::Host&&GetPrivateProfileIntW(coop_profile::Section(ini),L"HumanHostMotion",1,ini)==1;
     host_timing::humanAllStates=allHumans;
