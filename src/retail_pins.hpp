@@ -1,4 +1,5 @@
 #pragma once
+#include <cstring>
 #include "pin_match.hpp"
 #include <array>
 #include <cstdint>
@@ -861,8 +862,17 @@ inline constexpr Pin pins[]={
     {removeListenerTail,0x58d470317bc70c70ULL,"removeListenerTail"},
     {listenerOwnerStore,0x63521d22868006feULL,"listenerOwnerStore"},
 };
+// NdGameSdk (No Return Expanded) puts a 5-byte jump on the instruction right after the
+// frame call. Our call hook rewrites only the call itself and MH_CreateCallHook checks its
+// target, so accept that one foreign jump there. Temporary compatibility (r766).
+inline bool FrameCallWithForeignJump(std::uintptr_t base){
+    const auto at=reinterpret_cast<const std::uint8_t*>(base+frameCall);
+    std::int32_t rel{};std::memcpy(&rel,at+1,4);
+    return at[0]==0xe8&&base+frameCall+5+rel==base+frameCallee&&at[5]==0xe9;
+}
 inline bool Matches(std::uintptr_t base, Pin p) {
-    return pin_match::Matches(base,{p.name,p.at,32,p.hash});
+    if(pin_match::Matches(base,{p.name,p.at,32,p.hash}))return true;
+    return p.at==frameCall&&FrameCallWithForeignJump(base);
 }
 }
 
