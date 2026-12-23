@@ -174,7 +174,108 @@ inline void Hunted(){
     }
     std::cout<<"PASS Hunted 732 yields, credit, live fallback, new attempt, signed arrival\n";
 }
+inline void PartnerRegions(){
+    namespace sp=standalone::spawn_partner;
+    namespace wire=standalone::tw_state;
+    namespace anim=standalone::animation;
+    constexpr Id region=18358537961751414308ULL,now=260956671;
+    nr_enemy::Link link{3,4,2,1,now,true,true,true};
+    standalone::tw_player_native::PublicSession session{3,4,11,19,true};
+    anim::Binding binding{};
+    binding.local={64,7};binding.partner={128,9};binding.look=30;binding.place={101,102,2};binding.ticket=11;
+    anim::Lease lease(binding);
+    auto local=lease.local,peer=lease.partner;
+    auto channel=std::make_unique<wire::Channel>();
+    channel->Bind(11,lease.place,30);
+    const auto send=[&](unsigned seq,bool alive,bool cached){
+        wire::Frame f{};f.lifeStartSeq=alive?1:seq;f.ownerAlive=alive;
+        f.locator.position={63.4623f,-4.86239f,475.536f};
+        wire::Header h{wire::Kind::State,{lease.place,30,7},seq,2000000ull+seq*16000ull,cached};
+        join_flow::Bytes32 key{};key[7]=23;
+        const auto packet=wire::Wrap(h,true,key,wire::Encode(f));
+        wire::Span payload;wire::Header verified{};
+        Check(wire::Open(packet,false,key,verified,payload)&&
+              channel->Receive(verified,payload,11,now,double(now)),"receive signed partner root");
+    };
+    send(1,true,false);
+    wire::Remote remote{};
+    Check(channel->PumpWith(11,lease.place,30,[](auto,auto,auto){},[](double t){return t;},&remote),"player frame");
+    auto sample=sp::Capture(13,session,lease,remote);
+    const standalone::evidence::Point birth{58.8708f,-4.93641f,477.84f,true};
+    Check(std::abs(sample.point.Distance(birth)-5.137681f)<.001f,"Capture slot 3 measured guest distance");
+    Id scope=13,tick=now;
+    auto current=[&](const sp::Sample& s){
+        return sp::Matches(s,link,scope,tick,session,lease,local,peer)&&channel->SpawnCurrent(s.epoch);
+    };
+    auto begin=[&](Id pass=0,Id frame=190){
+        return sp::pending.Begin(&lease,region,pass,tick,current,[&](auto p){
+            Check(p==sample.point,"locator must use the owner");return frame;
+        });
+    };
+    obs::Row row{};
+    auto decide=[&](Id pass=0,Id stock=0,Id inside=1,Id locator=190,Id key=0){
+        row={};row.tick=tick;
+        return obs::Decision(std::array<Id,7>{obs::AvoidPartner,key?key:region,stock,0,inside,pass,locator},&lease,tick,current,row);
+    };
+    sp::Publisher publisher;
+    publisher.Publish(sample);
+    obs::Journal<1> store;
+    for(bool traces:{true,false,true}){
+        standalone::trace_options::wave=traces;
+        Check(begin()==190&&decide()==1&&!decide(),"one use, independent of recording");
+        Check(begin(1)==190&&decide(1)==1&&row.effective&&row.raw==0,"later region in the first pass");
+        if(traces)store.Note(row);
+    }
+    Check(store.Full()&&store.Lost()==1&&store.Line(0).find("\"sampleAgeMs\":0")!=std::string::npos&&
+          store.Line(0).find("\"raw\":0,\"effective\":1,\"pass\":1")!=std::string::npos,"decision evidence");
+    Check(begin(2)&&!decide(2)&&row.pass==2&&!row.effective,"stock retry");
+    Check(begin()&&!decide(0,1,0)&&row.effective,"stock wins");
+    Check(begin()&&!decide(0,0,2)&&begin()&&!decide(0,0,3)&&begin()&&!decide(0,0,0),"only explicit inside");
+    Check(!begin(0,0)&&!decide(0,0,1,0)&&begin()&&!decide(0,0,1,191)&&
+          begin()&&!decide(0,0,1,190,region+1)&&begin()&&!decide(2),"missing or different locator, region or pass");
+    Check(begin()&&!obs::Decision(std::array<Id,1>{obs::AvoidPartner},&lease,tick,current,row)&&!decide(),
+          "bad event consumes its proof");
+    Check(begin()!=0,"fresh before changed scope");++scope;Check(!decide()&&!begin(),"changed scope");--scope;
+    Check(begin()!=0,"current before republish");sp::latest.Store(sample);Check(!decide(),"changed snapshot");
+    sp::latest.Store({});auto reused=sample;++reused.pair.scope;publisher.Publish(reused);
+    Check(!sp::latest.Load().received,"old sequence cannot inherit new scope");publisher.Publish(sample);
+    Check(begin()!=0,"verified seats");++peer.generation;Check(!decide()&&!begin(),"recycled partner");peer=lease.partner;
+    local={};Check(!begin(),"lost local seat");local=lease.local;
+    tick=now+350;Check(begin()&&decide(),"fresh boundary");tick=now+351;Check(!begin(),"stale owner");
+    tick=now-1;Check(!begin(),"future owner");tick=now;
+    link.host=false;Check(!begin(),"guest");link.host=true;link.connected=false;Check(!begin(),"solo");link.connected=true;
+    native_join::practiceProfile=true;Check(!begin(),"practice");native_join::practiceProfile=false;
+    for(auto* key:{&link.hostBoot,&link.joinBoot,&session.ticket,&session.serial,&lease.place.node}){
+        ++*key;Check(!begin(),"room or session changed");--*key;
+    }
+    link.at=now-501;Check(!begin(),"expired pair");link.at=now;
+    for(unsigned i=0;i<7;++i){
+        auto changed=remote;
+        if(i==0)changed.ownerAlive=false;
+        if(i==1)changed.cachedLocator=true;
+        if(i==2)changed.ownerLocator.position[0]=std::numeric_limits<float>::infinity();
+        if(i==3)changed.ownerLocator.rotation={};
+        if(i==4)changed.owner.place.start++;
+        if(i==5)changed.owner.look++;
+        if(i==6)changed.seq=0;
+        sp::latest.Store(sp::Capture(13,session,lease,changed));
+        Check(!begin(),"missing, cached, dead, wrong room, look or bad locator");
+    }
+    sp::latest.Store(sample);Check(begin()!=0,"before withdrawal");
+    send(2,true,true);Check(!decide()&&!begin(),"queued cached state revokes before pump");
+    send(3,true,false);
+    Check(channel->PumpWith(11,lease.place,30,[](auto,auto,auto){},[](double t){return t;},&remote),"resume owner");
+    sp::latest.Store(sp::Capture(13,session,lease,remote));Check(begin()!=0,"fresh resumed owner");
+    send(4,false,false);Check(!decide()&&!begin(),"queued death revokes before pump");
+    channel->Disconnect();sp::latest.Store({});
+    tr::Journal<1> journal;
+    tr::Row construction{};construction.event=tr::Event::Construction;construction.host=true;construction.claimOffered=true;
+    journal.Note(construction);
+    Check(journal.Line(0).find("\"guestClaimOffered\":1,\"guestClaimApplied\":0")!=std::string::npos,"claim evidence");
+    std::cout<<"PASS partner spawn regions, signed Capture root, revalidation, withdrawals, stock retry and claim evidence\n";
+}
 inline void Run(){
+    PartnerRegions();
     CreditSchedules();LifeSchedules();Hunted();
     wave_gate_fixture::AssaultWithNames(true);
     tr::Journal<4> receipts;

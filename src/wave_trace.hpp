@@ -21,6 +21,7 @@ struct Row {
     Room room{};
     unsigned occurrence{},slot{},frontier{},ordinal{},rank{};
     bool managed{},known{},point{},repair{},returned{},host{},terminal{};
+    bool claimOffered{},claimApplied{};
     Id firstWait{},deadline{},call{},vm{},creditTick{},marker{};
     unsigned retries{},gateSlot{};
     const char* reason="none";
@@ -145,6 +146,9 @@ public:
         field("point",r.point);field("terminal",r.terminal);field("bindingRank",r.rank);field("repair",r.repair);
         if(r.event==Event::Repair)field("returned",r.returned);
         if(r.marker)field("marker",r.marker);
+        if(r.host&&r.event==Event::Construction){
+            field("guestClaimOffered",r.claimOffered);field("guestClaimApplied",r.claimApplied);
+        }
         if(r.event==Event::Skipped||r.event==Event::Request){
             field("ordinal",r.ordinal);field("requested",r.requested);
             out+=",\"reason\":\"";out+=r.reason;out+='"';

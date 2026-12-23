@@ -1,25 +1,53 @@
-// Record each peer's stock decisions. An optional host-only locator probe
-// compares the two player roots without changing eligibility, rays or rolls.
+// The player update already serviced the signed channel. Never pump it from
+// the selector or use the displayed replica as the physical owner's position.
+bool SpawnPartnerCurrent(const spawn_partner::Sample& sample,const nr_enemy::Link& link){
+    namespace mem=nj::native;
+    const auto session=tw_player_native::publicSession.load();
+    const auto lease=animation::publishedBinding.load();
+    if(!session||!lease||!nj::shared.actorAllowed||!encounter_spawn::available||
+       !enemies::worldActive||nj::practiceProfile||practice::ActiveRoom())return false;
+    const auto room=enemies::WaveScope(link);
+    if(!room||!link.host||!enemies::waveOrders.TryActiveHost(room))return false;
+    const auto local=mem::Resolve(lease->local),partner=mem::Resolve(lease->partner);
+    if(!local||!partner||local==partner||!animation::ReplicaReady(partner,lease->ActorLook()))return false;
+    const auto mine=mem::Seat(0),other=mem::Seat(1);
+    const auto now=GetTickCount64();
+    return spawn_partner::Matches(sample,link,enemies::scopeVersion.load(),now,*session,*lease,mine,other)&&
+        tw_state::frames.SpawnCurrent(sample.epoch)&&!spawn_partner::CheckSample(sample,now)&&
+        session==tw_player_native::publicSession.load()&&lease==animation::publishedBinding.load()&&
+        nj::shared.actorAllowed&&enemies::worldActive&&sample.pair.scope==enemies::hostCensusScope&&
+        sample.pair.scope==enemies::scopeVersion.load();
+}
 bool ObserveSpawnChoice(std::uint64_t* out,std::span<const std::uint64_t> a,void* context){
     namespace sc=spawn_choices;
-    if(std::find(sc::Commands.begin(),sc::Commands.end(),a[0])==sc::Commands.end())return false;
+    if(a.empty()||std::find(sc::Commands.begin(),sc::Commands.end(),a[0])==sc::Commands.end())return false;
     *out=0;
+    if(a[0]==sc::RootFrame)spawn_partner::pending={};
     const auto version=enemies::scopeVersion.load();
     if(!version||nj::practiceProfile||!enemies::worldActive)return true;
     const auto link=enemies::channel.Raw();
     const auto room=enemies::WaveScope(link);
+    const auto current=[&](const spawn_partner::Sample& sample){return SpawnPartnerCurrent(sample,link);};
     sc::Row r{};
     if(!room||(link.host&&version!=enemies::hostCensusScope))return true;
     if(a[0]==sc::RootFrame){
-        if(!link.host||a.size()!=2||a[1]>1||!encounter_spawn::available||sc::journal.Full())return true;
-        const auto seat=static_cast<unsigned>(a[1]);
-        const auto actor=nj::native::Player(seat);
+        if(!link.host||a.size()!=4||a[1]>1||!encounter_spawn::available)return true;
+        const auto frame=[&](evidence::Point p){return encounter_spawn::Game(context).ObservationFrame({p.x,p.y,p.z});};
+        if(a[1]){
+            *out=spawn_partner::pending.Begin(context,a[2],a[3],GetTickCount64(),current,frame);
+            return true;
+        }
+        const auto actor=nj::native::Player(0);
         const auto p=enemies::SpawnPosition(actor);
-        if(p.known&&actor==nj::native::Player(seat)&&version==enemies::scopeVersion.load())
-            *out=encounter_spawn::Game(context).ObservationFrame({p.x,p.y,p.z});
+        if(p.known&&actor==nj::native::Player(0)&&version==enemies::scopeVersion.load())*out=frame(p);
         return true;
     }
-    if(!sc::Decode(a,r))return true;
+    if(a[0]==sc::AvoidPartner){
+        if(!link.host)return true;
+        *out=sc::Decision(a,context,GetTickCount64(),current,r);
+        if(!r.decision)return true;
+    }else if(!sc::Decode(a,r))return true;
+    if(!trace_options::wave)return true;
     r.host=link.host;
     r.scope=version;r.tick=GetTickCount64();r.frame=enemies::WaveFrame();r.room=wave_trace::Of(room);
     if(!sc::journal.Full()){

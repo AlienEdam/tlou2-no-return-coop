@@ -1,6 +1,7 @@
 #pragma once
 #include "wave_trace.hpp"
 #include "session_evidence.hpp"
+#include "spawn_partner.hpp"
 #include "lib/run-join/encounter-start/start_core.hpp"
 #include <bit>
 #include <sstream>
@@ -9,14 +10,15 @@
 namespace standalone::spawn_choices {
 using wave_trace::Id;
 using encounter_start::Sid;
-// These are observations of stock results. The event return is never a VM condition.
+// RegionTest records the original answer. Only AvoidPartner can add an occupied region.
+inline constexpr Id AvoidPartner=Sid("nr-wave-avoid-partner");
 inline constexpr Id RootFrame=Sid("nr-wave-root-frame"),RegionTest=Sid("nr-wave-player-region"),
     Region=Sid("nr-wave-region-result"),Occupied=Sid("nr-wave-occupied-test"),
     Together=Sid("nr-wave-together-test"),Available=Sid("nr-wave-available-test"),
     Sight=Sid("nr-wave-sight-result"),Retry=Sid("nr-wave-retry-region"),Empty=Sid("nr-wave-empty-group"),
     Door=Sid("nr-wave-door-check"),Anchor=Sid("nr-wave-anchor-check"),Pick=Sid("nr-wave-picked-marker"),
     Missing=Sid("nr-wave-missing-locator");
-inline constexpr std::array Commands{RootFrame,RegionTest,Region,Occupied,Together,Available,Sight,Retry,Empty,Door,Anchor,Pick,Missing};
+inline constexpr std::array Commands{RootFrame,RegionTest,AvoidPartner,Region,Occupied,Together,Available,Sight,Retry,Empty,Door,Anchor,Pick,Missing};
 inline constexpr std::array Reasons{"unknown","player region","no positions","already used","distance rank","accepted"};
 enum class RegionCheck : unsigned char { None, Player, Locator, Skipped };
 struct Row {
@@ -26,6 +28,10 @@ struct Row {
     bool host{};
     RegionCheck check{};
     unsigned localInside{2},partnerInside{2};
+    evidence::Point ownerRoot{};
+    Id received{},ownerSeq{},ownerStream{},ownerLife{},pass{},raw{};
+    const char* decision{};
+    bool effective{};
     const char* stage{};
     const char* result{};
     void Write(std::ostream& o)const{
@@ -43,6 +49,13 @@ struct Row {
              <<",\"partnerRootInRegion\":"<<(partnerInside==2?"null":partnerInside?"true":"false");
         }
         if(anchor)o<<",\"anchor\":"<<anchor;
+        if(decision){
+            o<<",\"raw\":"<<raw<<",\"effective\":"<<effective<<",\"pass\":"<<pass
+             <<",\"reason\":\""<<decision<<"\",\"ownerStream\":"<<ownerStream<<",\"ownerLife\":"<<ownerLife
+             <<",\"ownerSequence\":"<<ownerSeq<<",\"sampleAgeMs\":";
+            if(received&&tick>=received)o<<tick-received;else o<<"null";
+            o<<",\"ownerRoot\":";ownerRoot.Json(o);
+        }
         if(spawner)o<<",\"spawner\":"<<spawner<<",\"stockMarker\":"<<initial<<",\"row\":"<<index<<",\"authoredCount\":"<<authored
                     <<",\"stockChoices\":"<<choices;
         o<<",\"point\":";position.Json(o);o<<",\"player\":";p1.Json(o);o<<",\"partner\":";p2.Json(o);
@@ -50,6 +63,19 @@ struct Row {
         evidence::Distance(o,position,p2);o<<"}\n";
     }
 };
+template<class Current>
+Id Decision(std::span<const Id> a,void* context,Id tick,Current current,Row& r){
+    const auto probe=spawn_partner::pending;
+    spawn_partner::pending={};
+    if(a.size()!=7||a[0]!=AvoidPartner)return 0;
+    const auto why=probe.Decide(context,a[1],a[5],a[6],a[2],a[3],a[4],tick,current);
+    r.stage="region decision";r.region=a[1];r.raw=a[2];r.effective=a[2]||!why;
+    r.result=r.effective?"occupied":"stock checks";r.pass=a[5]==2?2:1;
+    r.decision=why?why:"partner inside";
+    r.ownerSeq=probe.sample.sequence;r.ownerStream=probe.sample.stream;r.ownerLife=probe.sample.life;
+    r.received=probe.sample.received;r.ownerRoot=probe.sample.point;
+    return why?0:1;
+}
 inline bool Decode(std::span<const Id> a,Row& r){
     if(a.empty())return false;
     const auto cmd=a[0];
