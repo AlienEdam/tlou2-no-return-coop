@@ -78,6 +78,11 @@ struct EnemySense {
     nr_runner::Threat threat{};Ray ray{},answered{};Preference<Actor> preference{};bool closeOwned{},rescuePreference{};unsigned lastDown{};
     // Only log a new human state when a decision operand changes category.
     std::optional<HumanTargetSample> lastHuman;
+    runner_approach::HumanObservations observations{};
+    HumanFollowup followup{};
+    void CancelObservation(){
+        observations={};followup={};
+    }
 };
 class HostTargeting {
     std::array<EnemySense,encounter_join::MaxEnemies> slots_{};
@@ -89,8 +94,9 @@ class HostTargeting {
     bool hasRay_{},hasPreference_{},ready_{};
     unsigned submittedThisFrame_{};
 
-    bool Release(EnemySense& slot,NativePreference& api){
-        if(slot.preference.component&&!slot.preference.Release(api))return false;
+    bool Release(EnemySense& slot,NativePreference& api,PreferenceAudit* audit=nullptr){
+        slot.followup.Cancel();
+        if(slot.preference.component&&!slot.preference.Release(api,audit))return false;
         if(slot.closeOwned){slot.closeOwned=false;++closeReleased;}
         slot.rescuePreference=false;
         return true;
@@ -106,13 +112,19 @@ class HostTargeting {
         playerSample_=now;return true;
     }
 public:
+    void Forget(unsigned index){
+        if(index<slots_.size())slots_[index].CancelObservation();
+    }
+    void Interrupt(){
+        for(auto& s:slots_)if(s.followup.peer)s.CancelObservation();
+    }
     // Runs on every admitted script frame so a result is consumed before the
     // retail two-frame collision buffer reuses its ticket. Sensing below is slower.
     void Frame(enemies::Game& game,bool activeHost,Id scope,Id now){
         ready_=false;submittedThisFrame_=0;
-        if(!activeHost&&!hasRay_&&!hasPreference_){scope_=0;playerSample_=0;owners_={};return;}
+        if(!activeHost&&!hasRay_&&!hasPreference_){if(scope_)Interrupt();scope_=0;playerSample_=0;owners_={};return;}
         const bool reset=!activeHost||scope!=scope_;
-        if(!CanUseProcessManager(enemies::base)){++lockWait;return;}
+        if(!CanUseProcessManager(enemies::base)){if(reset)Interrupt();++lockWait;return;}
         NativePreference api{game};
         if(reset){owners_={};playerSample_=0;noise_={};scope_=activeHost?scope:0;}
         if(hasRay_||hasPreference_||reset){
@@ -138,17 +150,22 @@ public:
     template<class Eyes,class Current,class SensesStanding>
     void Sample(unsigned index,enemies::Game& game,const nr_enemy::View& v,const nr_enemy::Link& link,const nr_enemy::Binding& binding,
                 const Actor& npc,const Eyes& eyes,unsigned& aware,unsigned sharedAware,Id now,bool ordinary,unsigned down,Current current,SensesStanding sensesStanding){
-        if(!ready_||index>=slots_.size()||!link.host)return;
-        const auto family=enemy_animation::Family(binding.actor);if(!family)return;
+        if(!ready_||index>=slots_.size()||!link.host){Forget(index);return;}
+        const auto family=enemy_animation::Family(binding.actor);if(!family){Forget(index);return;}
         auto& s=slots_[index];NativePreference api{game};
         const Key key{link.hostBoot,link.joinBoot,npc.id,v.key.spawner,v.key.run,v.key.encounter,v.key.book,npc.handle.generation,v.key.occurrence};
         if(s.key!=key||s.npc!=npc||s.p1!=eyes.owners[0]||s.p2!=eyes.owners[1]){
+            s.CancelObservation();
             if(!Release(s,api))return;
             s={};s.key=key;s.npc=npc;s.p1=eyes.owners[0];s.p2=eyes.owners[1];
         }
         // A patient or rescue episode overrides the usual proximity/aggro preference.
         // A fresh down transition releases a retained patient immediately, before throttling.
         const bool changed=s.lastDown!=down;s.lastDown=down;
+        auto& follow=s.followup;
+        if(follow.peer!=v.peerId||now<s.sampled)s.observations={};
+        const bool humanPoll=follow.Begin(link.host,ordinary,family,v.peerId,down,changed,now<s.sampled);
+        if(!humanPoll||changed){s.observations.pending=0;s.observations.last.reset();}
         if(down||s.rescuePreference){
             const auto patient=[&](const Actor& a){return ((down&1)&&a==s.p1)||((down&2)&&a==s.p2);};
             if(patient(s.preference.prior))s.preference.prior={};
@@ -173,9 +190,24 @@ public:
         }
         if(!changed&&s.sampled&&now>=s.sampled&&now-s.sampled<180)return;
         s.sampled=now;
-        if(!Players(eyes,now)||!current())return;
+        const bool capture=humanPoll&&human_state::enabled.load(std::memory_order_relaxed);
+        runner_approach::HumanPoll poll{{link.hostBoot,link.joinBoot,npc.id,v.peerId,link.run,link.encounter,
+            v.key.book,v.key.occurrence,true,v.key.spawner},npc.handle.generation,now};
+        auto& reading=poll.state;
+        const auto owner=[&]{return s.preference.Tracks(s.p1)?1u:s.preference.Tracks(s.p2)?2u:0u;};
+        reading.aware=aware;reading.shared=sharedAware;reading.priorOwner=owner();reading.closeOwned=s.closeOwned;
+        auto* audit=capture?&reading.preference:nullptr;
+        const auto finish=[&](std::string_view reason){
+            if(reading.requested!=2)follow.Cancel();
+            if(!capture){s.observations={};return;}
+            reading.reason=reason;reading.owner=owner();reading.pendingRay=s.ray.pending;
+            runner_approach::humanDecisions.Record(s.observations,poll);
+        };
+        const auto release=[&]{return Release(s,api,audit);};
+        if(!Players(eyes,now))return finish("player pose failed");
+        if(!current())return finish("stale life");
         Vec origin{};float yaw{};
-        if(!Root(binding.actor,origin,yaw))return;
+        if(!Root(binding.actor,origin,yaw))return finish("enemy pose failed");
         const float d1=std::sqrt(nr_runner::Norm2(nr_runner::Sub(players_[0],origin)));
         const float d2=std::sqrt(nr_runner::Norm2(nr_runner::Sub(players_[1],origin)));
         const auto p1=eyes.owners[0],p2=eyes.owners[1];
@@ -196,17 +228,24 @@ public:
             }
             if(subject&&current())runner_approach::journal.Sample(*subject,now,GetTickCount64(),d1,d2,target,seen,move,s.preference.Tracks(p2),distanceOnly);
         };
-        if(!std::isfinite(d1)||!std::isfinite(d2)){Release(s,api);return;}
+        if(!std::isfinite(d1)||!std::isfinite(d2)){release();return finish("invalid distance");}
+        if(capture){poll.d1=std::lround(d1*1000.);poll.d2=std::lround(d2*1000.);}
         if(d2>24.f&&!(closeHost&&(d1<=2.f||holdsHost))){
-            record(-1,-1,0,true);Release(s,api);return;
+            record(-1,-1,0,true);release();return finish("distance only");
         }
         Id target{},seen1{},seen2{};
         const bool haveTarget=nr_enemy::Adapter(enemies::base,game.context).Target(binding,target);
         const auto move=melee_query::Read(game,npc.id);
         const int role=target==p1.id?1:target==p2.id?2:target?3:0;
-        if(!haveTarget||!move.valid||!Query(game,CanSee,{npc.id,p1.id},seen1)||!Query(game,CanSee,{npc.id,p2.id},seen2)){
+        reading.target=haveTarget?role:-1;reading.targetId=haveTarget?target:0;
+        reading.moveRead=move.valid?int(move.move!=0):-1;reading.move=move.move;
+        const auto sight=[&](Id player,Id& value,int& seen){
+            const bool ok=Query(game,CanSee,{npc.id,player},value);
+            seen=ok?int(value!=0):-1;return ok;
+        };
+        if(!haveTarget||!move.valid||!sight(p1.id,seen1,reading.see1)||!sight(p2.id,seen2,reading.see2)){
             if(!game.Faulted())record(haveTarget?role:-1,-1,move.valid?move.move:0,false);
-            ++refused;return;
+            ++refused;return finish("read failed");
         }
         ++samples;
         if(target==p1.id)++sampledP1;else if(target==p2.id)++sampledP2;else if(target)++sampledOther;else ++sampledNone;
@@ -214,33 +253,41 @@ public:
         record(role,seen,move.move,false);
         if(holdsHost&&role==1)++(api.humanHost?humanHostReadbacks:hostTargetReadbacks);
         const auto hostChoice=CloseHostApproach(closeHost,holdsHost,role,seen1!=0,move.move,d1,d2);
-        if(hostChoice==HostApproach::HoldMove)return;
+        const auto available=[&]{
+            const auto ok=Available(game,npc.id,move);
+            reading.available=ok?1:game.Faulted()?-1:0;return ok;
+        };
+        if(hostChoice==HostApproach::HoldMove)return finish("P1 move");
         if(hostChoice!=HostApproach::Original){
-            if(!Available(game,npc.id,move)||!current()){++heldAction;return;}
+            if(!available()||!current()){++heldAction;return finish(reading.available==1?"stale life":"P1 unavailable");}
             if(hostChoice==HostApproach::Prefer){
-                if(s.preference.Tracks(p2)&&!Release(s,api))return;
-                if(!current())return;
+                if(s.preference.Tracks(p2)&&!release())return finish("release failed");
+                if(!current())return finish("stale life");
                 api.selectingHost=true;
-                const auto decision=s.preference.Select(api,npc,p2,p1,now);
+                reading.requested=1;
+                const auto decision=s.preference.Select(api,npc,p2,p1,now,audit);
                 hasPreference_|=s.preference.component!=0;
                 if(decision==PreferenceResult::Acquired)++(api.humanHost?humanHostVerified:hostVerified);
                 else if(decision==PreferenceResult::Refused)++refused;
-                return;
+                return finish("close P1");
             }
-            if(!Release(s,api))return;
+            if(!release())return finish("release failed");
         }
-        if(d2>24.f){Release(s,api);return;}
+        if(d2>24.f){release();return finish("P2 distant");}
         const bool reach=nr_runner::FacingReach(nr_runner::Sub(players_[1],origin),yaw);
         const bool sighted=nr_runner::Runner(v.key.spawner)||family==2;
         const bool cone=sighted&&(reach||nr_runner::ViewCone(origin,players_[1],yaw));
         const bool rayCurrent=cone&&CurrentRay(s.answered,key,p2.id,p2.handle.generation,origin,players_[1],now,reach?320:450,reach?.16f:1.f);
         const bool clear=rayCurrent&&s.answered.clear,blocked=rayCurrent&&!s.answered.clear;
+        reading.reach=reach;
+        reading.ray=!cone?"skipped":clear?"clear":blocked?"blocked":s.ray.pending?"pending":
+            s.ray.posted&&!s.ray.answered?"unanswered":s.answered.answered?"stale":"none";
         const auto close=CloseTarget(s.closeOwned,sighted&&(!target||target==p1.id||target==p2.id),seen2!=0,clear,blocked,reach,d1,d2);
         const unsigned evidence=(loud_[0]?1u:0u)|(loud_[1]?2u:0u)|(clear?4u:0u)|(blocked?8u:0u)|(reach?16u:0u);
         if(runner_trace::Runner(npc.id))runner_trace::Push(runner_trace::Kind::Target,role,npc.id,target,move.move,
             {d1,d2,static_cast<float>(seen),static_cast<float>(aware),s.preference.component?1.f:0.f,
              static_cast<float>(sharedAware),static_cast<float>(evidence),static_cast<float>(close)});
-        if(!Available(game,npc.id,move)){++heldAction;Release(s,api);return;}
+        if(!available()){++heldAction;release();return finish("unavailable");}
         if((!seen2||reach)&&cone&&!s.ray.pending&&submittedThisFrame_<4&&current()&&
            KickRay(game,enemies::base,s.ray,key,npc.id,p2.id,p2.handle.generation,origin,players_[1],now)){
             ++submittedThisFrame_;++raySubmitted;hasRay_=true;
@@ -254,14 +301,23 @@ public:
             if(Query(game,r15_awareness::Pins[2],{npc.id,p2.id,3},result)&&current()&&
                Query(game,r15_awareness::Pins[0],{npc.id,p2.id},result)&&result){aware|=2;++alerts;}
         }
-        if(game.Faulted()||!current())return;
-        if(reach&&blocked){++closeOccluded;Release(s,api);return;}
-        if(close==CloseDecision::Release){Release(s,api);return;}
+        if(game.Faulted())return finish("query failed");
+        if(!current())return finish("stale life");
+        if(reach&&blocked){++closeOccluded;release();return finish("blocked");}
+        if(close==CloseDecision::Release){release();return finish("leave close P2");}
         if(close!=CloseDecision::PreferGuest&&nr_runner::ChooseOpponent(perceived1,perceived2,d1,d2,s.preference.component!=0)!=2){
-            if(now>=s.preference.until)Release(s,api);
-            return;
+            if(now>=s.preference.until)release();
+            return finish(perceived2?"distance margin":"P2 undetected");
         }
-        const auto decision=s.preference.Select(api,npc,p1,p2,now);
+        reading.requested=2;
+        const auto decision=s.preference.Select(api,npc,p1,p2,now,audit);
+        if(humanPoll){
+            const HumanChallenge challenge{role,static_cast<int>(seen),move.move,d1,d2,
+                s.closeOwned||close==CloseDecision::PreferGuest,reach,blocked};
+            reading.retry=CheckPreference<false>(follow.challenge,challenge,now,decision,s.preference,api,npc,p1,p2,current);
+            follow.mismatch.Advance(now,decision,s.preference.component,role==1&&s.preference.Tracks(p2));
+            if(follow.mismatch.acquired)poll.mismatchMs=now-follow.mismatch.acquired;
+        }
         hasPreference_|=s.preference.component!=0;
         if(close==CloseDecision::PreferGuest&&(decision==PreferenceResult::Acquired||decision==PreferenceResult::Renewed)){
             if(!s.closeOwned)++closeAcquired;
@@ -270,6 +326,7 @@ public:
         if(decision==PreferenceResult::Acquired)++confirmed;
         else if(decision==PreferenceResult::Stock)++externalPreference;
         else if(decision==PreferenceResult::Refused)++refused;
+        finish(close==CloseDecision::PreferGuest?"close P2":"prefer P2");
     }
 };
 inline HostTargeting host;

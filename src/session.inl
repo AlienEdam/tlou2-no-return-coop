@@ -239,7 +239,11 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     out<<",\"processActivity\":";process_activity::Write(out,process_activity::Latest());
     if(role==Role::Host){out<<",\"hostFrameCosts\":";host_frame::journal.Write(out,GetTickCount64());}
     if(role==Role::Host){out<<",\"hostHangWatchdog\":";host_hang::watchdog.WriteStatus(out);}
-    if(human_state::enabled.load(std::memory_order_relaxed))out<<",\"humanTargetChoices\":"<<runner_approach::humanTargets.Json(true);
+    if(human_state::enabled.load(std::memory_order_relaxed)){
+        out<<",\"humanTargetChoices\":"<<runner_approach::humanTargets.Json(true);
+        out<<",\"humanTargetDecisions\":";
+        runner_approach::humanDecisions.Write(out);
+    }
     if(runner_approach::enabled.load(std::memory_order_relaxed))out<<",\"runnerApproach\":"<<runner_approach::journal.Json();
     pin_audit::worker.Status(out,sample.pinAuditComplete);
     out<<",\"playerFaceStreams\":"<<r97_players::FaceStreamStatus()<<",\"partnerBodyStreams\":"<<r97_players::BodyStreamStatus();

@@ -112,7 +112,8 @@ inline void ObserveHumanEmission(Ptr gun,Ptr body,Ptr args,Id now,bool hostRecor
     if(victim&&victim==mem::Player(0))player=Player::Host;
     else if(victim&&victim==mem::Player(1))player=Player::Guest;
     if(scope==enemies::scopeVersion.load()&&actor.Matches(body)&&r15_awareness::Paired(enemies::FindLocal(actor.id),link)==target){
-        journal.Add({link,target,0,weapon,0,player,"host-fired-without-relay",0,true,1,first,refused});
+        journal.HostEmission({link,target,0,weapon,0,player,"host-fired-without-relay",0,true,1,first,refused},
+            now,view.key.book,actor.handle.generation);
         journal.CountItem(weapon,Name(refused==Gate::None?first:refused));
     }
 }
@@ -157,8 +158,8 @@ inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
                 const auto id=channel.Publish(c->link,c->scope,now,c->binding,shot,proof,capable);
                 shotSerial=id;
                 if(shot.launch)journal.CountItem(c->weapon,id?"published":Name(Gate::Queue));
-                journal.Add({c->link,c->binding.target,id,c->weapon,0,shot.player,id?"host-emitted":"host-unpublished",0,true,1,
-                    id?Gate::None:Gate::Queue,Gate::None,shot.launch});
+                journal.HostEmission({c->link,c->binding.target,id,c->weapon,0,shot.player,id?"host-emitted":"host-unpublished",0,true,1,
+                    id?Gate::None:Gate::Queue,Gate::None,shot.launch},now,c->binding.book,c->npc.handle.generation);
                 recorded=true;
             }
         }else if(const auto* frame=replay.Current();frame&&frame->context.scope==c->scope&&frame->context.binding==c->binding&&frame->context.gun==gun){
@@ -189,8 +190,8 @@ inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
                         const auto proof=r15_awareness::channel.authority.HostShot(owner.link,owner.scope,owner.binding,now);
                         const auto serial=channel.Publish(owner.link,owner.scope,now,owner.binding,shot,proof,capable);
                         shotSerial=serial;refused=serial?Gate::None:Gate::Queue;
-                        journal.Add({owner.link,owner.binding.target,serial,owner.weapon,0,shot.player,serial?"host-emitted":"host-unpublished",
-                            0,true,1,first,refused,launch});
+                        journal.HostEmission({owner.link,owner.binding.target,serial,owner.weapon,0,shot.player,serial?"host-emitted":"host-unpublished",
+                            0,true,1,first,refused,launch},now,owner.binding.book,owner.npc.handle.generation);
                         journal.CountItem(owner.weapon,serial?"published":Name(refused));recorded=true;
                     }
                 }

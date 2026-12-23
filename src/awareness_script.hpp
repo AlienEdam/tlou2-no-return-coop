@@ -145,6 +145,7 @@ inline void Script(void* context,Id now,bool held){
         }
         const auto target=Paired(v,link);
         const auto forget=[&]{
+            r17_perception::host.Forget(index);
             exposure_cue::tracker.Forget(index,now);
             coop_revive_target::ReleasePursuit(slots[index].pursuit);
             coop_revive_target::Remember(index,{});
@@ -176,6 +177,7 @@ inline void Script(void* context,Id now,bool held){
         if(!readEyes){
             eyes=Eyes::Read();
             if(!eyes.Live()){
+                r17_perception::host.Interrupt();
                 exposure_cue::tracker.Suspend();
                 channel.authority.Begin(link,version,now,false);r20_off_guard::Begin(false,version);
                 r21_enemy_evaluation::Begin(false,version,link);return;

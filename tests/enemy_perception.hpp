@@ -1,5 +1,7 @@
 #pragma once
 #include "../src/perception_native.hpp"
+#include "../src/runner_approach.hpp"
+#include "../src/enemy_shots.hpp"
 
 namespace r17_perception_fixture {
 namespace p=standalone::r17_perception;
@@ -28,11 +30,19 @@ struct Actor {Id id{};unsigned generation{};bool operator==(const Actor&)const=d
 struct PreferenceApi {
     Actor npc{80,9},p1{100,2},p2{200,6};
     std::uintptr_t component{0x60000};Id current{100};unsigned writes{},restores{};bool accept{true},p1Present{true};
+    mutable unsigned reads{};
+    unsigned failRead{};bool failCall{},replaceAfter{};
     bool Live(Actor a)const{return a==npc||a==p2||(p1Present&&a==p1);}
-    bool ReadPreference(Actor a,std::uintptr_t& at,Id& out)const{at=component;out=current;return Live(a)&&a==npc;}
+    bool ReadPreference(Actor a,std::uintptr_t& at,Id& out)const{
+        if(++reads==failRead)return false;
+        at=component;out=current;return Live(a)&&a==npc;
+    }
     bool PreferPlayer(Actor a,Actor b,std::uintptr_t at,Id expected){
         if(!Live(a)||a!=npc||!Live(b)||(b!=p1&&b!=p2)||at!=component||expected!=current)return false;
-        ++writes;if(accept)current=b.id;return true;
+        ++writes;if(failCall)return false;
+        if(accept)current=b.id;
+        if(replaceAfter)++component;
+        return true;
     }
     bool RestorePreference(Actor a,std::uintptr_t at,Id selected,Actor previous){
         if(!Live(a)||a!=npc||at!=component||current!=selected)return false;
@@ -197,4 +207,183 @@ static void R94RunnerHostTargetTests(){
     Check(pref.Select(api,api.npc,api.p1,api.p2,3500)==p::PreferenceResult::Acquired&&
           pref.Select(api,api.npc,api.p2,api.p1,3750)==p::PreferenceResult::Acquired&&pref.Tracks(api.p1)&&!pref.prior.id,
           "transferring an owned guest preference preserves the original empty preference");
+}
+
+namespace r17_perception_fixture {
+namespace journal=standalone::runner_approach;
+namespace shots=standalone::enemy_shots;
+using Result=p::PreferenceResult;
+constexpr p::HumanChallenge ranged{1,2,0,16.f,8.f};
+struct Trial {
+    PreferenceApi api;
+    p::Preference<Actor> pref;
+    p::PreferenceWindow window;
+    p::PreferenceAudit audit;
+    template<bool Retry=true>
+    std::string_view Sample(Id at,p::HumanChallenge challenge=ranged,bool record=true){
+        audit={};
+        const auto result=pref.Select(api,api.npc,api.p1,api.p2,at,record?&audit:nullptr);
+        return p::CheckPreference<Retry>(window,challenge,at,result,pref,api,api.npc,api.p1,api.p2,[]{return true;});
+    }
+};
+inline void RetryTests(){
+    for(unsigned gap:{500u,501u}){
+        Trial t;
+        t.Sample(1000);t.Sample(1000+gap);
+        Check(t.Sample(1800)==(gap==500?"verified":"skipped")&&t.api.writes==(gap==500?2u:1u),
+            "the longest permitted renewal gap is 500 ms");
+        Check(t.Sample(2100)=="skipped"&&t.pref.prior==t.api.p1&&t.pref.Release(t.api)&&
+            t.api.current==t.api.p1.id&&t.api.restores==1,"one attempt preserves the conditional P1 restoration");
+    }
+    Trial edge;
+    edge.Sample(1000);edge.Sample(1399);
+    Check(edge.Sample(1799)=="skipped"&&edge.api.writes==1,"799 ms is too soon");
+    Check(edge.Sample(1999)=="verified"&&edge.api.writes==2,"first eligible later poll");
+    Check(edge.pref.Release(edge.api),"release before fresh acquisition");
+    edge.Sample(2200);edge.Sample(2600);
+    Check(edge.Sample(3000)=="verified"&&edge.api.writes==4,"new acquisition permits one new attempt");
+    for(unsigned cadence=180;cadence<=500;++cadence){
+        Trial t;
+        for(unsigned i=0;i!=20;++i){
+            const bool due=i==(800+cadence-1)/cadence;
+            Check((t.Sample(1000+i*cadence)=="verified")==due,"exactly one attempt at the first eligible renewal");
+        }
+        Check(t.api.writes==2,"no repeated refreshes");
+    }
+    for(unsigned fault=0;fault!=3;++fault){
+        Trial t;
+        t.Sample(1000);t.Sample(1400);
+        t.api.failCall=fault==0;
+        if(fault==1)t.api.failRead=t.api.reads+2;
+        t.api.replaceAfter=fault==2;
+        const auto status=t.Sample(1800);
+        Check(status==(fault==0?"refused":fault==1?"readback failed":"replaced")&&t.window.used,
+              "the attempt is consumed before requesting or reading back");
+        Check(t.Sample(2200)=="skipped"&&t.api.writes==2&&t.pref.Release(t.api)&&t.api.restores==(fault==2?0u:1u),
+              "failed requests never repeat or restore a replaced component");
+    }
+    for(unsigned fault=0;fault!=14;++fault){
+        auto bad=ranged;
+        switch(fault){
+            case 0:bad.target=0;break;case 1:bad.target=2;break;case 2:bad.target=3;break;
+            case 3:bad.seen=0;break;case 4:bad.seen=1;break;case 5:bad.seen=3;break;
+            case 6:bad.blocked=true;break;case 7:bad.close=true;break;case 8:bad.reach=true;break;
+            case 9:bad.move=33;break;case 10:bad.d2=2.1f;break;case 11:bad.d1=9.25f;break;
+            case 12:bad.d1=30;bad.d2=24.001f;break;default:bad.d1=INFINITY;
+        }
+        for(unsigned pos=0;pos<=4;++pos){
+            Trial t;
+            for(unsigned i=0;i<11;++i)t.Sample(1000+i*200,i==pos?bad:ranged);
+            Check(t.api.writes==1,"loss of any evidence cancels until reacquisition");
+        }
+    }
+    for(unsigned loss=0;loss!=8;++loss){
+        p::HumanFollowup life;
+        Check(life.Begin(true,true,2,7,0,false,false),"ordinary paired host human");
+        life.challenge.Advance(1000,Result::Acquired,5,true);
+        life.Begin(loss!=0,loss!=1,loss==2?1u:2u,loss==3?0:loss==4?8:7,loss==5?2u:0u,loss==6,loss==7);
+        Check(!life.challenge.Advance(1400,Result::Renewed,5,true)&&!life.challenge.Advance(1800,Result::Renewed,5,true),
+              "guest, practice, runner, unpair, new peer, down, revive and clock reversal cancel ownership timing");
+    }
+    for(unsigned loss=0;loss!=7;++loss){
+        Trial t;
+        t.Sample(1000);t.Sample(1400);
+        if(loss==0)t.api.failRead=t.api.reads+1;
+        if(loss==1)++t.api.component;
+        if(loss==2)t.api.current=300;
+        if(loss==3)++t.api.npc.generation;
+        if(loss==4)t.api.p1Present=false;
+        if(loss==5)t.window.Advance(1300,Result::Renewed,t.api.component,true);
+        if(loss==6)t.window={}; // unavailable action, no selection
+        Check(t.Sample(1800)=="skipped"&&t.api.writes==1,"stale or interrupted ownership never retries");
+        if(loss==2)Check(t.audit.result=="stock"&&t.audit.replaced&&t.api.current==300,"unrelated stock preference wins");
+        if(loss==3)Check(t.audit.result=="stock"&&t.api.restores==0,"recycled NPC cannot restore its predecessor");
+    }
+    Trial failed;
+    failed.api.failRead=2;
+    failed.Sample(1000);
+    Check(failed.pref.component&&!failed.audit.readBack&&failed.audit.result=="readback failed","cleanup tracking is not verification");
+    failed.Sample(1400);failed.Sample(1800);
+    Check(failed.api.writes==1&&!failed.window.acquired,"renewals cannot manufacture a successful acquisition");
+    Trial rejected;
+    rejected.api.accept=false;rejected.Sample(1000);
+    Check(rejected.audit.result=="preference rejected"&&rejected.audit.readBack&&rejected.audit.after==100&&!rejected.pref.component,
+          "a successful call can leave the prior preference in place");
+}
+inline void HistoryTests(){
+    const journal::Subject life{11,22,80,81,2,3,4,5,true,44};
+    for(unsigned mode=0;mode!=3;++mode){
+        const auto log=std::make_unique<journal::HumanHistory>();
+        journal::HumanObservations prior;
+        journal::HumanPoll row{life,9,1000};
+        if(mode==2){
+            for(int i=0;i<384;++i){row.state.target=i%2;row.at++;log->Record(prior,row);}
+            prior={};
+        }
+        Trial t;
+        for(unsigned i=0;i<9;++i){
+            row.at=2000+i*200;
+            const auto result=t.Sample<false>(row.at,ranged,mode!=0);
+            Check(result==(i==4?"eligible":"skipped"),"measurement points to the first 800 ms mismatch");
+            if(!mode)continue;
+            row.state.target=1;row.state.targetId=100;row.state.preference=t.audit;
+            row.state.requested=row.state.owner=2;row.mismatchMs=i*200;
+            log->Record(prior,row);
+        }
+        Check(t.api.reads==10&&t.api.writes==1&&t.api.current==200&&t.pref.Release(t.api)&&t.api.restores==1&&
+              t.api.reads==12&&t.api.current==100,"recording off, on and full have identical API calls and restoration");
+        if(!mode)continue;
+        row.at=4000;row.state.target=2;row.state.targetId=200;row.mismatchMs=0;log->Record(prior,row);
+        row.at=4200;row.state.target=-1;row.state.targetId=0;log->Record(prior,row);
+        row.at=4400;row.state.target=0;log->Record(prior,row);
+        std::ostringstream out;log->Write(out);
+        const auto json=out.str();
+        Check(json.find("\"firstMismatch\":1")!=std::string::npos&&json.find("\"elapsedMs\":400")!=std::string::npos&&
+              json.find("\"elapsedMs\":200")!=std::string::npos&&json.find("\"after\":200")!=std::string::npos,
+              "record the first mismatch and use the next valid target across a failed read");
+        Check(json.find(mode==1?"\"count\":6,":"\"count\":390,")!=std::string::npos&&
+              json.find(mode==1?"\"p1\":9,":"\"p1\":201,")!=std::string::npos,"all polls counted, only changes retained");
+        if(mode==2)Check(json.find("\"rows\":[{\"order\":7,")!=std::string::npos,"ring retains the newest 384 changes");
+    }
+}
+inline void MeasuredCases(){
+    // Recorded target and direct sight are inputs. No readback or uninterrupted
+    // ownership was present in these earlier change-only journals.
+    constexpr p::HumanChallenge first{1,2,0,7.910f,5.063f},second{1,3,0,7.004f,3.383f};
+    Check(first.Eligible()&&!second.Eligible()&&nr_runner::ChooseOpponent(true,true,second.d1,second.d2,false)==2,
+          "r666 rows 123-124 already prefer P2 by distance, both players visible at +282");
+    Trial t;t.Sample(499988171,first);t.Sample(499988453,second);
+    Check(t.api.writes==1&&!t.window.acquired,"a simulated acceptance does not retry on the recorded sight change");
+    for(const auto& input:std::array{
+        p::HumanChallenge{1,3,0,2.230f,1.622f},p::HumanChallenge{1,3,0,2.258f,1.993f},
+        p::HumanChallenge{1,3,0,3.932f,.603f},p::HumanChallenge{1,3,15326489431350086854ULL,4.157f,.426f}})
+        Check(!input.Eligible(),"r645 bullet 3 and r467 melee 21 do not justify overriding close combat");
+    const std::array<p::HumanChallenge,6> melee{{
+        {1,2,16228329223774004045ULL,16.984f,1.280f},{1,2,1325013158538612235ULL,17.459f,.736f},
+        {1,2,0,17.740f,.777f},{1,2,9000140246064814974ULL,17.745f,.799f},
+        {1,2,0,17.749f,1.322f},{2,2,14107047030501344782ULL,17.464f,1.814f}}};
+    for(const auto& input:melee)Check(!input.Eligible(),"r731 episode 194 switches to P2 during close combat without a ranged retry");
+    // r766 serial order and aimed-at seats. The fixture supplies synthetic host ticks.
+    constexpr unsigned aims[]{1,1,1,0,0,0,0,0,0,0,0,1,0,0,0,0,1,0,1,0,0,1,1,0,1,1,1,0,1,1,1,0,0,1,1,0};
+    const auto log=std::make_unique<shots::Journal>();
+    const nr_enemy::Link link{11,22,2,3,8000,true,true,true};
+    Id serial{};
+    for(auto aim:aims){
+        ++serial;
+        log->HostEmission({link,{44,80,81,5},serial,99,0,static_cast<shots::Player>(aim),"host-emitted",0,true,1},
+            8000+serial,4,9);
+    }
+    log->HostEmission({link,{44,80,81,5},0,99,0,shots::Player::Guest,"host-fired-without-relay",0,true,1},8100,4,9);
+    const auto json=log->Json();
+    Check(std::count(std::begin(aims),std::end(aims),1u)==16&&serial==36&&json.find("\"order\":37,")!=std::string::npos&&
+          json.find("\"shot\":0,\"weapon\":99,\"targetPlayer\":1")!=std::string::npos&&
+          json.find("\"emittedAt\":8100,\"book\":4,\"generation\":9")!=std::string::npos,
+          "r766 aimed-at seats and independent unrelayed order and time");
+}
+}
+static void HumanPreferenceTests(){
+    r17_perception_fixture::RetryTests();
+    r17_perception_fixture::HistoryTests();
+    r17_perception_fixture::MeasuredCases();
+    std::cout<<"PASS r777 human preference readbacks, next targets, guarded retry and shot times\n";
 }

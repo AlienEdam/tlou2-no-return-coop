@@ -1,5 +1,23 @@
 # How it works
 
+## Human target selection
+
+The host records ordinary human polls in `humanTargetDecisions` beside the original
+`humanTargetChoices`. A selected target is the actor read before the poll. A verified
+preference only confirms what the preference component held. The next valid target
+and elapsed time come from a later poll on that same life. A shot's aimed-at seat is
+independent. Join host shots by both boots, run, encounter, book, spawner,
+occurrence, both enemy IDs and generation. Use the host emission time and order
+even when the shot serial is zero.
+
+For target, move, sight, reach and availability, −2 means skipped and −1 means
+the read failed. Zero means no target, move or positive result. Target seats are
+1 and 2, with 3 for another actor. Shot seats are 0 and 1. Poll totals include
+unchanged readings. The last 384 changes include the first 800 ms of verified
+P2 preference while P1 stays selected, with gaps up to 500 ms. An eligible retry
+is recorded only for an idle human seeing P2 alone beyond close range. The extra
+preference request runs only in offline tests.
+
 ## Movement during a shield hold
 
 The opening melee action can end while the player still holds a living captive. The guest remembers which body to check from the current stock shield reading, before the human hold code can reuse an earlier sample. Before submitting an ordinary host position for that body, the guest checks the physical player, both shield handles, the target identity, family and health again. A live match leaves placement to stock. Release or an uncertain reading lets ordinary movement resume from the same living body's current pose. The first write keeps that pose. Later writes share a 10 cm limit per frame until the body catches up, even without a signed win. Fresh proof restarts the return. Death or replacement clears it. The final position for a dying human still follows the host. Combat priority, carry acknowledgements, playback and movement clocks keep their existing rules.

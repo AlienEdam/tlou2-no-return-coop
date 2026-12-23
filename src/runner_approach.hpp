@@ -1,5 +1,6 @@
 #pragma once
 #include "runner_swing_names.hpp"
+#include "perception_native.hpp"
 #include "lib/enemy/types.hpp"
 #include <algorithm>
 #include <atomic>
@@ -7,6 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 namespace standalone::runner_approach {
@@ -117,4 +119,98 @@ public:
     }
 };
 inline Journal journal,humanTargets;
+
+// A poll's actual target, the preference readback and the next target are
+// independent observations. -2 means skipped, -1 failed, zero a negative read.
+struct HumanDecision {
+    int target{-2},moveRead{-2},see1{-2},see2{-2},reach{-2},available{-2};
+    Id targetId{},move{};
+    unsigned aware{},shared{},priorOwner{},owner{},requested{};
+    bool closeOwned{},pendingRay{};
+    std::string_view ray{"skipped"},reason{"skipped"},retry{"skipped"};
+    r17_perception::PreferenceAudit preference{};
+    bool operator==(const HumanDecision&)const=default;
+};
+struct HumanPoll {
+    Subject subject{};
+    unsigned generation{};
+    Id at{};
+    HumanDecision state{};
+    long d1{-1},d2{-1};
+    Id mismatchMs{},order{},nextId{},elapsed{};
+    int next{-2};
+    bool firstMismatch{};
+};
+struct HumanObservations {
+    std::optional<HumanDecision> last;
+    Id pending{};
+    bool reported{};
+};
+class HumanHistory {
+    std::mutex mutex_;
+    std::array<HumanPoll,384> rows_{};
+    Id count_{};
+    std::atomic<Id> missed_{},lostNext_{};
+    std::array<std::atomic<Id>,6> polls_{};
+public:
+    void Record(HumanObservations& life,HumanPoll row){
+        const auto& d=row.state;
+        ++polls_[d.target+2];
+        row.firstMismatch=!life.reported&&row.mismatchMs>=800;
+        const bool changed=life.last!=d||row.firstMismatch;
+        const bool resolve=life.pending&&d.target>=0;
+        if(!changed&&!resolve)return;
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(resolve){
+            const auto order=std::exchange(life.pending,Id{});
+            if(lock){
+                auto& prior=rows_[(order-1)%rows_.size()];
+                if(prior.order==order&&prior.subject==row.subject&&prior.generation==row.generation&&row.at>prior.at){
+                    prior.next=d.target;prior.nextId=d.targetId;prior.elapsed=row.at-prior.at;
+                }else ++lostNext_;
+            }else ++lostNext_;
+        }
+        if(!changed)return;
+        if(!lock){++missed_;life.last.reset();return;}
+        row.order=++count_;
+        rows_[(row.order-1)%rows_.size()]=row;
+        life.last=d;
+        life.reported|=row.firstMismatch;
+        if(d.target>=0)life.pending=row.order;
+    }
+    void Write(std::ostream& out){
+        std::vector<HumanPoll> copy;
+        copy.reserve(rows_.size());
+        Id end{};
+        {
+            std::lock_guard lock(mutex_);
+            end=count_;
+            for(Id i=end>rows_.size()?end-rows_.size():0;i<end;++i)copy.push_back(rows_[i%rows_.size()]);
+        }
+        out<<"{\"schema\":1,\"count\":"<<end<<",\"missed\":"<<missed_.load()<<",\"missedNext\":"<<lostNext_.load()
+           <<",\"polls\":{\"skipped\":"<<polls_[0]<<",\"failed\":"<<polls_[1]<<",\"none\":"<<polls_[2]
+           <<",\"p1\":"<<polls_[3]<<",\"p2\":"<<polls_[4]<<",\"other\":"<<polls_[5]<<"},\"rows\":[";
+        bool comma=false;
+        for(const auto& r:copy){
+            const auto& s=r.subject;const auto& d=r.state;const auto& p=d.preference;
+            if(comma)out<<',';
+            comma=true;
+            out<<"{\"order\":"<<r.order<<",\"hostBoot\":"<<s.hostBoot<<",\"guestBoot\":"<<s.guestBoot
+               <<",\"run\":"<<s.run<<",\"encounter\":"<<s.encounter<<",\"book\":"<<s.book<<",\"spawner\":"<<s.spawner
+               <<",\"occurrence\":"<<s.occurrence<<",\"hostId\":"<<s.hostId<<",\"guestId\":"<<s.guestId
+               <<",\"generation\":"<<r.generation<<",\"at\":"<<r.at<<",\"p1mm\":"<<r.d1<<",\"p2mm\":"<<r.d2
+               <<",\"target\":"<<d.target<<",\"targetId\":"<<d.targetId<<",\"see1\":"<<d.see1<<",\"see2\":"<<d.see2
+               <<",\"moveRead\":"<<d.moveRead<<",\"move\":"<<d.move<<",\"reach\":"<<d.reach<<",\"ray\":\""<<d.ray
+               <<"\",\"pendingRay\":"<<d.pendingRay<<",\"aware\":"<<d.aware<<",\"shared\":"<<d.shared
+               <<",\"priorOwner\":"<<d.priorOwner<<",\"closeOwned\":"<<d.closeOwned<<",\"available\":"<<d.available
+               <<",\"reason\":\""<<d.reason<<"\",\"requested\":"<<d.requested<<",\"result\":\""<<p.result
+               <<"\",\"release\":\""<<p.release<<"\",\"replaced\":"<<p.replaced<<",\"read\":"<<p.read
+               <<",\"before\":"<<p.before<<",\"readBack\":"<<p.readBack<<",\"after\":"<<p.after
+               <<",\"owner\":"<<d.owner<<",\"mismatchMs\":"<<r.mismatchMs<<",\"firstMismatch\":"<<r.firstMismatch
+               <<",\"retry\":\""<<d.retry<<"\",\"next\":"<<r.next<<",\"nextId\":"<<r.nextId<<",\"elapsedMs\":"<<r.elapsed<<'}';
+        }
+        out<<"]}";
+    }
+};
+inline HumanHistory humanDecisions;
 }

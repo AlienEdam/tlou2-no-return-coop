@@ -28,6 +28,11 @@ On a guest with a negotiated Assault director, a local population zero can prece
 
 Capture still uses the stock display. With wave tracing enabled, captureEvents records changed messages and roster samples at possible zeros, completion and credit. A zero argument alone does not identify the counter. Its widget and meaning still need paired evidence.
 
+## Human target selection
+
+The host now records verified preferences and the next selected actor.
+Check ignored preferences and aimed-at shots in paired play before enabling a retry.
+
 ## Theater Infestation
 
 r761 uses the existing animation job and constructor observations to find living hostile infected in this boss room. The script thread verifies the handle, ID, generation and recognized archetype. Named bodies enter the ordinary roster once. Scripted arrivals retain their original spawner and ordinal. A guest that missed the live binding can use a previously witnessed living host occurrence and its later death to enter the regular guarded death queue.
