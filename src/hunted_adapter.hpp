@@ -5,7 +5,7 @@
 namespace standalone::hunted_prep {
 // Zero is also the result of an unreadable event. Stock enters the original
 // loop directly. Resume installs both clocks before entering that loop.
-enum Decision : unsigned { RetryRead=0,Update=1,Complete=2,Wait=3,Stock=4,Resume=5 };
+enum Decision : unsigned { RetryRead=0,Update=1,Complete=2,Wait=3,Stock=4,Resume=5,StockTick=6 };
 struct ScriptClock {
     double last{},nextDebit{};
     bool started{},guest{},sampled{},retrying{},released{};
@@ -32,6 +32,7 @@ struct ScriptClock {
     }
     Decision Poll(Channel& ch,bool begin,Id seconds,Id budget,Id held,float game,int inventory,
                   Id now,Inputs inputs={},bool replay=false){
+        const bool retryStock=begin&&pending.retryStock;
         if(begin&&!retrying)*this={};
         pending={};read=0;
         inputs.manager=inputs.manager&&seconds<=Limit/1000&&budget<=Limit/1000&&held<=1&&(!begin||seconds);
@@ -44,11 +45,11 @@ struct ScriptClock {
             unsigned((std::min)(double(Limit),std::floor(clock)-std::floor(last)));
         if(inputs.clock&&!sampled){last=clock;sampled=true;}
         pending=ch.Poll(begin,inputs.manager?unsigned(seconds)*1000:0,inputs.manager?unsigned(budget)*1000:0,
-                        delta,inventory,now,inputs,replay);
+                        delta,inventory,now,inputs,replay,retryStock);
         if(!pending.controlled){
             if(pending.period)return LocalFields(clock,inputs);
             started=retrying=false;
-            return Stock;
+            return pending.retryStock?StockTick:Stock;
         }
         guest=pending.guest;
         retrying=!pending.period;

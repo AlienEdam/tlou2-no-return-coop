@@ -2,6 +2,21 @@
 // the start of each stock wait. Before the cut, a physical bag on either
 // seat can buy that second. After the cut only the surviving seat can.
 inline void Departures(nr_enemy::Signer& signer){
+    // Late capability is still the same pair until a confirmed departure.
+    // Clear and restore the exact address between any two stock ticks.
+    for(bool owner:{false,true})for(unsigned ready=1;ready<=3;++ready)
+    for(unsigned cut=1;cut<=ready+1;++cut){
+        hp::Channel c;
+        hp::ScriptClock vm;
+        for(unsigned i=0;i<=ready;++i){
+            if(i==cut)c.Route({},false,false,false,hp::Reading::Left);
+            c.Route(room,owner,i==ready,true);
+            const auto code=vm.Poll(c,true,5-i,2,0,float(i),0,100+1000*i);
+            const auto expected=i==cut?hp::Stock:i<ready?hp::StockTick:owner?hp::Update:hp::Wait;
+            Check(code==expected,"late capability belongs only to the original pair");
+            if(i==cut)break;
+        }
+    }
     constexpr unsigned last=24; // 3 countdown + 2 backpack + 1 final wait, in quarter seconds
     unsigned runs=0,finished=0;
     for(unsigned bags=0;bags<64;++bags)for(bool host:{false,true})

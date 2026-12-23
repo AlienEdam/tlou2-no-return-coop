@@ -95,7 +95,7 @@ struct View {
     Times times{};
     bool controlled{},publish{},guest{};
     Id period{},revision{};
-    bool local{};
+    bool local{},retryStock{};
 };
 // Only the host spends either budget or declares completion. It publishes
 // both clocks under one revision, retrying the latest full state until ACK.
@@ -124,8 +124,7 @@ class Channel {
     // One exit for either role, even if a new pairing arrives before the
     // script polls again. Retain only this local action's clock and input.
     void Retire(){
-        if(!r.period)return;
-        if(!r.finished&&!r.ended){
+        if(r.period&&!r.finished&&!r.ended){
             release_={.times=r.host||!r.heard?r.times:r.snapshot,.guest=!r.host,.period=r.period,
                       .local=r.local};
             elapsed_=r.elapsed;
@@ -200,13 +199,21 @@ public:
     }
     // Called by the preparation action only. The pair of boot IDs, board start,
     // trial and map select the room. A new action also needs a new round trip.
-    View Poll(bool begin,unsigned hunt,unsigned allowance,unsigned delta,int inventory,Id now,Inputs inputs,bool replay=false){
+    View Poll(bool begin,unsigned hunt,unsigned allowance,unsigned delta,int inventory,Id now,Inputs inputs,
+              bool replay=false,bool retryStock=false){
         std::lock_guard lock(mutex_);
         if(begin){
+            // While the original pair negotiates support, stock can check
+            // again at its next tick. A cut also retires this invitation.
+            if(retryStock&&(!r.room.Paired()||!hunt))return {};
             release_={};
             // Presence gates transmission only. A missed first check must
             // not select the local loop for the rest of the preparation.
-            if(!ready_){r={};return {};}
+            if(!ready_){
+                r={};
+                r.room=route_;
+                return {.retryStock=r.room.Paired()};
+            }
             const Inputs start{.manager=inputs.manager&&hunt&&hunt<=Limit&&allowance<=Limit,
                                .script=inputs.script,.clock=inputs.clock};
             if(!start.Valid())

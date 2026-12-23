@@ -91,6 +91,7 @@ inline void Preparation(Code c,Edit edit){
     c.Here(checked);
     const auto status=[&](unsigned code){c.Op(U16,43,code);c.Op(Equal,43,34,43);};
     status(prep::Stock);const auto stockPath=c.JumpTo(If,43);
+    status(prep::StockTick);const auto checkAgain=c.JumpTo(If,43);
     c.Op(U16,28,1);
     c.JumpTo(IfNot,34,frame);
     c.Op(U16,29);c.Op(U16,28);
@@ -127,10 +128,12 @@ inline void Preparation(Code c,Edit edit){
     c.JumpTo(Branch,0,9);
     c.Here(ended);
     c.Float(43,1);c.Call(Sid("wait"),46,{43});c.JumpTo(Branch,0,110);
-    c.Here(stockPath);c.Here(resume);
-    // The original loop branches back to instruction zero after each
-    // wait. Only a new action may negotiate a new shared clock.
+    // Retry a late capability on the original pair only. A confirmed
+    // departure keeps this loop local until the next preparation.
     c.body[109]=To(c.body[109],c.Pc());
+    c.JumpTo(If,29,0);
+    c.Here(stockPath);c.Here(resume);c.Op(U16,29);
+    c.Here(checkAgain);
     c.Op(U16,34);c.Resume(0,stock);
     auto debit=c.Redirect(58);
     c.JumpTo(If,34,frame);c.Resume(58,debit);
