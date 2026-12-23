@@ -123,7 +123,7 @@ struct Exchange {
         if(guest)return settings.rules?Kind::Ack:ready?Kind::Ready:verified?Kind::Confirmed:Kind::Here;
         return settings.rules?Kind::Start:Kind::Here;
     }
-    Failure Receive(Endpoint from,Span wire,Tick now){
+    Failure Receive(Endpoint from,Span wire,Tick now,join_observation::SetupTraffic* traffic=nullptr){
         const auto drop=[&](const char* reason){
             join_observation::Drop(route,reason,from.ip,from.port);
             return Failure::None;
@@ -133,6 +133,7 @@ struct Exchange {
         if(!Decode(key,wire,guest,received,m))
             return drop(wire.size()!=Payload+32?"drop_setup_size":wire[4]!=2||wire[6]!=(guest?0:1)||wire[7]?
                         "drop_setup_header":Get(wire.data()+8,8)<=received?"drop_replay":"drop_setup_tag_or_body");
+        if(traffic)++traffic->setupAuthenticated;
         // Older peers ignore these hints. Neither substitutes for the
         // following snapshot, advances readiness or refreshes the heartbeat.
         if(m.kind==Kind::ParallelLoad){parallelLoad=true;return Failure::None;}

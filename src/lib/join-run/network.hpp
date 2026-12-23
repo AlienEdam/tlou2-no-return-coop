@@ -17,19 +17,30 @@
 
 namespace native_join {
 namespace player_anim=standalone::animation;
-// While both players are in setup, authenticated snapshots own the guest
-// route's lifetime. A challenge or provisional acceptance cannot extend it.
+// While a guest can still retry, the first authenticated Accept wins.
+// Give control a turn after each of the first 64 queued direct reads.
+// Hosts must finish earlier reads before a later Hello can expire a trial.
+inline bool TakeQueuedDirect(bool guestRetry,unsigned turn,bool queued){
+    return queued&&(!guestRetry||turn>=128||turn%2==0);
+}
+// Pin only after mutual setup confirmation. Neither a challenge nor a
+// provisional acceptance can stop the other candidates from racing.
 inline void KeepSetupRoute(const setup::Session& s,direct::Path& path,std::uint64_t ticket){
     const auto& link=s.link;
-    if(s.Active()&&s.ticket==ticket&&s.guest&&s.directStarted&&link.verified&&link.punched&&
-       !link.promoted&&path.guest&&!path.paired&&path.Verified(link.peer))
-        path.expires=(std::max)(path.expires,link.seen+PeerTimeoutMs);
+    if(s.Active()&&s.ticket==ticket&&s.guest==path.guest&&s.directStarted&&
+       link.verified&&link.punched&&!link.promoted)
+        path.KeepSetup(link.peer,link.seen+PeerTimeoutMs);
 }
 class Network {
     join_flow::WindowConfig config_;
     join_flow::HandshakeUdp udp_;
     ingress::SourceRate ingress_;
-    struct DirectMessage {join_flow::Endpoint from;join_flow::Datagram wire;std::uint64_t generation;};
+    struct DirectMessage {
+        join_flow::Endpoint from;
+        join_flow::Datagram wire;
+        std::uint64_t generation,ticket,readAt;
+        SOCKET socket;
+    };
     std::uint64_t directGeneration_{};
     std::deque<DirectMessage> directInbox_;
     bool directPair_{},directAttempt_{};
@@ -284,7 +295,7 @@ class Network {
         join_flow::pairing.Set(endpoint.ip,client&&!punched?target_.port:port,key);
     }
 public:
-    bool DirectDatagram(const sockaddr_in& sender,join_flow::Span bytes) {
+    bool DirectDatagram(const sockaddr_in& sender,join_flow::Span bytes,std::uint64_t readAt) {
         const bool envelope=direct::Prefix(bytes,"NDA1")||direct::Prefix(bytes,"NDJ1");
         if(!envelope&&!direct::Prefix(bytes,"NHP1")&&!stun::Marker(bytes))return false;
         const join_flow::Endpoint from{ntohl(sender.sin_addr.s_addr),ntohs(sender.sin_port)};
@@ -292,14 +303,21 @@ public:
         auto& svc=direct::service;
         namespace obs=join_observation;
         const auto drop=[&](const char* why){obs::Drop(obs::Punch,why,from.ip,from.port);return true;};
+        obs::SetupTraffic* traffic{};
+        if(obs::enabled&&obs::attempt&&shared.preRun.ticket==obs::attempt&&shared.setupHistory.count&&
+           shared.setupHistory.Current().ticket==obs::attempt&&!shared.preRun.link.promoted){
+            auto& row=shared.setupHistory.Current();
+            row.DirectRead(envelope,stun::Marker(bytes));
+            if(svc.guestTicket==row.ticket)traffic=&row.traffic;
+        }
         if(!envelope){
             if(control_.Active()&&!directPair_)return drop("drop_other_route");
-            svc.Observe(from,bytes,GetTickCount64());return true;
+            svc.Observe(from,bytes,readAt,traffic);return true;
         }
         if(retired_&&retired_->directPath&&from==retired_->peer){
             const auto old=retired_->directPath->Unwrap(from,bytes);
             ControlMessage packet;
-            if(!old.empty()&&retired_->control.Receive(old,GetTickCount64(),packet,true)){
+            if(!old.empty()&&retired_->control.Receive(old,readAt,packet,true)){
                 if(packet.Leaving())svc.Send(from,retired_->directPath->Wrap(retired_->control.Encode(ControlKind::LeaveAck,retired_->presence)));
                 if(packet.kind==ControlKind::LeaveAck)retired_->leave=false;
                 return true;
@@ -308,10 +326,12 @@ public:
         if(control_.Active()&&!directPair_)return drop("drop_other_route");
         if(directInbox_.size()>=256)return drop("drop_inbox_full");
         if(!svc.path.Verified(from))return drop("drop_unverified");
-        if(svc.Hosting()&&!svc.path.paired&&!svc.Admits(GetTickCount64()))return drop("drop_expired");
+        if(svc.Hosting()&&!svc.path.paired&&!svc.Admits(readAt))return drop("drop_expired");
         const auto inner=svc.path.Unwrap(from,bytes,setup::enabled);
         if(inner.empty())return drop("drop_envelope");
-        directInbox_.push_back({from,join_flow::Datagram(inner.begin(),inner.end()),svc.lobby.generation});
+        if(traffic&&direct::Prefix(bytes,"NDA1"))++traffic->envelopeAuthenticated;
+        directInbox_.push_back({from,join_flow::Datagram(inner.begin(),inner.end()),svc.lobby.generation,
+                                svc.guestTicket,readAt,svc.socket});
         return true;
     }
     // Called on the network worker. A migrated endpoint has passed a fresh session-key challenge.
@@ -380,7 +400,7 @@ public:
     auto PendingBoard() const {return pendingBoard_.load();}
     // The existing run channel is invisible to setup until both peers agree
     // on the stock host's rules and board. No setup packet enters run dispatch.
-    void SendSetup(join_flow::Endpoint to,const join_flow::Datagram& data,join_observation::Route lane,bool retiring){
+    bool SendSetup(join_flow::Endpoint to,const join_flow::Datagram& data,join_observation::Route lane,bool retiring){
         namespace obs=join_observation;
         bool sent{};
         if(lane==obs::Punch){
@@ -405,9 +425,13 @@ public:
                 row.triedLocal|=lane==obs::Local;
             }
         }
+        return sent;
     }
-    auto SetupSender(){
-        return [this](auto to,const auto& data,auto lane,bool retiring){SendSetup(to,data,lane,retiring);};
+    auto SetupSender(join_observation::SetupTraffic* replies=nullptr){
+        return [this,replies](auto to,const auto& data,auto lane,bool retiring){
+            const bool sent=SendSetup(to,data,lane,retiring);
+            if(replies&&!retiring)++(sent?replies->setupReplies:replies->setupReplyFailures);
+        };
     }
     void SetupTick(std::uint64_t now){
         auto& session=shared.preRun;
@@ -439,7 +463,8 @@ public:
         link.promoted=true;
         shared.setupHistory.Current().stage=shared.flow.State();
     }
-    void Before(std::uint64_t now) {
+    // Return the pass time for every consumer of the state published here.
+    std::uint64_t Before(std::uint64_t now) {
         std::unique_lock guard(shared.mutex);
         if(shared.resetPending)Reset(now);
         auto& svc=direct::service;
@@ -470,7 +495,11 @@ public:
         // Recover a changed source port before the native five-second control timeout.
         if(directPair_&&svc.path.paired&&now-control_.SeenAt()>=1000&&now-svc.path.lastProbe>=500)
             svc.path.next=now;
-        if(!control_.Active()||directPair_)svc.Tick(now);
+        // A read can precede this pass by an entire scheduling interval.
+        // Process the bounded setup inbox before either clock retires the route.
+        const bool queuedSetup=setup::enabled&&shared.preRun.directStarted&&!shared.preRun.link.promoted&&!directInbox_.empty();
+        const bool deferExpiry=!directInbox_.empty()&&!control_.Active();
+        if(!deferExpiry&&(!control_.Active()||directPair_))svc.Tick(now);
         if(directPair_&&svc.path.paired)peer_=svc.path.peer;
         if(setup::enabled&&shared.preRun.directStarted&&shared.preRun.guest&&!shared.preRun.link.Bound())
             shared.preRun.targets.verifiedPeer=svc.path.peer;
@@ -518,30 +547,47 @@ public:
         }
         udp_.AcknowledgeRead();
         std::vector<std::uint8_t> bytes;join_flow::Endpoint from;
+        // Poll can reopen selection after a provisional binding times out.
+        // Keep one ordering and one admission budget for the whole retry pass.
+        const bool guestRetry=setup::enabled&&shared.preRun.guest&&!shared.preRun.link.verified;
+        const auto passStart=now;
         for(unsigned count=0;count<256;++count) {
-            const bool punched=!directInbox_.empty()&&(count%2==0||count>=128);
+            const bool punched=TakeQueuedDirect(guestRetry,count,!directInbox_.empty());
+            std::uint64_t readAt{};
             if(punched){
-                if(directInbox_.front().generation!=svc.lobby.generation){obs::Drop(obs::Punch,"drop_generation");directInbox_.pop_front();continue;}
-                from=directInbox_.front().from;bytes=std::move(directInbox_.front().wire);directInbox_.pop_front();
+                auto packet=std::move(directInbox_.front());directInbox_.pop_front();
+                if(packet.generation!=svc.lobby.generation){obs::Drop(obs::Punch,"drop_generation");continue;}
+                if(queuedSetup&&(packet.ticket!=shared.preRun.ticket||packet.ticket!=svc.guestTicket||packet.socket!=svc.socket)){
+                    obs::Drop(obs::Punch,"drop_attempt_or_socket");continue;
+                }
+                from=packet.from;bytes=std::move(packet.wire);readAt=packet.readAt;
                 if(!svc.path.Verified(from)){obs::Drop(obs::Punch,"drop_unverified",from.ip,from.port);continue;}
-            }else if(!udp_.Receive(from,bytes,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram))){
+            }else if(!udp_.Receive(from,bytes,readAt,(std::max)(BoardHeader+BoardChunk+BoardTag,standalone::tw_state::MaxDatagram))){
                 if(directInbox_.empty())break;
                 continue;
             }
+            // Packet deadlines use only the socket stamp. The pass clock is
+            // for polling after the batch and cannot predate a control read.
+            now=(std::max)(now,readAt);
             const auto drop=[&](const char* why){obs::Drop(punched?obs::Punch:obs::Control,why,from.ip,from.port);};
             if(control_.Active()&&from==peer_&&punched!=directPair_){drop("drop_other_route");continue;}
             const bool currentPeer=control_.Active()&&from==peer_;
             if(!from.Unicast()){drop("drop_unicast");continue;}
-            if(!ingress_.Allow(from.ip,now,currentPeer)){drop("drop_rate");continue;}
+            if(!ingress_.Allow(from.ip,guestRetry?passStart:readAt,currentPeer)){drop("drop_rate");continue;}
             if(bytes.size()<4){drop("drop_short");continue;}
             if(setup::enabled&&(!std::memcmp(bytes.data(),"NRJS",4)||!std::memcmp(bytes.data(),"NRJP",4)||
                                 !std::memcmp(bytes.data(),"NJA2",4))){
                 if(!shared.resetPending){
-                    if(shared.preRun.Active()&&!shared.preRun.link.promoted){
+                    auto& session=shared.preRun;
+                    const bool verified=session.link.verified;
+                    obs::SetupTraffic* traffic{};
+                    if(session.Active()&&!session.link.promoted){
                         auto& row=shared.setupHistory.Current();
                         ++row.receives;row.lastReceive=setup::AttemptTrace::Packet(bytes);
+                        if(obs::enabled&&row.ticket==session.ticket)traffic=&row.traffic;
                     }
-                    const auto why=shared.preRun.Receive(from,bytes,now,SetupSender(),punched);
+                    const auto why=session.Receive(from,bytes,readAt,SetupSender(traffic),punched,traffic);
+                    if(traffic&&!verified&&session.link.verified)++traffic->setupVerified;
                     if(why!=Failure::None)shared.Fail(why);
                 }else drop("drop_reset");
                 continue;
@@ -563,19 +609,19 @@ public:
                 }
                 continue;
             }
-            if(control_.Active() && from==peer_ && ReceiveBoard(bytes,now))continue;
-            if(control_.Active() && from==peer_ && ReceiveMovement(bytes,now))continue;
-            if(control_.Active() && from==peer_ && control_.ReceiveCarry(bytes,now))continue;
-            if(control_.Active() && from==peer_ && control_.ReceiveInventory(bytes,now))continue;
-            if(peerBench_&&control_.Active()&&from==peer_&&control_.ReceiveBench(bytes,now))continue;
-            if(control_.Active() && from==peer_ && control_.ReceiveFlashlight(bytes,now))continue;
+            if(control_.Active() && from==peer_ && ReceiveBoard(bytes,readAt))continue;
+            if(control_.Active() && from==peer_ && ReceiveMovement(bytes,readAt))continue;
+            if(control_.Active() && from==peer_ && control_.ReceiveCarry(bytes,readAt))continue;
+            if(control_.Active() && from==peer_ && control_.ReceiveInventory(bytes,readAt))continue;
+            if(peerBench_&&control_.Active()&&from==peer_&&control_.ReceiveBench(bytes,readAt))continue;
+            if(control_.Active() && from==peer_ && control_.ReceiveFlashlight(bytes,readAt))continue;
             ControlMessage packet;
-            if(retired_&&from==retired_->peer&&retired_->control.Receive(bytes,now,packet,true)) {
+            if(retired_&&from==retired_->peer&&retired_->control.Receive(bytes,readAt,packet,true)) {
                 if(packet.Leaving())udp_.Send(from,retired_->control.Encode(ControlKind::LeaveAck,retired_->presence));
                 if(packet.kind==ControlKind::LeaveAck)retired_->leave=false;
                 continue;
             }
-            if(control_.Active()&&from==peer_&&control_.Receive(bytes,now,packet)) {
+            if(control_.Active()&&from==peer_&&control_.Receive(bytes,readAt,packet)) {
                 if(packet.Leaving()){
                     SendPeer(from,control_.Encode(ControlKind::LeaveAck,shared.local));
                     shared.PeerLeft(packet.presence,packet.kind==ControlKind::CancelArrival);
@@ -587,22 +633,20 @@ public:
             if(shared.resetPending||(control_.Active()&&(punched!=directPair_||from!=peer_))||
                !join_flow::Decode(bytes))continue;
             if(client_&&shared.flow.State()==Stage::Connecting&&clientTicket_==shared.flow.Attempt()&&punched==directAttempt_&&from==Destination()) {
-                if(auto reply=client_->OnDatagram(now,from,bytes))SendControl(from,*reply,punched);
+                if(auto reply=client_->OnDatagram(readAt,from,bytes))SendControl(from,*reply,punched);
                 join_flow::Bytes32 key{};
                 if(client_->SessionKey(key)) {
-                    shared.Apply(shared.flow.Connected(clientTicket_,now));Paired(key,from,client_->PeerBridgePort(),true,now,punched);SecureZeroMemory(key.data(),key.size());
+                    shared.Apply(shared.flow.Connected(clientTicket_,readAt));Paired(key,from,client_->PeerBridgePort(),true,readAt,punched);SecureZeroMemory(key.data(),key.size());
                 }
             }else if(!shared.flow.Client()&&(available||from.Private()||(control_.Active()&&from==peer_))) {
-                if(punched&&!control_.Active()&&!svc.Admits(GetTickCount64()))continue;
+                if(punched&&!control_.Active()&&!svc.Admits(readAt))continue;
                 auto& host=punched?*directHost_:*host_;
-                const auto reply=host.OnDatagram(now,from,bytes);
-                const auto admissionTime=punched?GetTickCount64():now;
-                if(punched&&!control_.Active()&&!svc.Admits(admissionTime))continue;
+                const auto reply=host.OnDatagram(readAt,from,bytes);
                 if(reply)SendControl(from,*reply,punched);
                 join_flow::Bytes32 key{};
                 if(!control_.Active()&&host.PeerEndpoint()==from&&host.SessionKey(key)&&
-                   shared.flow.AcceptHost(available,shared.local.canJoin,admissionTime)) {
-                    Paired(key,from,host.PeerBridgePort(),false,now,punched);SecureZeroMemory(key.data(),key.size());
+                   shared.flow.AcceptHost(available,shared.local.canJoin,readAt)) {
+                    Paired(key,from,host.PeerBridgePort(),false,readAt,punched);SecureZeroMemory(key.data(),key.size());
                 }
             }
         }
@@ -613,6 +657,7 @@ public:
                 shared.Fail(client_->LastReason()==join_flow::Reason::BuildMismatch?Failure::Incompatible:Failure::Unavailable);
         }
         if(setup::enabled)SetupTick(now);
+        if(deferExpiry&&!shared.resetPending&&!svc.path.paired)svc.Tick(now);
         if(control_.Active()&&now-sentAt_>=HeartbeatMs){
             if(!shared.local.replicaReadyAt||now<shared.local.replicaReadyAt||now-shared.local.replicaReadyAt>ReplicaReportMs)
                 shared.local.replicaReadyStart=shared.local.partnerSeenStart=0;
@@ -647,6 +692,7 @@ public:
             if(checkingDirect&&shared.flow.Error()==Failure::Unavailable)shared.displayedError=svc.lobby.Automatic()?Failure::LobbyTimeout:Failure::DirectUnavailable;
         }
         if(shared.resetPending)Reset(now);
+        return now;
     }
     // All arguments are copied out of the existing authenticated run channel on
     // its owning network thread. The game callback publishes only local scene.
@@ -842,4 +888,7 @@ public:
     }
 };
 inline Network network;
+inline bool FilterDirect(const sockaddr_in& from,join_flow::Span wire,std::uint64_t readAt){
+    return network.DirectDatagram(from,wire,readAt);
+}
 }

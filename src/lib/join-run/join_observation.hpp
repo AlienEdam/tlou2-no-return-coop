@@ -35,6 +35,12 @@ struct Event {
     unsigned tag{},label{},port{},detail{};
     int result{};
 };
+// Written under the join mutex into the current setup attempt. These totals
+// survive event-ring rollover. A reply counts only a successful socket send.
+struct SetupTraffic {
+    unsigned stunResponses{},punchAuthenticated{},punchReplies{},punchReplyFailures{},punchVerified{};
+    unsigned envelopeAuthenticated{},handshakeAuthenticated{},setupAuthenticated{},setupReplies{},setupReplyFailures{},setupVerified{};
+};
 struct Counts {Time sent{},failed{},raw{},drops{};};
 struct Summary {
     Time ticket{};
@@ -86,11 +92,11 @@ class Journal {
         ++noLabel_;return 0;
     }
 public:
-    void Record(Route route,const char* event,unsigned ip,unsigned port,unsigned detail,int result){
+    void Record(Route route,const char* event,unsigned ip,unsigned port,unsigned detail,int result,Time at){
         if(claimed_.test_and_set(std::memory_order_acquire)){++busy_;return;}
         FILETIME ft{};GetSystemTimeAsFileTime(&ft);
         const auto utc=((Time(ft.dwHighDateTime)<<32)|ft.dwLowDateTime)/10000-11644473600000ULL;
-        data_.rows[data_.written++%data_.rows.size()]={attempt,GetTickCount64(),utc,event,Class(ip),route,
+        data_.rows[data_.written++%data_.rows.size()]={attempt,at,utc,event,Class(ip),route,
                                                       correlation,Label(ip),port,detail,result};
         if(attempt){
             Summary* slot{};
@@ -125,7 +131,7 @@ inline Journal journal;
 inline void Note(Route route,const char* event,unsigned ip=0,unsigned port=0,unsigned detail=0,int result=0){
     if(!enabled)return;
     const auto error=WSAGetLastError();
-    journal.Record(route,event,ip,port,detail,result);
+    journal.Record(route,event,ip,port,detail,result,GetTickCount64());
     WSASetLastError(error);
 }
 template<class Invite> inline void Endpoints(const Invite& invite){
@@ -133,12 +139,16 @@ template<class Invite> inline void Endpoints(const Invite& invite){
     if(invite.inside.port)Note(Local,"code_endpoint",invite.inside.ip,invite.inside.port+2,invite.inside.port+1);
     if(invite.observed.port)Note(Punch,"code_endpoint",invite.observed.ip,invite.observed.port);
 }
-inline void Raw(Route socket,const sockaddr_in& from,int bytes){
+inline void Raw(Route socket,const sockaddr_in& from,int bytes,Time readAt){
     if(!enabled||!attempt)return;
-    const int error=bytes<0?WSAGetLastError():0;
-    if(bytes>=0||error==WSAEMSGSIZE)
-        Note(socket,"raw",ntohl(from.sin_addr.s_addr),ntohs(from.sin_port),bytes>=0?unsigned(bytes):0,error);
-    if(bytes<0&&error!=WSAEWOULDBLOCK)Note(socket,error==WSAEMSGSIZE?"drop_size":"receive_error",0,0,0,error);
+    const int error=WSAGetLastError();
+    if(bytes>=0){
+        journal.Record(socket,"raw",ntohl(from.sin_addr.s_addr),ntohs(from.sin_port),unsigned(bytes),0,readAt);
+        WSASetLastError(error);
+        return;
+    }
+    if(error==WSAEMSGSIZE)Note(socket,"raw",ntohl(from.sin_addr.s_addr),ntohs(from.sin_port),0,error);
+    if(error!=WSAEWOULDBLOCK)Note(socket,error==WSAEMSGSIZE?"drop_size":"receive_error",0,0,0,error);
 }
 inline void Drop(Route route,const char* reason,unsigned ip=0,unsigned port=0,unsigned detail=0){
     if(attempt)Note(route,reason,ip,port,detail);

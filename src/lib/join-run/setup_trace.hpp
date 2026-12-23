@@ -9,6 +9,15 @@ struct AttemptTrace {
     Tick ticket{},began{},verified{},firstMenu{},lastMenu{},ready{},pageRequest{},pageSeen{};
     DWORD networkThread{},menuThread{};
     unsigned observedPort{},controlPort{},publicPort{},localPort{},sends{},sendFailures{},receives{},menuFrames{};
+    // These are wire markers before authentication. Raw gameplay-socket
+    // reads also include server discovery, even with no guest traffic.
+    unsigned stunReads{},punchReads{},envelopeReads{};
+    join_observation::SetupTraffic traffic;
+    void DirectRead(bool envelope,bool stun){
+        if(envelope)++envelopeReads;
+        else if(stun)++stunReads;
+        else ++punchReads;
+    }
     std::uint64_t initialPops{},pops{};
     bool guest{},typed{},triedPublic{},triedLocal{},triedPunch{},wonPunch{};
     const char *lastSend="none",*lastReceive="none",*menu="unpolled",*dialog="unobserved",*response="none";
@@ -60,6 +69,13 @@ struct AttemptTrace {
            <<",\"controlPort\":"<<controlPort<<",\"publicControl\":"<<publicPort<<",\"localControl\":"<<localPort
            <<",\"observedGame\":"<<observedPort<<",\"triedPunch\":"<<triedPunch<<",\"wonPunch\":"<<wonPunch
            <<",\"typed\":"<<typed<<",\"triedPublic\":"<<triedPublic<<",\"triedLocal\":"<<triedLocal
+           <<",\"stunReads\":"<<stunReads<<",\"punchReads\":"<<punchReads<<",\"envelopeReads\":"<<envelopeReads
+           <<",\"stunResponses\":"<<traffic.stunResponses<<",\"punchAuthenticated\":"<<traffic.punchAuthenticated
+           <<",\"punchReplies\":"<<traffic.punchReplies<<",\"punchReplyFailures\":"<<traffic.punchReplyFailures
+           <<",\"punchVerified\":"<<traffic.punchVerified<<",\"envelopeAuthenticated\":"<<traffic.envelopeAuthenticated
+           <<",\"handshakeAuthenticated\":"<<traffic.handshakeAuthenticated<<",\"setupAuthenticated\":"<<traffic.setupAuthenticated
+           <<",\"setupReplies\":"<<traffic.setupReplies<<",\"setupReplyFailures\":"<<traffic.setupReplyFailures
+           <<",\"setupVerified\":"<<traffic.setupVerified
            <<",\"networkThread\":"<<networkThread<<",\"sent\":"<<sends<<",\"sendFailed\":"<<sendFailures
            <<",\"lastSent\":\""<<lastSend<<"\",\"received\":"<<receives<<",\"lastReceived\":\""<<lastReceive
            <<"\",\"beganMs\":"<<began<<",\"verifiedMs\":"<<verified<<",\"readyMs\":"<<ready

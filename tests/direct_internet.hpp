@@ -363,7 +363,7 @@ inline void WireChecks(){
 inline Endpoint filterSender{};
 inline std::size_t consumedControl{};
 inline stun::Discovery* localDiscovery{};
-inline bool FilterLocal(const sockaddr_in& source,Span wire){
+inline bool FilterLocal(const sockaddr_in& source,Span wire,std::uint64_t){
     if(ntohs(source.sin_port)!=filterSender.port)return false;
     if(stun::Marker(wire))return localDiscovery->Observe(servers[0],wire,101);
     if(direct::Prefix(wire,"NDJ1")){consumedControl=wire.size();return true;}
@@ -381,7 +381,7 @@ inline void SameSocketIngress(){
     const auto dest=Address(Loopback,listener.Port()),src=Address(Loopback,remote.Port());
     // The existing co-op death scene must reach the signed gameplay decoder.
     const Datagram deathScene{'N','D','C','1',1,0,0,0,0};
-    Check(!network.DirectDatagram(src.value,deathScene),"death scene bypasses direct control filter");
+    Check(!network.DirectDatagram(src.value,deathScene,101),"death scene bypasses direct control filter");
     stun::Discovery d;localDiscovery=&d;filterSender={Loopback,remote.Port()};consumedControl=0;
     listener.Ingress(nullptr);listener.DirectFilterForSocket(&FilterLocal);
     d.Begin({servers[0],{},{}},100);

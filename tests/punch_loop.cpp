@@ -25,7 +25,11 @@ static int Send(SOCKET sock,const char* bytes,int size,int flags,const sockaddr*
     sockaddr_in here{};int n=sizeof(here);
     if(getsockname(sock,reinterpret_cast<sockaddr*>(&here),&n))return SOCKET_ERROR;
     const auto game=ntohs(here.sin_port)==base+(guest?6:1);
-    if(ip==server)port=base+(guest?25:20);
+    if(!game&&ntohs(here.sin_port)!=base+(guest?7:2))throw std::runtime_error("unexpected sending socket");
+    if(ip==server){
+        if(!game||port!=3478||size!=20)throw std::runtime_error("wrong discovery socket or target");
+        port=base+(guest?25:20);
+    }
     else if(game){
         if(ip!=(guest?wan:client)||port!=base+(guest?71:72))throw std::runtime_error("wrong punch endpoint");
         ++gameSent;
@@ -39,7 +43,10 @@ static int Send(SOCKET sock,const char* bytes,int size,int flags,const sockaddr*
             else port=base+2;
         }else if(ip==0x0a000001&&port==base+2&&mode=="lan")port=base+2;
         else {++dropped;port=base+21;}
-    }else if(ip==client)port=base+7;
+    }else if(ip==client){
+        if(port!=base+73)throw std::runtime_error("control reply changed translated source port");
+        port=base+7;
+    }
     else throw std::runtime_error("unexpected control destination");
     const auto addr=Local(port);
     return sendto(sock,bytes,size,flags,reinterpret_cast<const sockaddr*>(&addr),sizeof(addr));
@@ -127,8 +134,7 @@ static int Run(){
             res->generation=svc.dns.generation;res->endpoints[0]={server,3478};svc.dns.result.store(res);
         }
         Respond(observer.NativeSocket());
-        udp.DirectFilterForSocket(network.WantsDirectSocket()?+[](const sockaddr_in& from,join_flow::Span data){
-            return network.DirectDatagram(from,data);}:nullptr);
+        udp.DirectFilterForSocket(network.WantsDirectSocket()?FilterDirect:nullptr);
         std::array<std::uint8_t,2048> buf{};sockaddr_in sender{};
         for(int i=0;i<32&&udp.Receive(sender,buf)>=0;++i){}
         if(sink){
@@ -152,7 +158,12 @@ static int Run(){
             auto n=Receive(udp.NativeSocket(),reinterpret_cast<char*>(buf.data()),static_cast<int>(buf.size()),0,
                 reinterpret_cast<sockaddr*>(&sender),&length);
             Check(n==32,"read keepalive");
-            svc.Observe({server,3478},{buf.data(),32},now+15002);
+            Check(network.DirectDatagram(sender,{buf.data(),32},now+15002),"keepalive through gameplay socket");
+            const auto& row=shared.setupHistory.Current();
+            const unsigned expected=obs::enabled?2u:0u;
+            Check(row.stunReads==expected&&row.traffic.stunResponses==expected&&!row.punchReads&&
+                  !row.traffic.punchAuthenticated&&!row.traffic.punchReplies&&!row.traffic.punchVerified,
+                  "discovery counted as peer traffic");
         }
         if(mode=="blocked"&&((guest&&shared.flow.State()==Stage::Failed)||
             (!guest&&copied&&now>=displayedAt+setup::NoContactMs+500))){
@@ -165,7 +176,7 @@ static int Run(){
                 std::cout<<body<<"\n";
             }
             std::ofstream out(guest?"guest.json":"host.json");out<<"{\"paired\":false";
-            obs::journal.Write(out);out<<"}";
+            shared.setupHistory.Write(out);obs::journal.Write(out);out<<"}";
             std::cout<<"PASS r741 blocked "<<(guest?"guest timed out":"host kept listening")<<"\n";
             return 0;
         }
@@ -190,7 +201,7 @@ static int Run(){
                 Check(guest?dropped:drained,"silent sink never exercised");
                 Check(!guest||mode!="ack"||lostAck==1,"lost first ACK");
                 std::ofstream out(guest?"guest.json":"host.json");out<<"{\"paired\":true";
-                obs::journal.Write(out);out<<"}";
+                shared.setupHistory.Write(out);obs::journal.Write(out);out<<"}";
                 std::cout<<"PASS r741 "<<mode<<" "<<(guest?"guest":"host")<<" verified="<<link.verified
                          <<" punched="<<link.punched<<" controlFresh="<<link.finished<<" sink="<<(guest?dropped:drained)
                          <<" ackLost="<<lostAck<<" ms="<<now-begin<<"\n";

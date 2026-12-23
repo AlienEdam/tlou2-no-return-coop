@@ -182,7 +182,7 @@ public:
             if(route.shortReply&&now>=route.until)lobby::trace::Record(lobby.Trace(),now,"punching","route_expired",0,route.shortAttempt);
         path.Tick(now,send);
         if(!path.active){if(lobby.Automatic())lobby::trace::Record(lobby.Trace(),now,"punching","timeout");diag.reach="expired";return;}
-        if(path.paired){discovering_=false;diag.reach="authenticated direct";return;}
+        if(path.paired||path.setupPinned){discovering_=false;diag.reach="authenticated direct";return;}
         if(menu_&&path.guest){if(path.peer.port)diag.reach="peer reachable";return;}
         if(dns.unavailable){diag.reach="STUN unavailable";return;}
         if(menu_||!path.peer.port||!path.advertised.port){
@@ -209,11 +209,12 @@ public:
         else if(path.advertised.port)diag.reach=path.candidate.port?"punching":"waiting for guest";
     }
     // Called only for STUN or fixed-size punch markers, before the game's usual source gate.
-    void Observe(Endpoint from,Span wire,std::uint64_t now){
+    void Observe(Endpoint from,Span wire,std::uint64_t now,join_observation::SetupTraffic* traffic=nullptr){
         if(!path.active||(Hosting()&&!path.paired&&!Admits(now)))
             return join_observation::Drop(join_observation::Punch,"drop_inactive",from.ip,from.port);
         if(stun::Marker(wire)){
-            if(discovering_&&discovery_.Observe(from,wire,now)){
+            if(!path.setupPinned&&discovering_&&discovery_.Observe(from,wire,now)){
+                if(traffic)++traffic->stunResponses;
                 Endpoint observed{};
                 for(const auto& p:discovery_.probes)if(p.server==from&&p.mapped.port){observed=p.mapped;break;}
                 if(!menu_)path.advertised=discovery_.First();
@@ -229,7 +230,11 @@ public:
                     observed.ip,observed.port,diag.observers);
             }else join_observation::Drop(join_observation::Stun,"drop_stun_response",from.ip,from.port);
         }else if(setupRate_.Allow(from.ip,now,from==path.peer)){
-            path.Receive(from,wire,now,[this](Endpoint to,Span data){return Send(to,data);});
+            path.Receive(from,wire,now,[this,traffic](Endpoint to,Span data){
+                const bool ok=Send(to,data);
+                if(traffic)++(ok?traffic->punchReplies:traffic->punchReplyFailures);
+                return ok;
+            },traffic);
         }else join_observation::Drop(join_observation::Punch,"drop_rate",from.ip,from.port);
     }
     std::string LocalCode() const {

@@ -473,7 +473,6 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             catch(const std::exception&){nj::direct::service.dns.unavailable=true;}
         });
     } catch(const std::system_error&){nj::direct::service.dns.unavailable=true;}
-    const auto directFilter=+[](const sockaddr_in& from,std::span<const std::uint8_t> wire){return nj::network.DirectDatagram(from,wire);};
     try {
         workers.gateway=std::jthread([&](std::stop_token stop){nj::internet::Serve(stop,basePort,internetEnabled,hostBoard,canHost);});
     } catch(const std::system_error&) {
@@ -484,14 +483,14 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     for(;;) {
         if(status_quit::requested.load(std::memory_order_acquire)||windowThread.Ended())break;
         melee_trace::DrainProtected();
-        const auto now=GetTickCount64();
-        limb_record::NetworkBatch wireEvidence(now);
-        if(pin_audit::worker.AuditDue(now))lastReport=0;
-        host_hang::journal.networkBeat.store(now,std::memory_order_relaxed);
-        exitWatch.Refresh(now);
-        nj::network.Before(now);
+        const auto entered=GetTickCount64();
+        limb_record::NetworkBatch wireEvidence(entered);
+        if(pin_audit::worker.AuditDue(entered))lastReport=0;
+        host_hang::journal.networkBeat.store(entered,std::memory_order_relaxed);
+        exitWatch.Refresh(entered);
+        const auto now=nj::network.Before(entered);
         const bool directSocket=nj::network.WantsDirectSocket();
-        udp.DirectFilterForSocket(directSocket?directFilter:nullptr);
+        udp.DirectFilterForSocket(directSocket?nj::FilterDirect:nullptr);
         join_flow::PairingView view;
         const auto nextRole=nj::network.Client()?Role::Join:Role::Host;
         canHost=nextRole==Role::Host;
