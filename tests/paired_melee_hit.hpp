@@ -156,6 +156,14 @@ inline void HostCases(World& world,h::Event e){
         Put(pool+0x44,0.f);
     }
     world.busyWriter=world.badRead=false;
+    {
+        // M047. A helper deals 40 without taking the role or flinching the patient.
+        h::Progress p{};Put(pool+0x40,46);e.serial=2;e.cause=h::Cause::MeasuredMelee;
+        e.melee={};e.amount=40;e.health={46,6};
+        const auto writes=world.protectedWrites;
+        Require(gc::ResolveGuestMelee(e,p,world)==h::Result::Applied&&Health(pool)==6&&
+            p.pairedDebit&&!p.melee.responseEntered&&world.protectedWrites==writes+1,"M047 nonlethal helper");
+    }
     // Saved host clamps M008, M198, M045, M046 and protected no-debit.
     struct ContactCase {int hp;Id serial;};
     for(const auto sample:{ContactCase{60,11},ContactCase{5,17},ContactCase{25,6},ContactCase{6,5},ContactCase{1,18}})
@@ -1171,10 +1179,12 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
         StartHealth(pool,10);
         gc::HealthHook(reinterpret_cast<void*>(pool),4,0,0,0,0);
         Require(FullHealth(pool)==6&&gate::Reaction(Address(controller),hit.incomingEvent)==blocked,
-            "fresh signed and local owners distinguish a guest reaction at six HP");
+            "registered physical owner distinguishes a guest reaction at six HP");
         gc::physicalBlow.Set(prior);Put(hit.incomingEvent+8,mem::Seat(0));
     };
-    strike();check(false,__LINE__);reaction(0,false);reaction(1,false);
+    // A fresh local physical pair still protects its reaction when the peer disagrees.
+    // Waiting for a living correction separately requires a matching host page.
+    strike();check(false,__LINE__);reaction(0,false);reaction(1,true);
     // Exercise the same script callback as a roster poll. A page may arrive
     // before the next death check, including across a short disconnect.
     const auto newCopy=[&]{
@@ -1188,9 +1198,9 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
         Require(row.alive&&guest.BoundGuest(id).peer,"fresh guest binding");
     };
     newCopy();c.Play(0,0);InfectedGrab(c,0);
-    strike();check(false,__LINE__);reaction(1,false);
+    strike();check(true,__LINE__);reaction(1,true);
     newCopy();c.Play(0,0);strike();check(true,__LINE__);
-    InfectedGrab(c,0);check(false,__LINE__);
+    InfectedGrab(c,0);check(true,__LINE__);
     for(unsigned mode=0;mode<5;++mode){
         newCopy();c.Play(0,0);strike();
         if(mode!=0)check(true,__LINE__);
@@ -1216,7 +1226,7 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
     }
     newCopy();c.Play(0,0);
     for(auto page:{Owner::Guest,Owner::Unknown,Owner::Free}){
-        publish(page,true);reaction(0,false);reaction(1,page==Owner::Guest);
+        publish(page,true);reaction(0,false);reaction(1,true);
     }
     publish(Owner::Guest,true);strike();check(true,__LINE__);
     publish(Owner::Unknown,true);check(true,__LINE__);
@@ -1463,10 +1473,17 @@ inline void Run(){
             }
         }
         Put(pool+0x40,10);strike(4);
-        Require(Health(pool)==6&&reaction()==protectedLocal,"only the outside strike skips its reaction");
+        Require(Health(pool)==6&&reaction()==(partner!=0),"only the outside strike skips its reaction");
         strike(20);Require(Health(pool)==(protectedLocal?1:0),"outside hit stops at one, owner finisher kills");
         if(host&&partner){
-            strike(20);Require(Health(pool)==1,"repeated hit cannot spend the last HP");
+            // M188 had eight host no-debits. M192 had a 15 to 1 debit followed by eight more.
+            for(float initial:{1.f,15.f}){
+                StartHealth(pool,initial);
+                if(initial>1)strike(15);
+                const auto writes=sets;
+                for(unsigned n=0;n<8;++n)strike(20);
+                Require(Health(pool)==1&&writes==sets,"M188 and M192 repeated local hits cannot spend the last HP");
+            }
             c.s.NpcAction({});
             Require(FullHealth(pool)==1,"release drops all excess damage");
             const auto pair=[&](unsigned who){

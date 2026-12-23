@@ -120,7 +120,7 @@ struct ReturnLocator {
     std::optional<ClickerEscapeOffset> escape{};
     std::optional<FendOffDraw> fendOff{};
     std::optional<finisher_release::End> finisher{};
-    const char* before{"native action"};
+    const char* before{"unobserved"};
     const char* after{"unobserved"};
 };
 inline double UptimeMs(){return static_cast<double>(GetTickCount64());}
@@ -163,6 +163,8 @@ class Handbacks {
     };
     std::mutex lock_;
     std::vector<ReturnLocator> slots_;
+    struct Acquired {Id scope{},entity{},action{},wire{};mem::Handle handle{};const char* writer{};};
+    Acquired current_{};
     std::array<Record,128> journal_{};
     Id records_{};
     std::atomic<bool> armed_{};
@@ -219,8 +221,9 @@ public:
         armed_.store(!slots_.empty());
     }
     void Take(const Lease& lease){
-        if(!(lease.roles&2)||!Armed())return;
+        if(!(lease.roles&2))return;
         std::lock_guard guard(lock_);
+        current_={lease.scope,lease.enemyId,lease.action,lease.wire,lease.infectedHandle,WriterName(lease.writer)};
         std::erase_if(slots_,[&](auto& s){
             if(s.body!=lease.infected||s.destination==Destination::PlayerStream)return false;
             if(s.destination==Destination::RunnerStream&&s.scope==lease.scope&&s.action==lease.action&&
@@ -231,6 +234,11 @@ public:
     }
     void Arm(ReturnLocator slot,double now=UptimeMs()){
         std::lock_guard guard(lock_);
+        if(slot.wire&&slot.destination==Destination::RunnerAI&&current_.scope==slot.scope&&
+           current_.entity==slot.entity&&current_.handle==slot.handle&&current_.wire>=slot.wire&&
+           current_.action!=slot.action){
+            slot.after=current_.writer;Note(slot,now,"older pair already replaced");return;
+        }
         if(slot.wire&&slot.destination==Destination::RunnerAI)for(const auto& s:slots_){
             if(s.scope==slot.scope&&s.entity==slot.entity&&s.handle==slot.handle&&s.wire>=slot.wire){
                 Note(slot,now,"stale return");return;
@@ -249,7 +257,8 @@ public:
         const double now=UptimeMs();
         std::erase_if(slots_,[&](ReturnLocator& s){
             if(s.body!=body||s.destination==Destination::PlayerStream)return false;
-            if(s.destination==Destination::RunnerAI&&!s.glide.sampled&&s.scope==scope&&s.wire<wire&&
+            s.after="signed root";
+            if(s.destination==Destination::RunnerAI&&!s.glide.sampled&&s.scope==scope&&s.wire<wire&&s.action==stage.action&&
                s.provenance.target==stage.target&&s.entity==entity&&s.handle==handle){
                 s.escape.reset();
                 s.destination=Destination::RunnerStream;s.action=stage.action;s.stage=stage.stage;s.wire=wire;s.provenance=stage;

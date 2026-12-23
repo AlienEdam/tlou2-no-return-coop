@@ -267,6 +267,10 @@ inline void InfectedRelocation(){
         ++r.pair.attacker.handle.generation;Check(!admit(true),"replaced copy generation");--r.pair.attacker.handle.generation;
         Check(admit(true)&&waiting.arrival==100&&o.received.pair==r.pair&&!o.played.lastSignedPlayback,
               "M012 relocated copy retains original deadline without credit");
+        const auto validated=r.pair;
+        ++r.pair.attackerBody;
+        Check(!admit(true)&&waiting.binding.pair==validated&&o.received.pair==validated,
+              "a waiting opening cannot transfer a second time");
     }
     std::puts("PASS r796 M012 same-life infected copy relocation before submission on both seats");
 }

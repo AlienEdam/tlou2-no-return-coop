@@ -2,6 +2,7 @@
 #include "shared_melee.hpp"
 #include "../src/hit_wire.hpp"
 #include "../src/host_hits.hpp"
+#include "../src/host_wounds.hpp"
 #include "../src/encounter_scoreboard.hpp"
 #include "../src/finisher_presentation.hpp"
 #include "../src/lib/run-join/encounter-join/peer_death_melee.hpp"
@@ -12,19 +13,61 @@ struct ContactWorld {
     float hp{};
     bool lost{},blocked{};
     unsigned writes{},reactions{},confirmed{};
+    hit::MeleeApplication meleeApplication{};
     hit::Observation Inspect(const hit::Event&,const hit::Progress& progress){
         if(progress.issued&&lost){lost=false;return {};}
         return {hp>0?hit::Health::Alive:hit::Health::Killed,{12,17,57,77},0,hp,0,writes};
     }
     bool Issue(const hit::Event&,const hit::Observation&,unsigned amount){
         hp=(std::max)(0.f,hp-amount);++writes;
-        hit::Reaction response{};
+        meleeApplication={true,true,true,true,true};
+        auto& response=meleeApplication.reaction;
         for(unsigned i=0;i<2;++i)if(!response.Block(blocked))++reactions;
         return true;
     }
     bool Confirm(const hit::Event&,const hit::Observation&){++confirmed;return true;}
 };
+struct HostCopy {
+    float hp{85};
+    unsigned writes{};
+    standalone::host_wounds::Reading Read(const hit::Event&,hit::Stamp,bool=false){
+        return {standalone::host_wounds::State::Alive,{12,17,57,77},hp,true};
+    }
+    bool Lower(const hit::Event& hit,const standalone::host_wounds::Reading&){
+        ++writes;hp=hit.health.after;return true;
+    }
+};
+// Reverse the host stream independently. Its signed HP is a ceiling on the
+// receiving seat, so a late receipt must not add the same damage a second time.
+inline void HostSequence(bool reverse){
+    namespace hw=standalone::host_wounds;
+    const hit::Scope room{8176543153468222226ULL,4645924501510955881ULL,1,1};
+    const hit::Target life{5454861603677196160ULL,0,14514635994184636453ULL,14514635994184636453ULL};
+    auto owner=std::make_unique<hit::Channel>(hit::Origin::Host),copy=std::make_unique<hit::Channel>(hit::Origin::Host);
+    owner->Pair({});copy->Pair({});owner->Link(room,true,1000);copy->Link(room,false,1000);
+    const auto queue=[&](hit::Target target,float before,float after){
+        return owner->QueueHostWound(room,target,hit::Cause::MeasuredMelee,{before,after},{1,15},1000);
+    };
+    for(unsigned i=1;i<6;++i)Check(queue({3,2,1,4},30,15)==i,"advance independent host serial");
+    Check(queue(life,85,70)==6&&queue(life,55,40)==7&&queue(life,25,10)==8&&queue(life,10,0)==9,
+        "M012 four host contacts");
+    std::vector<std::vector<std::uint8_t>> packets;
+    owner->Flush(1000,[&](hit::Bytes packet){packets.emplace_back(packet.begin(),packet.end());return true;});
+    Check(packets.size()==9,"host wound frames");
+    packets.erase(packets.begin(),packets.begin()+5);
+    if(reverse)std::reverse(packets.begin(),packets.end());
+    HostCopy game;
+    for(unsigned i=0;i<4;++i){
+        const auto now=1001+i;
+        for(int n=0;n<2;++n)Check(copy->Receive(packets[i],now),"duplicated host wound");
+        copy->Drain(now,[&](const hit::Event& e,hit::Progress& p){return hw::Settle(e,p,game);});
+    }
+    Check(copy->applied==4&&game.writes==(reverse?1u:3u)&&game.hp==10&&
+          copy->MeleeJson().find("\"ownerHost\":true")!=std::string::npos,
+          "host terminal contact leaves one death to roster and older ceilings never debit twice");
+}
 inline void Contacts(){
+    HostSequence(false);HostSequence(true);
     namespace fp=standalone::finisher_presentation;
     namespace sc=standalone::scoreboard;
     namespace ej=encounter_join;
@@ -40,8 +83,9 @@ inline void Contacts(){
         const unsigned first=late?6:9;
         for(unsigned i=1;i<first;++i)Check(guest->Queue(scope,{1,1,2,3},1,1000),"advance wire serial");
         for(unsigned i=0;i<3;++i){
-            const float hp=late?45.f-12*i:100.f-30*i,damage=late?12.f:15.f;
-            const auto serial=late&&i==2?guest->QueueWeaponMelee(scope,target,12,1000,{9,{1,2,3,1},{0,0,1,0}}):
+            const float hp=late?(i?33.f:70.f):100.f-30*i,damage=late?12.f:15.f;
+            const auto weapon=late?14373038215927900109ULL:7692253418644183296ULL;
+            const auto serial=(late?i==2:i>0)?guest->QueueWeaponMelee(scope,target,damage,1000,{weapon,{1,2,3,1},{0,0,1,0}}):
                 guest->QueueMeasured(scope,target,hit::Cause::MeasuredMelee,{hp,hp-damage},1000);
             Check(serial==first+i,"saved guest serial");
         }
@@ -51,13 +95,14 @@ inline void Contacts(){
         packets.erase(packets.begin(),packets.begin()+first-1);
         if(reverse)std::reverse(packets.begin(),packets.end());
         for(auto& packet:packets)for(int n=0;n<2;++n)Check(host->Receive(packet,1001),"admit duplicate");
-        ContactWorld world{late?45.f:100.f,true,blocked};
+        ContactWorld world{late?70.f:100.f,true,blocked};
         hit::HostResolver resolver;
         unsigned hostWrites{};
         const auto apply=[&](const hit::Event& e,hit::Progress& p){
             const auto result=resolver.Step(e,p,world);
             if(result==hit::Result::Applied){
                 if(!late){world.hp-=15;++hostWrites;}
+                else if(e.serial==6){Check(world.hp==58,"M227 request 6");world.hp=33;++hostWrites;}
                 else if(e.serial==7){Check(world.hp==21,"M227 before host kill");world.hp=0;++hostWrites;}
             }
             return result;
@@ -70,7 +115,7 @@ inline void Contacts(){
         Check(world.writes==(late?2u:3u)&&host->applied==world.writes&&host->refused==unsigned(late)&&
               world.reactions==(blocked?0:world.writes)&&!world.confirmed,"charge once, reaction permission independent");
         if(!late){Check(world.hp==10&&hostWrites==3,"M012 alternating debits");world.hp=0;++hostWrites;}
-        Check(!world.hp&&hostWrites==(late?1u:4u),"independent final host debit");
+        Check(!world.hp&&hostWrites==(late?2u:4u),"independent final host debit");
         const auto json=host->MeleeJson();
         Check(json.find("\"received\":1001")!=std::string::npos&&json.find("\"issuedAt\":1002")!=std::string::npos&&
               json.find("\"readAt\":1050")!=std::string::npos&&json.find("\"total\":3")!=std::string::npos&&

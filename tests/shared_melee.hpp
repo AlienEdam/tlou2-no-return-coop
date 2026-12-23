@@ -55,7 +55,13 @@ inline void Roots(){
     auto paths=std::make_unique<by::Handbacks>();
     by::ReturnLocator prior{7,43,1,72,99,{9,12},by::Destination::RunnerAI};
     prior.wire=19;prior.before="authored pair";paths->Arm(prior);
-    live.infected=99;live.writer=by::Writer::OwnerStream;paths->Take(live);
+    live.infected=99;live.enemyId=prior.entity;live.infectedHandle=prior.handle;
+    live.writer=by::Writer::OwnerStream;paths->Take(live);
+    paths->Arm(prior);
+    Check(!paths->Armed(),"delayed old return cannot arm after acquisition");
+    by::Handbacks rerouted;rerouted.Arm(prior);
+    rerouted.RouteToStream(7,live.stage,20,prior.entity,prior.handle,prior.body);
+    Check(!rerouted.Armed(),"a different action cannot recycle an earlier origin");
     const auto status=paths->Status();
     Check(!paths->Armed()&&status.find("\"writerBefore\":\"authored pair\",\"writerAfter\":\"signed root\"")!=std::string::npos,
         "new signed owner cancels old return with both writers");
@@ -122,6 +128,18 @@ inline void Priority(){
         ledger.Edge(target,owner,0,4,eg::Stage::End,115,115);
         Check(!ledger.Snapshot()[0].target,"exact owner release");
     }
+    // M047. The release from the entry must not clear the following struggle.
+    const eg::Target held{8410816843716098218ULL,4,8419388689906294947ULL,8419388689906294947ULL};
+    eg::Ledger escape;
+    escape.Edge(held,true,2,145,eg::Stage::Hold,145,145);
+    escape.Edge(held,true,2,145,eg::Stage::End,151,151);
+    escape.Edge(held,true,2,152,eg::Stage::Hold,152,152);
+    escape.Edge(held,true,2,145,eg::Stage::End,151,153);
+    Check(escape.Snapshot()[0].hold,"M047 late entry END cannot free the ongoing struggle");
+    escape.Edge(held,true,2,152,eg::Stage::End,165,165);
+    escape.Edge(held,true,2,166,eg::Stage::Escape,166,166);
+    escape.Edge(held,true,2,166,eg::Stage::End,181,181);
+    Check(!escape.Snapshot()[0].target,"M047 ordinary escape leaves the role free");
     std::puts("PASS r796 M001 inventory waits and M002 M012 M030 M239 M240 ordered winners, release and commitment");
 }
 inline void Continuation(){

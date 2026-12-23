@@ -248,7 +248,9 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
     if(relocation){
         // The existing live proof resolves the roster enemy and the currently leased
         // partner in seat 1. StageActors still arbitrates P1's physical fight.
-        if(!verify(r,arrival))return fail(relocation);
+        const bool movedCopy=relocation==ChangedAttackerBody&&!r.humanTarget;
+        if((movedCopy&&h.copyRelocated)||!verify(r,arrival))return fail(relocation);
+        if(movedCopy)h.copyRelocated=true;
         if(sameEpisode)play.pair=r.pair;
         if(receivedEpisode&&(OnlyDefenderMoved(received.pair,r.pair)||
            (relocation==ChangedAttackerBody&&PairChange(received.pair,r.pair)==ChangedAttackerBody)))received.pair=r.pair;

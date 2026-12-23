@@ -27,7 +27,18 @@ struct Body {
     dog::Token dog{};
     bool operator==(const Body&)const=default;
 };
+// Store successful submissions separately from selections. A later owner
+// can revoke the selection before any native write takes place.
+struct RootReturn {
+    Time scope{},entity{},from{},frame{};
+    unsigned generation{};
+    Time ticket{};
+    const char* before{};
+    const char* after{};
+};
 struct State {
+    std::array<RootReturn,128> handbacks{};
+    Time nextHandback{};
     std::mutex mutex;
     Body body{};
     dog::Pairing canine{};
@@ -76,33 +87,32 @@ struct State {
         observedWriter="unobserved";proposed={};proposedRotation={};proposalFrame=0;lastSubmitted={};
     }
 };
-// Store successful submissions separately from selections. A later owner
-// can revoke the selection before any native write takes place.
-struct RootReturn {
-    Time scope{},entity{},from{},frame{};
-    unsigned generation{};
-    const char* before{};
-    const char* after{};
-};
-inline std::array<RootReturn,128> returns{};
-inline std::mutex returnsLock;
-inline Time returnCount{};
+inline std::array<State,encounter_join::MaxEnemies> slots;
+// Write under the slot's existing lock. No cross-enemy lock on animation workers.
+inline std::atomic<Time> returnCount{};
 inline std::string ReturnStatus(){
-    std::array<RootReturn,128> copy;
-    Time count{};
-    {std::lock_guard lock(returnsLock);copy=returns;count=returnCount;}
+    std::array<RootReturn,128> copy{};
+    const auto count=returnCount.load(),first=count>copy.size()?count-copy.size():0;
+    for(auto& slot:slots){
+        std::unique_lock lock(slot.mutex,std::try_to_lock);
+        if(!lock)continue;
+        for(const auto& row:slot.handbacks)if(row.ticket>first&&row.ticket<=count)
+            copy[(row.ticket-1)%copy.size()]=row;
+    }
     std::ostringstream out;out<<'[';
-    const auto first=count>copy.size()?count-copy.size():0;
+    bool comma=false;
     for(auto i=first;i<count;++i){
         const auto& r=copy[i%copy.size()];
-        if(i!=first)out<<',';
+        if(!r.ticket)continue;
+        if(comma)out<<',';
+        comma=true;
         out<<"{\"scope\":"<<r.scope<<",\"id\":"<<r.entity<<",\"generation\":"<<r.generation
            <<",\"displayedFrame\":"<<r.from<<",\"frame\":"<<r.frame<<",\"writerBefore\":\""<<r.before
            <<"\",\"writerAfter\":\""<<r.after<<"\"}";
     }
     return out.str()+"]";
 }
-inline std::array<State,encounter_join::MaxEnemies> slots;
+
 inline std::array<std::atomic<Body>,encounter_join::MaxEnemies> bodies;
 struct RigBinding { Time rig{},actor{};bool operator==(const RigBinding&)const=default; };
 inline std::array<std::atomic<RigBinding>,encounter_join::MaxEnemies> rigs{};
@@ -325,6 +335,13 @@ inline bool ForRig(Time rig,Body& b,Map& m){
 using Controller=enemy_motion::RootAction(*)(std::uintptr_t,std::uint64_t,std::uint32_t);
 inline std::atomic<Controller> controller{},dogController{};
 inline constexpr char Directing[]="confirmed guest melee pair";
+inline constexpr char ByEnemy[]="bystander enemy";
+inline constexpr char PairedProtection[]="paired melee protection";
+inline constexpr char GrabRoot[]="grab root";
+inline constexpr char VisualOwner[]="visual phase";
+inline constexpr char DefenseOwner[]="defense phase";
+inline constexpr char ParticipantOwner[]="native participant";
+inline constexpr char NativeSigned[]="native signed action";
 inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinaryTiming=nullptr,bool* terminal=nullptr,const char** signedBy=nullptr,bool* timingUnknown=nullptr){
     const auto protect=[&](const char* reason){
         if(signedBy)*signedBy=reason;
@@ -351,25 +368,25 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
     }
     if(pair_direction::GuestRoot(m,now))return protect(Directing);
     if(b.human&&!LegacyHuman(b)&&r97_melee::Owns(m.scope,m.id,now))return protect("human melee ownership");
-    if(bystander::Enemy(m.actor))return protect("bystander enemy");
+    if(bystander::Enemy(m.actor))return protect(ByEnemy);
     if(playback_options::Holds(m.actor,now))return protect("playback hold");
-    if(paired_melee::channel.Protect(m,now))return protect("paired melee protection");
-    if(r97_melee::OwnsGrabRoot(m.scope,m.id,m.actor,m.generation,now))return protect("grab root");
+    if(paired_melee::channel.Protect(m,now))return protect(PairedProtection);
+    if(r97_melee::OwnsGrabRoot(m.scope,m.id,m.actor,m.generation,now))return protect(GrabRoot);
     r97_melee::VisualPhase phase{};
     const auto owns=[&](auto& observer){
         return observer.MayOwn(m.actor)&&observer.Read(false,m.scope,now,phase)&&phase.enemyActor==m.actor&&
             phase.enemyGeneration==m.generation&&phase.hostId==m.peerId&&phase.guestId==m.id;
     };
-    if(owns(r97_melee::visual))return protect("visual phase");
-    if(owns(r97_melee::defense))return protect("defense phase");
+    if(owns(r97_melee::visual))return protect(VisualOwner);
+    if(owns(r97_melee::defense))return protect(DefenseOwner);
     if(const auto physical=readPhysicalAction.load();physical&&physical(m).attached)return Owner::Attached;
     if(!IndependentRootSpace(m.actor))return Owner::Space;
     if(b.dog&&(!enemy_animation::GuestControls(m)||r97_melee::Owns(m.scope,m.id,now)))return Owner::Attached;
     const auto reader=b.dog?dogController.load():controller.load();
     if(!reader)return Owner::Unknown;
     const auto native=reader(m.actor,m.id,m.generation);
-    if(native.reason==enemy_motion::RootAuthority::Participant)return protect("native participant");
-    if(native.reason==enemy_motion::RootAuthority::Signed)return protect("native signed action");
+    if(native.reason==enemy_motion::RootAuthority::Participant)return protect(ParticipantOwner);
+    if(native.reason==enemy_motion::RootAuthority::Signed)return protect(NativeSigned);
     if(native.Unknown())return Owner::Unknown;
     if(b.dog&&native.reason!=enemy_motion::RootAuthority::AI)return Owner::Attached;
     if(thrown_stun::guest.Holds({m.scope,m.actor,m.id,m.generation},OrdinaryFrame()))return Owner::Reaction;
@@ -428,10 +445,10 @@ inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,
     s.timed.CheckChannel(pair_direction::channel.Epoch());
     const bool pair=owner==Owner::Signed&&signedBy&&(signedBy==Directing?
         pair_direction::channel.MayOwn(s.body.key.id):!s.body.human&&(
-        std::string_view(signedBy)=="bystander enemy"||std::string_view(signedBy)=="paired melee protection"||
-        std::string_view(signedBy)=="grab root"||std::string_view(signedBy)=="visual phase"||
-        std::string_view(signedBy)=="defense phase"||std::string_view(signedBy)=="native participant"||
-        std::string_view(signedBy)=="native signed action"));
+        signedBy==ByEnemy||signedBy==PairedProtection||
+        signedBy==GrabRoot||signedBy==VisualOwner||
+        signedBy==DefenseOwner||signedBy==ParticipantOwner||
+        signedBy==NativeSigned));
     if(pair||(!s.body.human&&owner==Owner::Attached))s.timed.PairFrame(frame);
     if(Acquired(owner)||terminal||owner==Owner::Dead)s.returnWriter=nullptr;
     if(terminal||owner==Owner::Dead)s.released={};
@@ -587,8 +604,7 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         s.writtenFrame=frame;s.lastSite=site;s.lastSubmitted=selected.pose;s.lastSubmittedCapture=selected.capture;++s.written;
         if(s.awaitOrdinary){s.firstOrdinaryDraw=frame;s.awaitOrdinary=false;}
         if(s.returnWriter&&s.spatialEpoch==spatialEpoch&&s.render.serial==selection){
-            std::lock_guard history(returnsLock);
-            returns[returnCount++%returns.size()]={b.scope,b.key.id,s.returnFrame,frame,b.generation,
+            s.handbacks[s.nextHandback++%s.handbacks.size()]={b.scope,b.key.id,s.returnFrame,frame,b.generation,++returnCount,
                 s.returnWriter,SiteNames[static_cast<unsigned>(site)]};
             s.returnWriter=nullptr;
         }

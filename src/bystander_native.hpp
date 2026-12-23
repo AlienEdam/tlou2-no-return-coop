@@ -822,8 +822,12 @@ inline bool ReturnBodyAlive(const ReturnLocator& slot){
 inline void ArmReturn(Id scope,const Stage& stage,Id wire,const guest_combat::Actor& actor,std::uintptr_t body,Destination to,const std::optional<Pose>& committed={},float phase=-1.f,Id clip=0,bool clickerEscape=false,Id fendOffThrough=0,const std::optional<finisher_release::End>& finisher={}){
     ReturnLocator slot{scope,stage.action,stage.stage,actor.id,body,actor.handle,to};
     slot.wire=wire;slot.provenance=stage;slot.finisher=finisher;
-    if(const auto prior=drawing.load();prior&&prior->scope==scope&&prior->action==stage.action&&
-       prior->stage.target==stage.target)slot.before=WriterName(prior->writer);
+    if(const auto prior=drawing.load();prior&&prior->scope==scope&&
+       (to==Destination::PlayerStream?
+          ((prior->roles&1)&&prior->copy==body&&prior->copyId==actor.id&&prior->playerHandle==actor.handle):
+          ((prior->roles&2)&&prior->infected==body&&prior->enemyId==actor.id&&prior->infectedHandle==actor.handle)))
+        slot.before=WriterName(prior->writer);
+    else if(!wire&&to==Destination::PlayerStream)slot.before="native action";
     if(clickerEscape&&to==Destination::RunnerAI&&stage.victim==0&&!StandingVictimPair(stage)&&infected_archetype::Clicker(stage.target.spawner))
         slot.escape.emplace();
     if(!ReturnBodyAlive(slot))return;

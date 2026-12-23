@@ -229,7 +229,7 @@ inline void Run(){
     // Exercise the production snapshot encoder, MAC verification, receiver and replay fence.
     nr_enemy::Link link{101,202,3,4,1000,true,true,true};
     e::state.Route(room,true);
-    e::state.Edge(room,enemy,true,1,90,e::Stage::Attack,1000,1000);
+    e::state.Edge(room,enemy,true,1,90,e::Stage::Pair,1000,1000);
     std::vector<std::uint8_t> packet;
     const auto sign=[](e::Bytes b){std::array<std::uint8_t,32> mac{};for(auto c:b)mac[0]^=c;return mac;};
     const auto verify=[&](e::Bytes b,e::Bytes tag){const auto mac=sign(b);return std::equal(tag.begin(),tag.end(),mac.begin());};
@@ -243,6 +243,9 @@ inline void Run(){
     Check(!e::Receive(corrupted,link,room,1050,verify));
     Check(e::Receive(start,link,room,1050,verify));
     Check(e::Suppress(e::state.Find(room,false,90,1051),false,e::Input::Melee,false));
+    const auto committed=e::state.Find(room,false,90,1051);
+    Check(committed.committed&&!committed.hold&&!committed.terminal&&
+          e::Suppress(committed,false,e::Input::Finisher,true));
     Check(!e::state.Find(room,false,90,1300).target);
     Check(e::Receive(packet,link,room,1060,verify)&&e::Receive(start,link,room,1070,verify));
     Check(!e::state.Find(room,false,90,1071).target);
@@ -250,7 +253,7 @@ inline void Run(){
     const auto gates=e::gateJournal.Json();
     for(const auto* reason:{"suppressed","lethal","no published window"})
         Check(gates.find(std::string("\"reason\":\"")+reason+"\"")!=std::string::npos);
-    std::puts("PASS opposing native flinch commits yield in either role during attacks and holds while lethal hits pass");
+    std::puts("PASS opposing native flinches yield in either role and lethal finishers preserve committed pairs");
     std::puts("PASS native finisher gate records the selected move and decision for either attacker");
     std::puts("PASS engaged reaction decisions identify the native gate and matched contact window");
     std::puts("PASS opposing ordinary melee preserves a grab while excluded weapon reactions pass on both seats");

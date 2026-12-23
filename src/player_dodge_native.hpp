@@ -2362,6 +2362,7 @@ struct Waiting {
     bool nativeStartIssued{};
     Id releaseObservedWire{};
     const char* countedWait{};
+    bool copyRelocated{};
 };
 #include "signed_stage_playback.inl"
 // The opening may have played with only the player attached. Keep the ordered
