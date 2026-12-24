@@ -258,7 +258,7 @@ inline const char* __fastcall LocalizeHook(void* table,std::uint64_t id,bool* fo
     else if(setup::enabled&&id==SetupBody)literal=PanelText(setupPanel);
     else if(id==menu::JoinLabel)literal=setup::enabled?"JOIN":"JOIN RUN";
     else if(id==menu::DirectLabel)literal="INVITE";
-    else if(id==menu::CopyLabel)literal=setup::enabled?"HOST":"COPY JOIN CODE";
+    else if(setup::enabled&&id==menu::CopyLabel)literal="HOST";
     else if(id==CopyBody){
         thread_local std::shared_ptr<const std::string> text;
         text=copyMessage.load();literal=text?text->c_str():"";
@@ -438,7 +438,7 @@ inline std::uintptr_t FillAddressBox(void* box,const char* initial,bool copyCode
     __try {
         std::int32_t buttons{};
         if(!native::Read(reinterpret_cast<std::uintptr_t>(box)+0x9c0,buttons)||buttons!=(OneButtonCopy(copyCode)?1:2))return 0;
-        reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::MessageTitle.rva)(box,copyCode?(directDialog==DirectDialog::None||directDialog==DirectDialog::SetupHost?menu::CopyLabel:menu::DirectLabel):menu::JoinLabel);
+        reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::MessageTitle.rva)(box,copyCode?(directDialog==DirectDialog::SetupHost?menu::CopyLabel:menu::DirectLabel):menu::JoinLabel);
         using SetButton=void(__fastcall*)(void*,int,std::uint64_t,std::uint64_t);
         const auto set=reinterpret_cast<SetButton>(native::game+pin::MessageButton.rva);
         set(box,0,0,copyCode?menu::Sid("MENU_OK"):AddressJoinLabel);
@@ -751,6 +751,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
             }
         }
     }
+    if(!setup::enabled&&id==menu::CopyButton)return; // Ignore stale HOST messages in the INVITE menu.
     if(shared.ports.active&&(id==menu::DirectButton||id==menu::JoinButton||id==menu::CopyButton)){
         if(!modal.page)shared.ports.pending=true;
         return;
@@ -784,16 +785,6 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         if(!OpenDirect(DirectDialog::Host,0,"Finding the public endpoint for your invite...",true)){
             std::lock_guard guard(shared.mutex);direct::service.Clear();++shared.menuFaults;
         }
-        return;
-    }
-    if(id==menu::CopyButton) {
-        networkActivity.Begin();
-        if(modal.page||!shared.ready||!shared.menuHooks||native::CurrentScene()!=Scene::Menu)return;
-        const auto snapshot=internet::Current();
-        const bool copied=!snapshot.field.empty()&&native_address::Clipboard{native_address::GameWindow()}.Copy(snapshot.field);
-        const auto text=snapshot.Message(copied);
-        copyMessage.store(std::make_shared<const std::string>(text+"<br><br><br><br>"));
-        if(!OpenAddress(0,0,snapshot.field.c_str(),address_editor::CopyCodeField{snapshot.field,copied}))++shared.menuFaults;
         return;
     }
     if(id==menu::JoinButton) {
