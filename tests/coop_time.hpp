@@ -22,7 +22,7 @@ struct Adapter:hp::ScriptClock {
         auto result=Poll(c,begin,hunt,allowance,0,time,bag,now);
         if(result==hp::Stock)return 0;
         if(result!=hp::Update&&result!=hp::Complete)return result;
-        for(unsigned i=0;i<5;++i)Value(i);
+        for(unsigned i=0;i<6;++i)Value(i);
         return Commit(c,fields,{});
     }
 };

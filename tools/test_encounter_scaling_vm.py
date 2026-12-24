@@ -52,6 +52,14 @@ class Vm:
             if command in (sid("nr-wave-door-check"), sid("nr-wave-anchor-check"),
                            sid("nr-wave-picked-marker"), sid("nr-wave-missing-locator")):
                 return 0
+            if command == sid("nr-wave-clear-begin"):
+                self.clear_list = []
+                return int(bool(getattr(self, "clear", None)))
+            if command == sid("nr-wave-clear-point"):
+                self.clear_list.append(values)
+                return 0
+            if command == sid("nr-wave-clear-pick"):
+                return self.clear(values[0], self.clear_list)
             if command == sid("nr-encounter-row-factor"):
                 if not self.lease: return 0
                 return {0:self.settings[1], 3:self.settings[0], 2:self.settings[5], 1:1}.get(values[0], 0)

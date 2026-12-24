@@ -10,7 +10,19 @@ namespace standalone::dog {
 constexpr std::uint64_t FrameAgeUs=150000;
 using Id=std::uint64_t;
 constexpr Id Armored=0x539142d677506133ULL, Plain=0x61664ab030180e34ULL;
-constexpr bool Recipe(Id spawner){return spawner==Armored||spawner==Plain;}
+// A dog placed by a fight script has no spawner recipe. Its roster key is a
+// hash with this fixed upper part, the same on both PCs.
+constexpr Id NamedTag=0xd06b055ULL<<36,NamedBits=(1ULL<<36)-1;
+constexpr bool Named(Id key){return (key&~NamedBits)==NamedTag&&(key&NamedBits);}
+constexpr Id NamedKey(Id sub,Id id){
+    if(!sub||!id)return 0;
+    Id hash=14695981039346656037ULL;
+    for(const auto word:{sub,id})for(unsigned i=0;i<8;++i)
+        hash=(hash^static_cast<std::uint8_t>(word>>(i*8)))*1099511628211ULL;
+    hash=(hash^(hash>>36))&NamedBits;
+    return NamedTag|(hash?hash:1);
+}
+constexpr bool Recipe(Id spawner){return spawner==Armored||spawner==Plain||Named(spawner);}
 struct Rig {
     unsigned skeleton{},hierarchy{},joints{};
     explicit operator bool()const{return skeleton&&hierarchy&&joints;}
@@ -24,7 +36,7 @@ struct Token {
 };
 struct Job {Id scope{},handle{},move{};unsigned generation{},owner{};Rig rig{};bool accepted{};};
 inline std::array<std::atomic<Job>,128> jobs{};
-inline std::atomic<Id> captures{},sent{},received{},stored{},selected{},applied{},fallback{},refused{},roots{},visible{},rejectedJobs{};
+inline std::atomic<Id> captures{},sent{},received{},stored{},selected{},applied{},fallback{},followed{},refused{},roots{},visible{},rejectedJobs{};
 struct Registration {Id binding{};Token token{};Rig rig{};Id scope{},handle{};unsigned generation{};};
 inline std::array<std::atomic<Registration>,34> registrations{};
 inline Registration ForJob(unsigned slot,Id binding){

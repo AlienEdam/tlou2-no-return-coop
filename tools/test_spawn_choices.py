@@ -44,6 +44,7 @@ class Probe(Vm):
 
 
 events = {sid("nr-wave-"+name) for _, _, group in routes for name, _, _ in group.values()}
+clear_events = {sid("nr-wave-clear-"+name) for name in ("begin", "point", "pick")}
 events.update(sid("nr-wave-"+name) for name in ("picked-marker", "door-check", "anchor-check", "missing-locator"))
 
 
@@ -536,6 +537,27 @@ def decisions(rewritten):
                 assert (sid("nr-wave-anchor-check"), [100, 100, True, 10, 2, 0]) in vm.observed
             cases += 1
     print("PASS stock roll, fallback, doorway retry, missing locator and anchor", cases)
+    # The marker native sees every resolvable marker of this exact list once.
+    for scale, anchor in ((0, 0), (1, 0), (2, 0), (2, 100)):
+        for answer in (0, 104):
+            vm = Probe(0)
+            vm.clear = lambda stock, rows: answer
+            vm.reg[2:5] = [11, 12, 13]
+            vm.arrays[13] = [100, 101, 102, 104]
+            vm.rolled = 102
+            vm.reg[7], vm.reg[9:11] = 1, [14, 4]
+            vm.reg[23:29] = [3, 6, scale, anchor, 13 if scale else 0, 0]
+            vm.reg[32:35] = vm.points[100]
+            assert vm.run(code, 289, 306, 557) == 306
+            calls = [(cmd, args) for cmd, args in vm.commands if cmd in clear_events]
+            if anchor:
+                assert not calls and vm.spawned == [(14, 102, 1)]
+                continue
+            assert calls[0] == (sid("nr-wave-clear-begin"), []) and calls[-1] == (sid("nr-wave-clear-pick"), [102])
+            assert [args for _, args in calls[1:-1]] == [[m, *vm.points[m]] for m in (100, 102, 104)]
+            assert vm.spawned == [(14, answer or 102, 1)]
+            assert [args[3:5] for cmd, args in vm.observed if cmd == sid("nr-wave-picked-marker")] == [[102, answer or 102]]
+    print("PASS clear marker list, one native choice per unanchored row and unchanged anchored rows")
     for paired in (False, True):
         for actor in (0, 98765):
             vm = Probe(0)

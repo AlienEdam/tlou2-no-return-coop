@@ -1380,10 +1380,14 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "recorder_windows.hpp"
 #include "trace_writing.hpp"
 #include "dog_presentation.hpp"
+#include "play2_fixes.hpp"
 int main(int argc,char** argv){
     if(argc==3&&std::string_view(argv[1])=="public-launch")return coop_profile_tests::PublicLaunch(argv[2]);
     // Offline observation suites exercise the recording path explicitly.
     standalone::trace_options::Configure([](auto){return 1;});
+    if(argc==2&&std::string_view(argv[1])=="play2-fixes"){
+        try{play2_tests::Run();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
     if(argc==2&&std::string_view(argv[1])=="dog-presentation"){
         try{dog_tests::Run();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
@@ -2207,6 +2211,7 @@ int main(int argc,char** argv){
     encounter_scaling_tests::Units();
     boss_phase_tests::Run();
     coop_time_tests::Run();
+    play2_tests::Run();
     hunted_routing_tests::Run();
     hunted_settings_tests::Run();
     r228_tests::Run();

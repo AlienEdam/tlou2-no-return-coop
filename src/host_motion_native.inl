@@ -696,6 +696,7 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
     return Owner::Ordinary;
 }
 struct Stamp {Time frame{},us{};};
+inline std::atomic<std::uint64_t> fallsHeld{};
 inline std::atomic<Stamp> presentation{};
 inline bool Acquired(Owner o){return o==Owner::Signed||o==Owner::Reaction||o==Owner::Attached||o==Owner::Physics;}
 // The first native writer or animation job selects the clock for this render.
@@ -1048,7 +1049,14 @@ inline void Frame(std::uint64_t now){
     presentation.store({OrdinaryFrame(),enemy_animation::Micros()});
     for(auto& cell:bodies){
         const auto b=cell.load();
-        if(!b.dog)if(const auto m=Resolve(b))Present(b,*m,now);
+        const auto m=Resolve(b);
+        if(!m)continue;
+        if(!b.dog)Present(b,*m,now);
+        else if(DogFollow(b,*m,OrdinaryFrame()))++dog::followed;
+        nr_enemy::View v{};
+        if(book.TryLocal(b.key.id,v)&&v.key==b.key&&Eligible(v)&&fall_guard::Keep(base,m->actor,
+            [](std::uintptr_t at,auto& value){return nr_enemy::Read(at,value);},
+            [](std::uintptr_t at,float value){return native_join::native::Write(at,value);}))++fallsHeld;
     }
 }
 }

@@ -29,9 +29,9 @@ bool CoopTimeEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
         return true;
     }
     if(cmd==vm::CommitPrep){
-        if(a.size()!=7)return true;
-        inputs.hud=a[6]==1;
-        *out=script.Commit(hp::channel,a.subspan(1,5),inputs);
+        if(a.size()!=8)return true;
+        inputs.hud=a[7]==1;
+        *out=script.Commit(hp::channel,a.subspan(1,6),inputs);
         return true;
     }
     if(cmd==vm::OpenBag||cmd==vm::CloseBag){

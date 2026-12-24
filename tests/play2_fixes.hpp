@@ -1,0 +1,145 @@
+#pragma once
+#include "../src/fall_guard.hpp"
+#include "../src/spawn_distance.hpp"
+#include "../src/dog_release.hpp"
+#include "../src/boss_infected.hpp"
+#include "../src/hunted_adapter.hpp"
+#include <map>
+#include <set>
+
+// Cases recorded in r815 play 2 on December 24.
+namespace play2_tests {
+using Id=std::uint64_t;
+inline void Falls(){
+    namespace fg=standalone::fall_guard;
+    constexpr std::uintptr_t base=0x140000000,actor=0x5000,table=0x9000;
+    std::map<std::uintptr_t,std::uintptr_t> words{{actor,table},{table+fg::UpdateSlot,base+fg::Update}};
+    float timer{};unsigned writes{};
+    const auto read=[&](std::uintptr_t at,auto& out){
+        if constexpr(sizeof(out)==4){if(at!=actor+fg::Timer)return false;out=timer;return true;}
+        else {const auto i=words.find(at);if(i==words.end())return false;out=i->second;return true;}
+    };
+    const auto write=[&](std::uintptr_t at,float v){Check(at==actor+fg::Timer,"only the airborne count is written");timer=v;++writes;return true;};
+    // 123 s was the longest the host outlived its guest copy.
+    bool recovered=false;
+    for(unsigned frame=0;frame<123*30;++frame){
+        timer+=1.f/30;recovered|=timer>fg::Recover;
+        Check(timer<fg::Kill,"a guest copy never reaches the stock fall kill");
+        fg::Keep(base,actor,read,write);
+    }
+    Check(recovered&&writes,"stock may still put the copy back on its mesh");
+    timer=1.9f;writes=0;
+    Check(!fg::Keep(base,actor,read,write)&&!writes,"an ordinary drop is untouched");
+    timer=2.9f;words[table+fg::UpdateSlot]=base+fg::Update+16;
+    Check(!fg::Keep(base,actor,read,write)&&!writes,"another class has no such count");
+    words[table+fg::UpdateSlot]=base+fg::Update;timer=NAN;
+    Check(!fg::Keep(base,actor,read,write)&&!writes&&!fg::Keep(base,0,read,write),"unreadable body");
+}
+inline void Spawns(){
+    namespace sd=standalone::spawn_distance;
+    using P=standalone::evidence::Point;
+    // Six safe markers were 2-6 m from the partner and six about 36 m from both.
+    const P p1{0,0,0,true},p2{33,0,0,true};
+    std::vector<std::pair<Id,P>> markers;
+    for(unsigned i=0;i<6;++i)markers.push_back({100+i,{33.f+2+.8f*i,0,0,true}});
+    for(unsigned i=0;i<6;++i)markers.push_back({200+i,{16.f+i,0,36,true}});
+    int vm{};
+    const auto pick=[&](sd::Choice& c,Id stock,Id now,Id scope=1){
+        if(!c.Begin(&vm,scope,p1,p2))return Id{};
+        for(const auto& [id,at]:markers)c.Add(&vm,id,at);
+        return c.Pick(&vm,stock,now);
+    };
+    sd::Choice c;std::set<Id> used;
+    for(unsigned i=0;i<6;++i){
+        const auto stock=markers[i].first;const auto got=pick(c,stock,1000+i*200);
+        Check(got>=200&&got<206&&used.insert(got).second,"six enemies take six different clear markers");
+    }
+    sd::Choice mixed;used.clear();
+    for(Id stock:{100,200,101,201,102,202}){
+        const auto got=pick(mixed,stock,1000);
+        Check(used.insert(got?got:stock).second,"kept and moved enemies never share while one is free");
+    }
+    sd::Choice kept;Check(!pick(kept,203,1),"a clear stock marker stays");
+    Check(!pick(kept,999,1),"an unlisted fallback stays with stock");
+    const auto all=markers;markers.resize(6);
+    Check(!pick(kept,100,1),"no clear marker keeps the stock choice");
+    markers.assign(all.begin()+6,all.end());
+    Check(!pick(kept,200,1)&&!pick(kept,200,1),"a list already clear is never reordered");
+    markers=all;
+    Check(!kept.Begin(&vm,1,p1,{})&&!kept.Pick(&vm,100,1),"no partner sample changes nothing");
+    Check(kept.Begin(&vm,1,p1,p2),"open");int other{};
+    for(const auto& [id,at]:markers)kept.Add(&other,id,at);
+    Check(!kept.Pick(&vm,100,1),"another script cannot supply markers");
+    Check(kept.Begin(&vm,1,p1,p2),"open");
+    for(unsigned i=0;i<=sd::Capacity;++i)kept.Add(&vm,300+i,{0,0,90,true});
+    Check(!kept.Pick(&vm,300,1),"an overlong list stays with stock");
+}
+inline void BossDogs(){
+    namespace bi=standalone::boss_infected;
+    namespace dog=standalone::dog;
+    constexpr Id grab=3019055930503887968ULL,first=1345268851896123768ULL;
+    constexpr unsigned rig=2282749020u;
+    const auto key=bi::NamedKey(bi::Resort,grab,bi::DogType,bi::DogClass,rig);
+    Check(key&&dog::Named(key)&&dog::Recipe(key)&&key==dog::NamedKey(bi::Resort,grab)&&
+          key!=bi::NamedKey(bi::Resort,first,bi::DogType,bi::DogClass,rig),"each Captain dog has one key on both PCs");
+    Check(!bi::NamedKey(bi::Theater,grab,bi::DogType,bi::DogClass,rig)&&!bi::NamedKey(bi::Resort,grab,bi::DogType,bi::DogClass)&&
+          !bi::NamedKey(bi::Resort,grab,Id{5},bi::DogClass,rig)&&!bi::NamedKey(bi::Resort,0,bi::DogType,bi::DogClass,rig),
+          "only a verified dog of this fight");
+    const auto human=bi::NamedKey(bi::Resort,bi::Captain,Id{5},0x2badd30,7);
+    Check(human&&!dog::Recipe(human)&&!dog::Recipe(0)&&!dog::Recipe(dog::NamedTag),"humans keep their own key");
+    Check(!standalone::wave_spawns::WaveTemplate(key),"a named dog is not a wave recipe");
+    bi::Census census;
+    census.Activate({7,1,2,bi::Resort,6,1,true});
+    Check(census.Accepts(7,bi::DogFamily)&&census.Accepts(7,2)&&!census.Accepts(7,1)&&!census.Accepts(7,0),"Captain room families");
+    census.Draw(7,{grab,30,1361331},10,bi::DogFamily);
+    bi::Row row{};Check(census.Take({7,1,2,bi::Resort,6,1,true},20,row)&&row.body.id==grab,"a drawn dog reaches the script pass");
+    bi::Census theater;theater.Activate({7,1,2,bi::Theater,6,1,true});
+    Check(!theater.Accepts(7,bi::DogFamily),"other fights have no dogs");
+}
+struct FakeActor {Id id{};bool operator==(const FakeActor&)const=default;};
+inline void DogHold(){
+    namespace dr=standalone::dog_release;using dr::Look;
+    dr::Queue<FakeActor> q;unsigned aborts{};Look look=Look::Holding;bool standing=true;
+    const auto run=[&](Id scope,Id now){q.Service(scope,now,[&](const FakeActor&){return look;},[&]{return standing;},
+        [&](const FakeActor&){++aborts;return true;});};
+    q.Note(1,1000,{5});run(1,1016);run(1,1032);
+    Check(aborts==1&&q.released==1,"one hit frees one hold once");
+    look=Look::Free;q.Note(1,2000,{5});run(1,2016);look=Look::Holding;run(1,2032);
+    Check(aborts==1,"a hit before the grab does not cancel a later one");
+    look=Look::Unreadable;q.Note(1,3000,{5});run(1,3016);look=Look::Holding;run(1,3032);
+    Check(aborts==2,"a missed controller read is retried");
+    look=Look::Unreadable;q.Note(1,4000,{5});run(1,4016);look=Look::Holding;run(1,4300);
+    Check(aborts==2,"an expired hit is spent");
+    look=Look::Other;q.Note(1,5000,{5});run(1,5016);look=Look::Holding;run(1,5032);
+    standing=false;q.Note(1,6000,{5});run(1,6016);standing=true;run(1,6032);
+    q.Note(1,7000,{5});run(2,7016);run(1,7032);
+    Check(aborts==2,"other pairs, a downed player and an old encounter keep their action");
+}
+inline void Countdown(){
+    namespace hp=standalone::hunted_prep;
+    const hp::Room room{33,44,55,1,1};
+    const auto frame=[](hp::ScriptClock& vm,hp::Channel& c,bool begin,float time,int bag,Id now){
+        const auto r=vm.Poll(c,begin,30,20,0,time,bag,now);
+        if(r!=hp::Update&&r!=hp::Complete)return 0u;
+        std::array<Id,6> values{};for(unsigned i=0;i<6;++i)values[i]=vm.Value(i);
+        const auto s=vm.Commit(c,values,{});Check(s==hp::Update||s==hp::Complete,"commit");
+        return values[5]?2u:1u;
+    };
+    unsigned writes{},shown{};
+    {
+        hp::Channel c;c.Route(room,true,true,true);hp::ScriptClock vm;
+        for(unsigned i=0;i<=30*32;++i){
+            const auto r=frame(vm,c,!i,10+i/32.f,0,1000+i*31);writes+=r!=0;shown+=r==2;
+        }
+    }
+    Check(writes>=30&&!shown,"thirty timer updates never restart the stock display");
+    hp::Channel c;c.Route(room,true,true,true);hp::ScriptClock vm;std::vector<unsigned> at;
+    for(unsigned i=0;i<=20*32;++i)
+        if(frame(vm,c,!i,10+i/32.f,i>=5*32&&i<9*32,1000+i*31)==2)at.push_back(i/32);
+    Check(at==std::vector<unsigned>{5,9},"the display changes once when a backpack pauses it and once when it resumes");
+}
+inline void Run(){
+    Falls();Spawns();BossDogs();DogHold();Countdown();
+    std::puts("PASS r817 guest falls, clear spawn markers, Captain dogs, dog hold release and one Hunted display");
+}
+}

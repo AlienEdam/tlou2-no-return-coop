@@ -42,6 +42,26 @@ bool ObserveSpawnChoice(std::uint64_t* out,std::span<const std::uint64_t> a,void
         if(p.known&&actor==nj::native::Player(0)&&version==enemies::scopeVersion.load())*out=frame(p);
         return true;
     }
+    if(a[0]==sc::ClearBegin||a[0]==sc::ClearPoint||a[0]==sc::ClearPick){
+        auto& choice=spawn_distance::pending;
+        if(!link.host)return true;
+        if(a[0]==sc::ClearBegin){
+            choice.Cancel();
+            if(a.size()!=1)return true;
+            // The same physical-owner proof as the region test. No sample, no change.
+            spawn_partner::Sample sample{};
+            const auto stamp=spawn_partner::latest.Read(sample);
+            if(!stamp||spawn_partner::CheckSample(sample,GetTickCount64())||!current(sample)||
+               stamp!=spawn_partner::latest.stamp.load())return true;
+            *out=choice.Begin(context,version,enemies::SpawnPosition(nj::native::Player(0)),sample.point);
+        }else if(a[0]==sc::ClearPoint){
+            if(a.size()!=5)return true;
+            std::array<float,3> p{};
+            for(unsigned i=0;i<3;++i)p[i]=encounter_scaling::Float(a[i+2]);
+            choice.Add(context,a[1],evidence::Point::From(p));
+        }else if(a.size()==2)*out=choice.Pick(context,a[1],GetTickCount64());
+        return true;
+    }
     if(a[0]==sc::AvoidPartner){
         if(!link.host)return true;
         *out=sc::Decision(a,context,GetTickCount64(),current,r);

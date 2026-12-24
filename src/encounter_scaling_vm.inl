@@ -77,6 +77,30 @@ inline void Roster(Code c){
     stock=c.Redirect(289);c.Op(Move,22,10);c.Resume(289,stock);
     stock=c.Redirect(298);
     c.Op(Move,39,10);
+    // Every row starts from a marker clear of both players when stock found
+    // one. An anchored group keeps following its doorway below.
+    {
+        const auto anchoredRow=c.JumpTo(If,26);
+        c.Event(spawn_choices::ClearBegin,29);const auto unavailable=c.JumpTo(IfNot,29);
+        c.Op(U16,31);
+        const auto row=c.Pc();c.Op(32,29,31,22);const auto listed=c.JumpTo(IfNot,29);
+        c.Call(Sid("darray-at"),40,{4,31});c.Op(AddImm,31,31,1);
+        c.JumpTo(IfNot,40,row);
+        c.Op(AddImm,41,40,12);c.Op(78,41,41);
+        std::array<unsigned,3> marker{};unsigned kind{};
+        for(auto tag:{7u,5u,4u}){c.Op(U16,42,tag);c.Op(Equal,42,42,41);marker[kind++]=c.JumpTo(If,42);}
+        c.JumpTo(Branch,0,row);for(auto j:marker)c.Here(j);
+        c.Op(81,30,40);
+        std::vector<unsigned> unresolved;
+        c.Point(30,36,unresolved);
+        c.Event(spawn_choices::ClearPoint,46,{30,36,37,38});
+        for(auto j:unresolved)c.Here(j);
+        c.JumpTo(Branch,0,row);
+        c.Here(listed);
+        c.Event(spawn_choices::ClearPick,29,{10});const auto keep=c.JumpTo(IfNot,29);
+        c.Op(Move,10,29);
+        c.Here(keep);c.Here(unavailable);c.Here(anchoredRow);
+    }
     auto vanilla=c.JumpTo(IfNot,27);
     c.Event(es::Continue,29,{27,28,9});
     auto stillPaired=c.JumpTo(If,29);

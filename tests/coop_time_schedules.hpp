@@ -66,7 +66,7 @@ struct Station {
                 open,now,inputs,retry);
             Check(status!=hp::Stock,"a bad input must not return a paired action to stock");
             if(status!=hp::Update&&status!=hp::Complete)return status;
-            std::array<Id,5> values{};
+            std::array<Id,6> values{};
             for(unsigned i=0;i<values.size();++i)
                 if(unsigned(bad)!=unsigned(Fault::Value0)+i)values[i]=vm.Value(i);
             inputs.hud=bad!=Fault::Path&&bad!=Fault::Box;

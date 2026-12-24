@@ -39,9 +39,9 @@ inline unsigned DogClock(dog::Token token,Time actor,Time frame){
         s.canine.Relinquish(us);s.stream.Reset(s.lastSequence);s.render={};return 0;
     }
     if(!last||s.canine.fallbackFrame==frame||!s.sourceGeneration||!s.sourceSkeleton)return 0;
-    return s.canine.Owns(frame)?s.canine.capture:last->captured;
+    return s.canine.Owns(frame)&&!s.canine.rootOnly?s.canine.capture:last->captured;
 }
-inline bool PlaceDog(dog::Token token,Time actor,unsigned capture,Time arrived,Time frame){
+inline bool PlaceDogRoot(dog::Token token,Time actor,unsigned capture,Time arrived,Time frame,bool rootOnly){
     if(!token||token.slot>=slots.size()||!frame||frame!=OrdinaryFrame())return false;
     const auto b=bodies[token.slot].load();
     if(b.dog!=token||!Enabled())return false;
@@ -61,7 +61,7 @@ inline bool PlaceDog(dog::Token token,Time actor,unsigned capture,Time arrived,T
     {
         std::unique_lock lock(s.mutex,std::try_to_lock);
         if(!lock||s.body!=b||s.canine.fallbackFrame==frame||s.canine.claimed==frame)return false;
-        if(s.canine.Owns(frame))return s.canine.capture==capture;
+        if(s.canine.Owns(frame)&&(rootOnly||!s.canine.rootOnly))return s.canine.capture==capture;
         s.canine.claimed=frame;
     }
     const auto current=[&]{
@@ -77,12 +77,31 @@ inline bool PlaceDog(dog::Token token,Time actor,unsigned capture,Time arrived,T
     if(s.body==b&&s.canine.claimed==frame){
         s.canine.claimed=0;
         if(written){
-            s.canine.submitted=frame;s.canine.capture=capture;
+            s.canine.submitted=frame;s.canine.capture=capture;s.canine.rootOnly=rootOnly;
             s.render.frame=frame;s.render.owner=Owner::Ordinary;s.render.choice=choice;s.ordinaryTiming=true;
             s.chosenSource=choice.upper;s.writtenFrame=frame;s.lastSubmitted=choice.pose;s.lastSubmittedCapture=capture;
             s.lastSite=Site::Presenter;s.receiverSkeleton=s.sourceSkeleton;s.guestLook=m->look;++s.written;
         }
     }
-    if(written)++dog::roots;
+    if(written&&!rootOnly)++dog::roots;
     return written;
+}
+inline bool PlaceDog(dog::Token token,Time actor,unsigned capture,Time arrived,Time frame){
+    return PlaceDogRoot(token,actor,capture,arrived,frame,false);
+}
+// An unusable clip must not hand the body to local navigation for a frame.
+// Place the newest host position first. A playable clip still replaces it.
+inline bool DogFollow(const Body& b,const Map& m,Time frame){
+    if(!b.dog||!frame||b.slot>=slots.size())return false;
+    const auto stamp=DogClock(b.dog,m.actor,frame);
+    if(!stamp)return false;
+    Time arrived{};
+    {
+        auto& s=slots[b.slot];std::unique_lock lock(s.mutex,std::try_to_lock);
+        if(!lock||s.body!=b||s.canine.Owns(frame))return false;
+        const auto* last=s.stream.Latest();
+        if(!last||last->captured!=stamp)return false;
+        arrived=last->received;
+    }
+    return PlaceDogRoot(b.dog,m.actor,stamp,arrived,frame,true);
 }

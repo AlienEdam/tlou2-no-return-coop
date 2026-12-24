@@ -1,6 +1,7 @@
 #pragma once
 #include "boss_rooms.hpp"
 #include "wave_identity.hpp"
+#include "dog_jobs.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -23,6 +24,11 @@ constexpr bool SupportedRoom(Id node,Id sub){
     const auto* room=boss_rooms::Find(sub);
     return room&&node==boss_rooms::Boss&&room->node==node;
 }
+// Dogs have no family of their own in the shared animation tables. The census
+// takes this value from the class table. The script pass verifies the type.
+inline constexpr unsigned DogClass=0x2b925b8,DogFamily=0x100;
+inline constexpr Id DogType=Sid("nr-boss-dog");
+constexpr bool HasDogs(Id sub){return sub==Resort;}
 constexpr unsigned Family(Id sub){
     const auto* room=boss_rooms::Find(sub);
     return room?room->family:0;
@@ -88,6 +94,7 @@ constexpr bool MatchesType(const boss_rooms::Role& role,Id archetype){
 constexpr Id NamedKey(Id sub,Id id,Id archetype,unsigned npcClass=0,unsigned skeleton=0){
     const auto* exact=ExactRole(sub,id);
     if(ScriptRoom(sub)&&(!exact||!skeleton||!MatchesType(*exact,archetype)))return 0;
+    if(npcClass==DogClass)return HasDogs(sub)&&archetype==DogType&&skeleton?dog::NamedKey(sub,id):0;
     if(boss_rooms::HasNames(sub,boss_rooms::Identity::HumanName)){
         if(!id||!archetype||!skeleton||(npcClass!=0x2badd30&&npcClass!=0x2b9c020)||
            infected_archetype::FromActor(archetype)!=infected_archetype::Kind::Unknown||
@@ -226,7 +233,8 @@ public:
     Id Enabled()const{return enabled_.load(std::memory_order_acquire);}
     bool Active(Id scope,Id sub)const{return scope&&Enabled()==scope&&sub_.load()==sub;}
     bool Accepts(Id scope,unsigned family)const{
-        return scope&&scope==Enabled()&&family&&family==Family(sub_.load());
+        const auto sub=sub_.load();
+        return scope&&scope==Enabled()&&family&&(family==Family(sub)||(family==DogFamily&&HasDogs(sub)));
     }
     bool UniqueName(Room room,Candidate body)const{
         std::lock_guard guard(mutex_);

@@ -90,7 +90,8 @@ template<class A> bool Bound(const A& a,bool host){
 struct Pairing {
     Id floor{},claimed{},submitted{},fallbackFrame{};
     unsigned capture{};
-    void Relinquish(Id now){floor=(std::max)(floor,now);submitted=0;}
+    bool rootOnly{}; // Placed without a clip. The frame's own clip may still replace it.
+    void Relinquish(Id now){floor=(std::max)(floor,now);submitted=0;rootOnly=false;}
     bool Owns(Id frame)const{return frame&&submitted==frame;}
     host_motion::Choice Select(const host_motion::History& history,Id frame,Id now,unsigned stamp,Id arrived)const{
         using namespace host_motion;
@@ -107,7 +108,7 @@ inline std::string Json(){
     std::ostringstream o;
     o<<"{\"pins\":"<<pins<<",\"capture\":"<<captures<<",\"sent\":"<<sent<<",\"received\":"<<received
      <<",\"stored\":"<<stored<<",\"selected\":"<<selected<<",\"applied\":"<<applied<<",\"fallback\":"<<fallback
-     <<",\"refused\":"<<refused<<",\"submittedRoots\":"<<roots<<",\"visibleRigs\":"<<visible
+     <<",\"followed\":"<<followed<<",\"refused\":"<<refused<<",\"submittedRoots\":"<<roots<<",\"visibleRigs\":"<<visible
      <<",\"rejectedJobs\":"<<rejectedJobs<<",\"first\":[";
     bool comma=false;
     for(unsigned i=0;i<first.size();++i){

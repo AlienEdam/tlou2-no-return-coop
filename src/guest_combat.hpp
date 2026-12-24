@@ -26,6 +26,7 @@
 #include "lethal_contacts.hpp"
 #include "hostage_release.hpp"
 #include "encounter_scoreboard.hpp"
+#include "dog_release.hpp"
 
 namespace standalone::guest_combat {
 using Native=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
@@ -65,6 +66,11 @@ inline Throw originalThrow{};
 inline hits::ReceiptTrace hitReceipts;
 inline hits::Channel channel{hits::Origin::Guest,&hitReceipts};
 namespace captive {inline bool Protected(const Copy&);}
+inline dog_release::Queue<Actor> dogShots;
+inline void NoteDogShot(const hits::Event& e,std::uint64_t id,const hits::Stamp& victim){
+    if(dog::Recipe(e.target.spawner)&&clicker_reaction::Bullet(e.cause)&&id&&victim)
+        dogShots.Note(enemies::scopeVersion.load(),GetTickCount64(),Actor{{victim.entry,victim.generation,0},id});
+}
 inline ProtectedCopies copies{captive::Protected};
 inline std::atomic<bool> activeGuest{},activeHost{},captureLethalContacts{},captureStockProjectile{},captureHostThrow{};
 inline std::atomic<std::uint64_t> hostContacts{},hostContactMisses{},copyContactsBlocked{};
@@ -959,6 +965,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
             if(!p.pairedDebit&&result!=hits::Result::Refused&&p.victim)
                 lethal_contacts::Remember(e,p.victim,enemies::book.Local(e.target.hostId),true);
             if(p.issued&&game.issuedSource)p.source=game.issuedSource;
+            if(result==hits::Result::Applied)NoteDogShot(e,e.target.hostId,p.victim);
             if(runner_trace::Runner(e.target.hostId)&&result!=hits::Result::Retry){
                 runner_trace::Push(runner_trace::Kind::NetworkHit,static_cast<unsigned>(result),
                     e.target.hostId,e.target.guestId,e.serial,{e.amount,static_cast<float>(e.cause)});
@@ -1024,6 +1031,8 @@ inline void Script(void* context,std::uint64_t now,bool held) {
             const auto body=VerifiedDeathBody(native::game,hit.target.guestId,progress.victim);
             lethal_contacts::Remember(hit,progress.victim,enemies::book.Local(hit.target.guestId),false,body);
         }
+        if(result==hits::Result::Applied&&hit.health.after>0&&!progress.wound.rosterOnly)
+            NoteDogShot(hit,hit.target.guestId,progress.victim);
         if(result==hits::Result::Applied&&hit.health.after>0&&progress.victim&&progress.wound.observed&&
            !progress.wound.rosterOnly&&progress.wound.after==hit.health.after){
             const auto& stamp=progress.victim;
@@ -1144,6 +1153,8 @@ inline std::string Status() {
         ",\"healthOnlyAppliedReceipts\":"+std::to_string(healthOnlyReceipts.load())+",\"healthOnlyAlreadySettled\":"+std::to_string(healthOnlySettledReceipts.load())+
         ",\"healthOnlyHistory\":"+channel.HealthReceiptsJson()+",\"bulletHistory\":"+channel.HealthReceiptsJson(true)+
         ",\"hostWoundHistory\":"+host_wounds::channel.ReceiptsJson(hits::Cause::MeasuredBullet)+",\"measuredHitHistory\":"+channel.ReceiptsJson(hits::Cause::MeasuredBullet)+",\"guestNativeHitHistory\":"+NativeHitsJson()+
+        ",\"dogHolds\":{\"partnerShots\":"+std::to_string(dogShots.noted)+",\"released\":"+std::to_string(dogShots.released)+
+            ",\"refused\":"+std::to_string(dogShots.refused)+"},\"fallsHeld\":"+std::to_string(enemies::host_root::fallsHeld.load())+
         ",\"guestMeleeContacts\":"+channel.MeleeJson()+",\"hostMeleeContacts\":"+host_wounds::channel.MeleeJson()+
         ",\"weaponMeleeHistory\":"+channel.ReceiptsJson(hits::Cause::WeaponMelee)+",\"guestWeaponResponses\":"+std::to_string(guestWeaponResponses.load())+
         ",\"guestWeaponQueueMisses\":"+std::to_string(guestWeaponQueueMisses.load())+",\"duplicateMeleeResponsesBlocked\":"+std::to_string(replicaResponsesBlocked.load())+

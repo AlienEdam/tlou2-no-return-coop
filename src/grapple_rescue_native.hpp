@@ -2088,6 +2088,26 @@ inline void GuestCamera(const Script& api,const nr_enemy::Link& link,const Messa
         camera::Frame(p,m,link.host,now,[&](Id actor,Id clip){return api.CurrentPhase(actor,clip);},ready,submit);
     RecordGuestCamera(link,now,p,m,reason);
 }
+// The stock exit is the one a verified rescue uses. It changes no health.
+inline void ReleaseDogHold(Id now){
+    std::optional<Action> held;
+    guest_combat::dogShots.Service(runtimeScope,now,[&](const Actor& dog){
+        using dog_release::Look;
+        held.reset();
+        const auto body=mem::Resolve(dog.handle);
+        const auto player=mem::Seat(0);
+        if(!dog.Matches(body))return Look::Free;
+        const auto action=pd::StageController(dog,body);
+        std::array<mem::Handle,2> roles{};
+        if(!action)return Look::Unreadable;
+        if(!action->instance)return Look::Free;
+        if(!mem::Read(action->instance+0x1108,roles))return Look::Unreadable;
+        if(!SameActor(roles[0],dog.handle)||!SameActor(roles[1],player))return Look::Other;
+        held=action;return Look::Holding;
+    },[]{return VictimStanding();},[&](const Actor& dog){
+        return held&&victim_roots::AbortExact(dog,mem::Resolve(dog.handle),*held,false,+[]{return VictimStanding();});
+    });
+}
 inline void HelperFrame(const Script& api,const nr_enemy::Link& link,Id now){
     const bool hostMode=r97_melee::playerDodges.SupportsHostRescue(runtimeScope);
     const bool localDecision=hostMode&&link.host;
@@ -2312,7 +2332,7 @@ inline void ScriptTick(void* vm,Id now,bool held){
     const auto frame=ordinary_transition::Frame();
     if(frame&&frame==servicedFrame)return;servicedFrame=frame;
     PollSuccessorSamples(api,now);
-    controls.Sample(now);ObserveSavedPartner(now);ObserveExit(now);RetryVictimSolo(api,link);OwnerFrame(api,link,now);HelperFrame(api,link,now);
+    ReleaseDogHold(now);controls.Sample(now);ObserveSavedPartner(now);ObserveExit(now);RetryVictimSolo(api,link);OwnerFrame(api,link,now);HelperFrame(api,link,now);
     if(link.host){
         ServiceHostVoice(link,now,live.grab);
     }else{

@@ -21,6 +21,7 @@
 #include "encounter_scaling.hpp"
 #include "encounter_outcome.hpp"
 #include "spawn_choices.hpp"
+#include "fall_guard.hpp"
 #include "infected_motion_counts.hpp"
 #include "runner_trace.hpp"
 #include "third_party/minhook/include/MinHook.h"

@@ -2,6 +2,7 @@
 #include "wave_trace.hpp"
 #include "session_evidence.hpp"
 #include "spawn_partner.hpp"
+#include "spawn_distance.hpp"
 #include "lib/run-join/encounter-start/start_core.hpp"
 #include <bit>
 #include <sstream>
@@ -17,8 +18,9 @@ inline constexpr Id RootFrame=Sid("nr-wave-root-frame"),RegionTest=Sid("nr-wave-
     Together=Sid("nr-wave-together-test"),Available=Sid("nr-wave-available-test"),
     Sight=Sid("nr-wave-sight-result"),Retry=Sid("nr-wave-retry-region"),Empty=Sid("nr-wave-empty-group"),
     Door=Sid("nr-wave-door-check"),Anchor=Sid("nr-wave-anchor-check"),Pick=Sid("nr-wave-picked-marker"),
-    Missing=Sid("nr-wave-missing-locator");
-inline constexpr std::array Commands{RootFrame,RegionTest,AvoidPartner,Region,Occupied,Together,Available,Sight,Retry,Empty,Door,Anchor,Pick,Missing};
+    Missing=Sid("nr-wave-missing-locator"),
+    ClearBegin=Sid("nr-wave-clear-begin"),ClearPoint=Sid("nr-wave-clear-point"),ClearPick=Sid("nr-wave-clear-pick");
+inline constexpr std::array Commands{RootFrame,RegionTest,AvoidPartner,Region,Occupied,Together,Available,Sight,Retry,Empty,Door,Anchor,Pick,Missing,ClearBegin,ClearPoint,ClearPick};
 inline constexpr std::array Reasons{"unknown","player region","no positions","already used","distance rank","accepted"};
 enum class RegionCheck : unsigned char { None, Player, Locator, Skipped };
 struct Row {

@@ -84,8 +84,8 @@ inline void Departures(nr_enemy::Signer& signer){
             const auto result=vm.Poll(channel,false,3,2,0,float(q)/4,-1,p.now,{.player=false});
             if(q==leave){
                 Check(result==hp::Update,"local continuation needs no remote actor sample");
-                std::array<Id,5> values{};
-                for(unsigned i=0;i<5;++i)values[i]=vm.Value(i);
+                std::array<Id,6> values{};
+                for(unsigned i=0;i<6;++i)values[i]=vm.Value(i);
                 const bool hold=local&&(extra>0||(paidBag&&q<due));
                 if(values[0]!=Id(main)||values[1]!=Id(extra)||values[2]!=Id(hold))
                     std::fprintf(stderr,"bags %u host %d leave %u join %u change %d got %u/%u/%u expected %d/%d/%d\n",
@@ -124,17 +124,17 @@ inline void Departures(nr_enemy::Signer& signer){
         auto& c=host?p.h:p.g;
         auto& vm=host?h:g;
         Check(vm.Poll(c,false,3,2,0,0,0,p.now)==hp::Update&&vm.fields[2],"partner hold pending");
-        std::array<Id,5> values{};
-        for(unsigned i=0;i<=7;++i){
+        std::array<Id,6> values{};
+        for(unsigned i=0;i<=8;++i){
             if(i==cut)c.Route({},false,false,false,hp::Reading::Left);
             if(i==back)c.Route(room,host,true,true);
-            if(i<5)values[i]=vm.Value(i);
-            if(i==5)Check(vm.Commit(c,values,{})==(cut<=5?hp::RetryRead:hp::Update),
+            if(i<6)values[i]=vm.Value(i);
+            if(i==6)Check(vm.Commit(c,values,{})==(cut<=6?hp::RetryRead:hp::Update),
                           "a new route cannot validate a stale shared commit");
         }
         auto retry=[&](float time,bool valid){
             Check(vm.Poll(c,false,3,2,1,time,-1,p.now,{.player=false})==hp::Update,"handoff publication");
-            for(unsigned i=0;i<5;++i)values[i]=vm.Value(i);
+            for(unsigned i=0;i<6;++i)values[i]=vm.Value(i);
             Check(!values[2],"discard the departing bag even without a player sample");
             return vm.Commit(c,values,{.hud=valid});
         };

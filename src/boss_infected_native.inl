@@ -4,6 +4,18 @@ inline auto& bossCensus=boss_infected::census;
 inline bool IndependentRootSpace(std::uintptr_t actor);
 inline bool FreeOpening(const wave_spawns::LocalBody& body,boss_infected::Row& row,std::uint64_t now);
 
+inline unsigned BossFamily(std::uintptr_t actor){
+    bool readable{};std::uintptr_t table{};
+    const auto family=enemy_animation::ReadFamily(actor,readable);
+    if(family||!readable)return family;
+    return native_join::native::Read(actor,table)&&table==base+boss_infected::DogClass?boss_infected::DogFamily:0;
+}
+// The pinned type predicate runs on the script pass only.
+inline bool BossDog(std::uintptr_t actor){
+    std::uintptr_t type{};
+    return dog::pins&&BossFamily(actor)==boss_infected::DogFamily&&native_join::native::Read(actor+0x40,type)&&type&&
+        enemy_ping_stock::retail::IsDog(base,type);
+}
 inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss_infected::Room room,
                                   boss_infected::Row& row,std::uint64_t now){
     const auto& candidate=row.body;
@@ -29,11 +41,15 @@ inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss
     namespace mem=native_join::native;
     const mem::Handle handle{candidate.handle,candidate.generation};
     const auto actor=mem::Resolve(handle);
-    if(!actor||actor==mem::Player(0)||actor==mem::Player(1)||enemy_animation::Family(actor)!=boss_infected::Family(room.sub))
+    const bool canine=actor&&boss_infected::HasDogs(room.sub)&&BossDog(actor);
+    if(!actor||actor==mem::Player(0)||actor==mem::Player(1)||
+       (!canine&&enemy_animation::Family(actor)!=boss_infected::Family(room.sub)))
         return "retired handle or wrong family";
     const wave_spawns::LocalBody body{candidate.id,actor,candidate.generation,candidate.handle};
     wave_spawns::Signature signature{};
-    WaveSignature(body,&signature);
+    if(canine){
+        if(SameWaveBody(body)){signature.npcClass=boss_infected::DogClass;signature.archetype=boss_infected::DogType;}
+    }else WaveSignature(body,&signature);
     if(!signature.npcClass||!signature.archetype)return "signature unavailable";
     if((row.registered||row.verified)&&row.signature!=signature)return "signature changed";
     row.signature=signature;
@@ -56,7 +72,11 @@ inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss
     }else if(assault?!boss_infected::NamedKey(room.sub,candidate.id,signature.archetype):
        !boss_infected::SupportedBody(candidate.id,signature.archetype))
         return "unsupported archetype";
-    if(enemy_death::retail::ReadBound(base,actor,candidate.id,candidate.generation)!=enemy_death::Life::Alive)
+    if(canine){
+        const auto identity=guest_combat::Identify(actor);std::uintptr_t component{};float hp{};
+        if(identity.id!=candidate.id||identity.handle!=handle||
+           !guest_combat::ReadHealth(base,identity,actor,0,component,hp)||hp<=0)return "unconfirmed dog life";
+    }else if(enemy_death::retail::ReadBound(base,actor,candidate.id,candidate.generation)!=enemy_death::Life::Alive)
         return "unconfirmed life";
     const auto resolved=nr_enemy::Adapter(base,context).RootIdentity(candidate.id);
     if(resolved.actor!=actor||resolved.id!=candidate.id||resolved.generation!=candidate.generation)

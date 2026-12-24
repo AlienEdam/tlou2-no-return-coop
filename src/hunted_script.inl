@@ -98,7 +98,7 @@ inline void Preparation(Code c,Edit edit){
     status(prep::Wait);c.JumpTo(If,43,frame);
     // Prepare every argument before the first manager or display write.
     // The commit checks the echoed values and the still-current revision.
-    read(0,30);read(1,31);read(2,32);read(3,37);read(4,36);
+    read(0,30);read(1,31);read(2,32);read(3,37);read(4,36);read(5,26);
     c.Op(U16,27);
     c.Call(Sid("rogue-ui--get-t2r-timer-path"),38,{},false);
     const auto path=c.JumpTo(IfNot,38);
@@ -111,17 +111,18 @@ inline void Preparation(Code c,Edit edit){
     const auto on=c.JumpTo(IfNot,40);
     c.Op(U16,27,1);
     for(auto failed:{path,time,off,on})c.Here(failed);
-    c.Event(CommitPrep,34,{30,31,32,37,36,27});
+    c.Event(CommitPrep,34,{30,31,32,37,36,26,27});
     status(prep::Update);const auto ready=c.JumpTo(If,43);
     status(prep::Resume);const auto local=c.JumpTo(If,43);
     status(prep::Complete);c.JumpTo(IfNot,43,frame);
     c.Here(ready);c.Here(local);
     write(Sid("survival-time-countdown"),30);write(Allowance,31);write(Held,32,true);
+    const auto shown=c.JumpTo(IfNot,26);
     c.Call(ResumeHud,46,{},false);
     c.Sym(37,0xee5e3bfeeee0c4c0ULL);c.Call(Sid("send-event"),46,{37,38,39,40,42});
     const auto noHold=c.JumpTo(IfNot,32);
     c.Call(Sid("hud-message-timer-pause"),46,{36},false);
-    c.Here(noHold);
+    c.Here(noHold);c.Here(shown);
     status(prep::Resume);const auto resume=c.JumpTo(If,43);
     status(prep::Complete);
     const auto ended=c.JumpTo(If,43);
