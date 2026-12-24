@@ -3,6 +3,7 @@
 #include "../src/public_recording.hpp"
 #include "../src/status_writer.hpp"
 #include "../src/exit_receipt.hpp"
+#include "../src/exit_watch.hpp"
 #include "../src/boss_test.hpp"
 #include "../src/crash_report.hpp"
 
@@ -25,6 +26,25 @@ inline int PublicLaunch(const std::filesystem::path& root){
     status_writer::Publication publication;
     exit_receipt::Quit(0);
     if(!publication.Save(status,status,text,GetTickCount64()))return 3;
+    // A public launch has no capture state. The quit notice must still arrive,
+    // while a close request that the game can cancel stays harmless.
+    if(exit_observations::live.load())return 4;
+    const auto window=CreateWindowW(L"STATIC",L"fixture",WS_POPUP,0,0,8,8,nullptr,nullptr,nullptr,nullptr);
+    if(!window)return 5;
+    {
+        status_quit::Watch watch;
+        watch.Refresh(GetTickCount64(),window);
+        if(status_quit::watched.load()!=window||!watch.sent||!watch.queued)return 6;
+        MSG m{};
+        PostMessageW(window,WM_CLOSE,0,0);PeekMessageW(&m,nullptr,0,0,PM_REMOVE);
+        PostQuitMessage(0);
+        const bool peeked=PeekMessageW(&m,nullptr,WM_QUIT,WM_QUIT,PM_NOREMOVE)&&m.message==WM_QUIT;
+        if(!peeked||status_quit::requested.load())return 7;
+        if(!PeekMessageW(&m,nullptr,0,0,PM_REMOVE)||m.message!=WM_QUIT||!status_quit::requested.load())return 8;
+    }
+    if(status_quit::watched.load())return 9;
+    DestroyWindow(window);
+    std::cout<<"PASS r813 removed quit asks for shutdown without recording, close and peek do not\n";
     std::cout<<"PASS r813 offline launch, compact status and exit receipt "<<fs::file_size(status)+sizeof(receipt)<<" bytes\n";
     return 0;
 }
@@ -54,16 +74,27 @@ inline void Run(){
     std::cout<<"PASS r813 "<<rec::Keys.size()<<" independent opt-ins, no INI, alternate excluded, HOST and JOIN by default\n";
     {std::ofstream f(old);f<<"[NoReturnCoop]\nBossTest=6\n[NoReturnStandalone]\nBossTest=4\nJoinFlow=2\nCrashUpload=1\n";}
     const auto original=cr::VersionOf(old);
-    check(original.valid&&original.exists&&read()==old&&boss()==4&&native_join::setup::Enabled(read().c_str()));
-    check(cr::Enabled(read())&&!cr::Configured(read())&&!fs::exists(current)&&cr::VersionOf(old)==original);
+    const auto defaults=[&]{
+        options.Load(read().c_str());
+        return read()==current&&!options.any&&boss()==0&&!cr::Enabled(read())&&native_join::setup::Enabled(read().c_str());
+    };
+    check(original.valid&&original.exists&&defaults()&&!fs::exists(current));
+    {std::ofstream f(old);
+     for(const auto* section:{"[NoReturnCoop]","[NoReturnStandalone]"})
+         f<<section<<"\nTracePlayerMovement=1\nJoinFlow=1\nBossTest=4\nCrashUpload=1\n";}
+    const auto kept=cr::VersionOf(old);
+    {std::ofstream f(current);f<<"[NoReturnCoop]\nTracePlayerMovement=1\n";}
+    options.Load(read().c_str());check(options.any);
+    fs::remove(current);
+    check(defaults()&&cr::VersionOf(old)==kept);
     {std::ofstream f(current);f<<"[NoReturnStandalone]\nBossTest=5\n";}
     check(read()==current&&boss()==0&&!cr::Enabled(read())&&native_join::setup::Enabled(read().c_str()));
     {std::ofstream f(current);f<<"[NoReturnCoop]\nBossTest=2\n";}
-    check(read()==current&&boss()==2&&cr::VersionOf(old)==original);
+    check(read()==current&&boss()==2&&cr::VersionOf(old)==kept);
     fs::remove(old);
     check(boss()==2);
     fs::remove(current);
     check(fs::remove(dir));
-    std::cout<<"PASS r789 INI selection, legacy section, read-only consent, current precedence and missing defaults\n";
+    std::cout<<"PASS r813 only the current INI is read, deleting it restores defaults beside an old profile\n";
 }
 }

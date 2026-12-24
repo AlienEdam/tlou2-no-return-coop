@@ -16,8 +16,9 @@ using Tick=std::uint64_t;
 inline bool enabled{};
 inline bool internetAllowed=true;
 inline const char* OtherMode(){
-    return enabled?"The other player uses the other join mode. Set JoinFlow=1 on both PCs.":
-                   "The other player uses the other join mode. Set JoinFlow=2 on both PCs.";
+    // An older version defaults to the other mode, so a code alone cannot tell
+    // these apart. Matching versions come first.
+    return "The mod versions or join modes may differ, or this code may be old. Install the same version on both PCs, use the same JoinFlow setting, and get a new code.";
 }
 // A cancelled discovery must never publish into a later HOST dialog.
 struct GatewayResult {
