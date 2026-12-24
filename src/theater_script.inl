@@ -54,6 +54,11 @@ inline bool Arrivals(Code c,unsigned phase,const std::vector<Id>& words){
     const auto poll=c.Pc();
     c.Event(theater::Before,25,{21,20,1,24,22});
     const auto skip=c.JumpTo(IfNot,25);
+    // This copy ended on the host first. Ask about the following one.
+    c.Op(U16,26,theater::Next);c.Op(Equal,26,25,26);
+    const auto same=c.JumpTo(IfNot,26);
+    c.Op(AddImm,22,22,1);c.JumpTo(Branch,0,poll);
+    c.Here(same);
     c.Op(U16,26,2);c.Op(Equal,26,25,26);
     const auto proceed=c.JumpTo(IfNot,26);
     c.Call(Sid("wait-one-frame"),46,{});c.JumpTo(Branch,0,poll);
