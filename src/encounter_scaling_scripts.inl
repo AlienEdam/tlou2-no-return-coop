@@ -69,6 +69,14 @@ constexpr Route routes[]{
     {"ss-bloater-king","phase-two","main",0,0,0,0x86efbda662ddbb69,Edit::Entered},
     {"ss-bloater-king","phase-three","main",0,0,0,0x9a584d23eedcebc9,Edit::Entered}
 };
+// A busy publication is neither a multiplier nor a setter refusal.
+// Re-enter at the observation, before any write or stock side effect.
+inline void AwaitBoss(Code c,unsigned at,unsigned result){
+    c.Sym(43,theater::Pending);c.Op(Equal,43,result,43);
+    auto decided=c.JumpTo(IfNot,43);
+    c.Call(Sid("wait-one-frame"),46,{});c.JumpTo(Branch,0,at);
+    c.Here(decided);
+}
 #include "boss_phase_script.inl"
 #include "arcade_script.inl"
 #include "boss_schedule_script.inl"
@@ -142,6 +150,7 @@ inline bool SetupBoss(Code c,unsigned count,Id route,unsigned index=0){
         for(unsigned pc=count-6;pc<count;++pc)c.body.push_back(c.body[pc]);
         c.Here(match);
     }
+    const auto again=c.Pc();
     c.Mode(30);c.Sym(32,route);
     if(garage)c.Sym(36,target);
     const unsigned actor=garage?36:1;
@@ -152,6 +161,7 @@ inline bool SetupBoss(Code c,unsigned count,Id route,unsigned index=0){
         c.Op(U16,37,static_cast<unsigned>(boss_phase::Step::Main));
         c.Event(boss_phase::Command,31,{32,37,30,4,5,33});
     }else c.Event(boss_setup::Setup,31,{32,30,actor,4,5,33});
+    AwaitBoss(c,again,31);
     auto duplicate=c.JumpTo(IfNot,31);
     // Garage already scaled total-health before deriving both phase thresholds.
     if(!garage){c.Op(3,4,4,31);c.Op(3,5,5,31);}
@@ -160,22 +170,30 @@ inline bool SetupBoss(Code c,unsigned count,Id route,unsigned index=0){
     const auto ret=c.Redirect(count-1);
     c.Call(Sid("get-object-max-health"),34,{1});c.Call(Sid("get-object-health"),35,{1});
     if(garage){
+        const auto confirm=c.Pc();
         c.Op(U16,37,static_cast<unsigned>(boss_phase::Step::MainRead));
         c.Event(boss_phase::Command,46,{32,37,4,5,34,35});
+        AwaitBoss(c,confirm,46);
     }
-    // A busy history publisher retries only this pair, never the setter,
+    // A busy publisher retries only this report, never the setter,
     // native health reads, phase confirmation or the multiplier.
     const auto publish=c.Pc();
     c.Event(boss_setup::Readback,46,{32,actor,4,5,34,35});
-    if(garage){
-        const auto done=c.JumpTo(IfNot,46);
-        c.Call(Sid("wait-one-frame"),46,{});c.JumpTo(Branch,0,publish);c.Here(done);
-    }
+    AwaitBoss(c,publish,46);
     c.body.push_back(ret);
     return true;
 }
-inline void Boss(Code c,Edit edit,unsigned count){
-    auto factor=[&]{c.Mode(30);c.Event(es::Boss,31,{30});};
+inline void Boss(Code c,const Route& route,unsigned count){
+    const auto edit=route.edit;
+    using Step=es::RatStep;
+    const bool rat=route.moduleId==Sid("ss-t2r-med-ratking-split");
+    const auto step=edit==Edit::Detached?Step::Detached:edit==Edit::Attacked?Step::Damage:Step::MainDamage;
+    auto factor=[&]{
+        const auto again=c.Pc();c.Mode(30);
+        if(rat){c.Op(U16,37,static_cast<unsigned>(step));c.Event(es::Boss,31,{30,37});}
+        else c.Event(es::Boss,31,{30});
+        AwaitBoss(c,again,31);
+    };
     auto health=[&](unsigned pc,std::initializer_list<unsigned> regs,bool fp){
         auto stock=c.Redirect(pc);factor();if(fp)c.Op(26,31,31);
         for(auto reg:regs)c.Op(fp?7:3,reg,reg,31);
@@ -183,18 +201,19 @@ inline void Boss(Code c,Edit edit,unsigned count){
     };
     switch(edit){
     case Edit::Reset:{
-        auto stock=c.Redirect(count-1);c.Event(es::ResetBoss,46);c.body.push_back(stock);break;
+        auto stock=c.Redirect(count-1);const auto again=c.Pc();
+        c.Event(es::ResetBoss,46);AwaitBoss(c,again,46);c.body.push_back(stock);break;
     }
     case Edit::Health:health(count-7,{4,5},false);break;
     case Edit::Attacked:health(5,{1},true);health(17,{1},true);break;
     case Edit::Inactive:health(5,{1},true);health(12,{1},true);health(23,{7},true);break;
     case Edit::Detached:{
-        auto stock=c.Redirect(count-1);factor();c.Op(U16,32,1);c.Op(30,32,31,32);
+        auto stock=c.Redirect(count-1);const auto again=c.Pc();factor();c.Op(U16,32,1);c.Op(30,32,31,32);
         std::vector<unsigned> skip{c.JumpTo(IfNot,32)};
         c.Sym(33,Sid("npc-superstalker-2"));
         c.Call(Sid("npc-alive?"),32,{33});skip.push_back(c.JumpTo(IfNot,32));
         c.Call(Sid("get-object-max-health"),34,{33});c.Call(Sid("get-object-health"),35,{33});
-        c.Op(U16,36,1);c.Event(es::Secondary,32,{36,34,35});skip.push_back(c.JumpTo(IfNot,32));
+        c.Op(U16,36,1);c.Event(es::Secondary,32,{36,34,35,31});AwaitBoss(c,again,32);skip.push_back(c.JumpTo(IfNot,32));
         // Scale the original floating health before converting to the native
         // integral HP arguments. A wounded secondary retains its health fraction.
         c.Op(26,31,31);c.Op(7,34,34,31);c.Op(7,35,35,31);
@@ -236,7 +255,7 @@ inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Progr
     }else if(const auto sub=BossRoute(route.moduleId);sub&&route.edit==Edit::Health&&sub!=boss_rooms::Rat){
         if(!SetupBoss(c,fn.count,sub,route.index))return false;
     }else{
-        Boss(c,route.edit,fn.count);
+        Boss(c,route,fn.count);
         if(route.edit==Edit::Attacked||route.edit==Edit::Inactive)ScriptBoss(c,route.edit);
     }
     fn.count=c.Pc();out.body.insert(out.body.end(),symbols.begin(),symbols.end());

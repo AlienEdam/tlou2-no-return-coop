@@ -23,7 +23,13 @@ inline bool Arrivals(Code c,unsigned phase,const std::vector<Id>& words){
     if(!phase||phase>2||words.size()!=186||c.body.size()!=10||c.pool.size()!=4||
        c.pool[0]!=TheaterProducer||c.body[8]!=Ins(27,0,0,1))return false;
     const auto start=c.Redirect(7);
-    c.Op(U16,20,phase);c.Event(theater::Open,21,{20});
+    c.Op(U16,20,phase);
+    const auto open=c.Pc();
+    c.Event(theater::Open,21,{20});
+    c.Sym(26,theater::Pending);c.Op(Equal,26,21,26);
+    const auto decided=c.JumpTo(IfNot,26);
+    c.Call(Sid("wait-one-frame"),46,{});c.JumpTo(Branch,0,open);
+    c.Here(decided);
     const auto privateLoop=c.JumpTo(If,21);
     c.Resume(7,start); // original get-symbol result still in r1
     c.Here(privateLoop);
@@ -57,7 +63,19 @@ inline bool Arrivals(Code c,unsigned phase,const std::vector<Id>& words){
     // list. Preserve the original row's path and restore its next index.
     stock=c.Redirect(first+64);
     auto original=c.JumpTo(IfNot,22);auto made=c.JumpTo(If,3);
-    c.Op(U16,26);c.Event(theater::Append,46,{21,20,1,24,22,26});
+    c.Op(U16,26);
+    const auto failed=c.Pc();
+    c.Event(theater::Append,46,{21,20,1,24,22,26});
+    c.Sym(27,theater::Pending);c.Op(Equal,27,46,27);
+    const auto refused=c.JumpTo(IfNot,27);
+    c.Call(Sid("wait-one-frame"),46,{});c.JumpTo(Branch,0,failed);
+    c.Here(refused);
+    // A busy final check made no native call. Reload the source and
+    // constructor at the same index and copy after yielding one frame.
+    c.Op(U16,27,theater::Wait);c.Op(Equal,27,46,27);
+    const auto rejected=c.JumpTo(IfNot,27);
+    c.Call(Sid("wait-one-frame"),46,{});c.JumpTo(Branch,0,first+10);
+    c.Here(rejected);
     c.Here(skip);c.Op(AddImm,1,1,1);c.Op(U16,22);c.JumpTo(Branch,0,first+3);
     c.Here(original);c.Here(made);c.Resume(first+64,stock);
 
@@ -66,7 +84,12 @@ inline bool Arrivals(Code c,unsigned phase,const std::vector<Id>& words){
     stock=c.Redirect(first+84);
     c.Call(Sid("darray-count"),27,{4});c.Op(AddImm,26,26,1);c.Op(Equal,26,26,27);
     c.Op(U16,28);const auto missing=c.JumpTo(IfNot,26);c.Op(Move,28,2);c.Here(missing);
-    c.Event(theater::Append,23,{21,20,1,24,22,28});c.Resume(first+84,stock);
+    const auto append=c.Pc();
+    c.Event(theater::Append,23,{21,20,1,24,22,28});
+    c.Sym(26,theater::Pending);c.Op(Equal,26,23,26);
+    const auto recorded=c.JumpTo(IfNot,26);
+    c.Call(Sid("wait-one-frame"),46,{});c.JumpTo(Branch,0,append);
+    c.Here(recorded);c.Resume(first+84,stock);
 
     // Stock combat setup (89..128) and the complete living/clearance loop
     // (129..155) run once per append. The phase signal at 157 runs only once.

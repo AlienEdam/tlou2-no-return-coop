@@ -15,18 +15,33 @@ constexpr Id Target(Id sub){
     const auto* role=room?room->Setup():nullptr;
     return role?role->source:0;
 }
+// Garage is the Courthouse car park. These health routes do not enroll
+// additional actors in the named roster.
+constexpr Id Court=Sid("t2r-courthouse-carpark"),Rat=Sid("t2r-ratking-fight"),Duo=Sid("t2r-brute-archer-fight");
+constexpr std::array HealthRooms{Theater,Resort,Court,boss_rooms::Arcade,Rat,Duo};
+constexpr bool HealthRoom(Id sub){
+    for(const auto map:HealthRooms)if(sub==map)return true;
+    return false;
+}
+constexpr std::array<Id,2> Managers(Id sub){
+    if(sub==Court)return {Sid("ss-bloater-king")};
+    if(sub==Rat)return {Sid("ss-t2r-med-ratking-fight-lower-phase"),Sid("ss-t2r-med-ratking-split")};
+    if(sub==Duo)return {Sid("ss-archer-brute-fight")};
+    const auto* room=boss_rooms::Find(sub);
+    return room&&room->node==boss_rooms::Boss?room->owners:std::array<Id,2>{};
+}
 struct Key {
     Id host{},guest{},start{},attempt{},sub{};
-    explicit operator bool()const{return host&&guest&&host!=guest&&start&&attempt&&Target(sub);}
+    explicit operator bool()const{return host&&guest&&host!=guest&&start&&attempt&&HealthRoom(sub);}
     bool operator==(const Key&)const=default;
 };
 struct Agreement {
     Key key{};
     Id until{};
     unsigned health{},count{};
-    bool repeats{};
+    bool repeats{},frozen{};
     bool Matches(Key k,Id now)const{
-        return k&&key==k&&now&&now<until&&health&&health<=8&&count&&count<=8;
+        return k&&key==k&&now&&(frozen||now<until)&&health&&health<=8&&count&&count<=8;
     }
 };
 // Published with the signed board start, before the local scene opens. The
@@ -81,7 +96,7 @@ inline void Write(std::ostream& out,const Sample& s){
 inline unsigned Decide(Sample& s,Agreement agreement,bool active,unsigned courtFactor=0){
     s.afterMax=s.maximum;s.afterHp=s.hp;
     if(!s.key||s.route!=s.key.sub||!active)s.result="no matching room";
-    else if(s.target!=Target(s.route)&&!(s.route==boss_rooms::Duo&&s.target==boss_rooms::duo[1].source))s.result="wrong target";
+    else if(!s.target||(s.target!=Target(s.route)&&!(s.route==boss_rooms::Duo&&s.target==boss_rooms::duo[1].source)))s.result="wrong target";
     else if(!s.alive)s.result="not living";
     else if(s.mode!=4)s.result="missing or wrong mode";
     else if(!s.hp||s.hp>s.maximum||s.maximum>INT_MAX)s.result="invalid health";

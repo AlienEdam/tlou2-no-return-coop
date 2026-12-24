@@ -5,10 +5,11 @@ inline void PhaseScript(Code c,const Route& route,unsigned count){
     const bool garage=route.moduleId==Sid("ss-bloater-king");
     const auto& def=garage?boss_phase::Garage:boss_phase::Split;
     auto event=[&](Step step,unsigned dst,std::initializer_list<unsigned> args={}){
-        c.Sym(37,def.room);c.Op(U16,38,static_cast<unsigned>(step));
+        const auto again=c.Pc();c.Sym(37,def.room);c.Op(U16,38,static_cast<unsigned>(step));
         c.Sym(49,boss_phase::Command);c.Op(Move,50,37);c.Op(Move,51,38);
         unsigned next=52;for(auto reg:args)c.Op(Move,next++,reg);
         c.Op(Lookup,47,c.Constant(Sid("send-event")));c.Op(FastCall,dst,47,next-49);
+        AwaitBoss(c,again,dst);
     };
     auto state=[&]{
         c.Sym(39,Sid("self"));c.Call(Sid("get-script-state"),36,{39});

@@ -96,7 +96,8 @@ class Vm:
                 assert values[2:4] == values[4:] == self.life
                 return 0
             if command == sid("nr-boss-factor"):
-                return self.settings[4] if values == [4] else 1
+                assert len(values) == 1 or (len(values) == 2 and 1 <= values[1] <= 6)
+                return self.settings[4] if values[0] == 4 else 1
             if command == sid("nr-boss-phase"):
                 room, step, *args = values
                 assert room in (sid("t2r-ratking-fight"), sid("t2r-courthouse-carpark"))
@@ -113,7 +114,8 @@ class Vm:
                     return 0
                 raise AssertionError(("unexpected phase step", step))
             if command == sid("nr-boss-secondary"):
-                _, maximum, hp = values
+                _, maximum, hp, factor = values
+                assert factor == self.settings[4]
                 if hp <= 0 or maximum == self.target_max:
                     return 0
                 self.target_max = int(maximum*self.settings[4])

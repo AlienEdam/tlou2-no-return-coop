@@ -3,6 +3,7 @@
 // An attempt number fences every asynchronous result, including a late successful
 // handshake after cancellation. Transport pairing alone never authorizes an actor.
 #include <cstdint>
+#include <atomic>
 
 namespace native_join {
 enum class Scene : std::uint8_t { Menu, Loading, Hub, Encounter, Other };
@@ -18,10 +19,15 @@ class Flow {
     std::uint64_t attempt_=0,deadline_=0;
     bool client_=false,paired_=false,peerInRun_=false,actorAllowed_=false;
     bool wasInRun_=false,peerFinished_=false;
-    void Clear() {paired_=peerInRun_=actorAllowed_=wasInRun_=peerFinished_=false;deadline_=0;}
+    // A script may finish a verified fight after losing its peer. Every
+    // attempt transition retires the previous permission before re-use.
+    alignas(8) mutable std::uint64_t surviving_{};
+    void Clear() {std::atomic_ref(surviving_).store(0);paired_=peerInRun_=actorAllowed_=wasInRun_=peerFinished_=false;deadline_=0;}
     Effects End(Failure why,bool notify,bool failed) {
         const bool hadPeer=paired_;
         endedStage_=stage_;++attempt_; Clear(); failure_=why;stage_=failed?Stage::Failed:Stage::Solo;
+        if(endedStage_==Stage::Joined&&!notify&&(why==Failure::Disconnected||why==Failure::None))
+            std::atomic_ref(surviving_).store(attempt_-1);
         return {.unpair=true,.removeActor=true,.sendLeave=notify&&hadPeer,.showFailure=failed};
     }
 public:
@@ -30,6 +36,7 @@ public:
     Stage EndedStage() const {return endedStage_;}
     Failure Error() const {return failure_;}
     std::uint64_t Attempt() const {return attempt_;}
+    std::uint64_t SurvivingAttempt() const {return std::atomic_ref(surviving_).load();}
     bool Client() const {return client_;}
     bool Paired() const {return paired_;}
     bool ActorAllowed() const {return actorAllowed_;}

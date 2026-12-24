@@ -1,20 +1,13 @@
-// Included inside enemies. No script or network work under the plan lock.
-inline bool TheaterCurrent(const nr_enemy::Link& link,std::uint64_t scope,std::uint64_t now){
+// The worker samples the roster. Only the constructor needs a second live check.
+inline bool TheaterCurrent(const nr_enemy::Link& link,std::uint64_t scope,std::uint64_t now,bool& busy){
     if(!scope||!link.Fresh(now)||!theater::installed||!worldActive||native_join::practiceProfile||
        !native_join::shared.actorAllowed||!bossCensus.Active(scope,boss_infected::Theater)||scope!=scopeVersion.load()||
        !encounter_scaling::CanApplyRules())return false;
-    std::uint64_t attempt{};
-    {
-        std::lock_guard guard(native_join::shared.mutex);
-        const auto& seat=native_join::shared;
-        if(!seat.flow.Paired()||seat.resetPending||seat.leavePending||seat.local.scene!=native_join::Scene::Encounter||
-           seat.local.place.start!=link.run||seat.local.place.sub!=boss_infected::Theater||
-           !boss_infected::SupportedRoom(seat.local.place.node,seat.local.place.sub))return false;
-        attempt=seat.flow.Attempt();
-    }
-    const auto a=boss_setup::departure.Read(link.run,attempt,boss_infected::Theater);
-    return a.Matches(a.key,now)&&a.count>1&&a.key.host==link.hostBoot&&a.key.guest==link.joinBoot&&
-           encounter_outcome::journal.OpenForBirths(link.run,boss_infected::Theater,attempt);
+    const boss_setup::Key key{link.hostBoot,link.joinBoot,link.run,native_join::shared.actorAttempt.load(),
+                              boss_infected::Theater};
+    boss_setup::Start start{};
+    if(!boss_setup::entry.Read(start)){busy=true;return false;}
+    return key&&start.key==key&&start.choice.agreed&&start.choice.count>1;
 }
 inline unsigned TheaterFree(std::uint64_t scope){
     bool opening{};const auto free=bossCensus.TheaterFree(scope,opening);
@@ -31,43 +24,45 @@ inline theater::Proof TheaterProof(const nr_enemy::Link& link,std::uint64_t scop
         const auto witness=book.ScriptHost(key,id,link.hostBoot,link.joinBoot,now);
         p.peer=witness==Living?theater::Witness::Live:witness==Closed?theater::Witness::Terminal:theater::Witness::Missing;
     }
-    p.current=TheaterCurrent(link,scope,now);
+    p.current=TheaterCurrent(link,scope,now,p.busy);
     return p;
 }
-inline std::uint64_t TheaterEvent(std::span<const std::uint64_t> a,std::uint64_t now){
-    const auto scope=scopeVersion.load();const auto link=channel.Raw();
+inline std::uint64_t TheaterEvent(std::span<const std::uint64_t> a,std::uint64_t now,native_join::Place place){
+    const auto scope=scopeVersion.load();
+    const auto& seat=native_join::shared;
+    const bool paired=seat.actorAllowed&&!native_join::practiceProfile&&theater::installed;
+    const auto attempt=seat.actorAttempt.load();
+    const bool active=paired&&worldActive&&bossCensus.Active(scope,boss_infected::Theater)&&
+        encounter_scaling::CanApplyRules();
     if(a[0]==theater::Open){
-        if(a.size()!=2||a[1]<1||a[1]>2||!TheaterCurrent(link,scope,now))return 0;
-        return theater::arrivals.With([&](const auto& s){
-            return s.scope==scope&&s.Ready(now)&&s.host==link.host&&
-                s.room==theater::Room{link.hostBoot,link.joinBoot,link.run,link.encounter}?scope:0;
+        if(!paired||a.size()!=2||a[1]<1||a[1]>2)return 0;
+        return theater::arrivals.ScriptOpen(paired,boss_setup::entry,attempt,scope,a[1],now,active,[&](const auto& key){
+            return place.node==boss_rooms::Boss&&place.sub==key.sub&&place.start==key.start;
         });
     }
-    if(a.size()!=(a[0]==theater::Before?6u:7u)||a[2]>2||a[3]>=3||a[5]>theater::MaxRows)
-        return a[0]==theater::Before&&a.size()>=6&&!a[5]?1:0;
+    const bool before=a[0]==theater::Before;
+    if(a.size()!=(before?6u:7u)||a[2]>2||a[3]>=3||a[5]>theater::MaxRows)
+        return before&&a.size()>=6&&!a[5]?1:0;
     const theater::Request r{a[4],unsigned(a[2]),unsigned(a[3]),unsigned(a[5])};
-    if(a[0]==theater::Before){
-        const auto p=TheaterProof(link,scope,r.source,now);
-        return theater::arrivals.With([&](auto& s){return s.Prepare(a[1],r,p,now);});
-    }
-    const auto free=TheaterFree(scope);
-    const bool appended=a[6]&&TheaterCurrent(link,scope,now);
-    return theater::arrivals.With([&](auto& s){return s.Finish(a[1],r,a[6],appended,free,now);});
+    return theater::arrivals.Member(a[1],r,now,before,before?0:a[6],[&](const auto& s){
+        return active&&scope==s.scope&&attempt==s.attempt&&encounter_outcome::journal.BirthsCurrent(s.birthToken);
+    });
 }
 // The script call may yield before c-spawn-npc. The source reservation and
 // live witness must still agree at the actual constructor, even on disconnect.
 inline theater::Ticket TheaterTicket(std::uint64_t source){
     const auto index=theater::Source(source);
     if(index==3)return {};
-    return theater::arrivals.With([&](const auto& s){return s.armed[index];});
+    return theater::arrivals.TicketFor(index);
 }
-inline bool TheaterAllowed(theater::Ticket ticket){
-    const auto link=channel.Raw();const auto now=GetTickCount64();
+inline bool TheaterAllowed(theater::Ticket ticket,const nr_enemy::Link& link){
+    const auto now=GetTickCount64();
     const auto proof=TheaterProof(link,ticket.scope,ticket.row.request.source,now);
-    return theater::arrivals.With([&](const auto& s){
-        return s.room==theater::Room{link.hostBoot,link.joinBoot,link.run,link.encounter}&&
-               s.host==link.host&&s.Allowed(ticket,proof,now);
-    });
+    const theater::Room room{link.hostBoot,link.joinBoot,link.run,link.encounter};
+    std::uint64_t token{};
+    auto verdict=theater::arrivals.Validate(ticket,proof,now,room,link.host,native_join::shared.actorAttempt.load(),token);
+    if(verdict==theater::Construct&&!encounter_outcome::journal.BirthsCurrent(token))verdict=theater::Skip;
+    return theater::arrivals.Constructor(ticket,verdict);
 }
 inline void TheaterReceipt(theater::Ticket ticket,std::uint64_t count,std::uint64_t marker,
                            std::uint64_t process,std::uint64_t id,unsigned generation,bool registered){
@@ -76,5 +71,5 @@ inline void TheaterReceipt(theater::Ticket ticket,std::uint64_t count,std::uint6
     wave_spawns::Signature signature{};
     if(body.id==id&&body.generation==generation)WaveSignature(body,&signature);
     theater::Receipt r{ticket,count,marker,id,signature.archetype,generation,position.x,position.y,position.z,registered};
-    theater::arrivals.With([&](auto& s){s.Constructed(r);});
+    theater::arrivals.Constructed(r);
 }

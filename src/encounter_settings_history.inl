@@ -57,28 +57,36 @@ class EncounterHistory {
         ++c.reads;c.last=now;c.factor=factor;c.input=input;c.result=result;
         if(factor!=1){c.lastScaled=now;c.scaledFactor=factor;c.scaledInput=input;c.scaledResult=result;}
     }
-public:
-    // Zero skips a repeated setter on this exact attempt. One runs stock.
-    unsigned Setup(boss_setup::Sample s,boss_setup::Agreement agreement,bool active,unsigned courtFactor=0){
-        std::lock_guard g(lock_);
-        auto& decision_=decisions_[s.route==boss_rooms::Duo&&s.target==boss_rooms::duo[1].source];
-        if(s.key&&s.key==decision_.key&&s.route==decision_.route&&s.target==decision_.target&&active&&
-           s.slot==decision_.slot&&s.generation==decision_.generation){
-            ++decision_.duplicates;
-            for(auto& prior:setups_)if(prior.tick==decision_.tick&&prior.key==decision_.key&&prior.target==s.target)
-                prior.duplicates=decision_.duplicates;
-            return 0;
-        }
-        const auto result=boss_setup::Decide(s,agreement,active,courtFactor);
-        if(s.decided)decision_=s;
-        auto& saved=setups_[setupCount_++%setups_.size()];saved=s;Attach(saved);
-        return result;
+    // Boss callbacks are serialized by the VM admission below. A stalled
+    // network/status reader must never decide whether a setter runs.
+    struct Notice {
+        enum Kind {SetupCall,Duplicate,After,Factor} kind{};
+        boss_setup::Sample sample{};
+    };
+    std::array<Notice,64> notices_{};
+    std::atomic<unsigned> posted_{},taken_{},lost_{};
+    void Post(Notice::Kind kind,const boss_setup::Sample& sample){
+        const auto n=posted_.load();
+        if(n-taken_.load()>=notices_.size()){++lost_;return;}
+        notices_[n%notices_.size()]={kind,sample};posted_=n+1;
     }
-    void ResetSetup(){std::lock_guard g(lock_);decisions_={};}
-    bool Readback(boss_setup::Key key,Id route,Id target,Id maximum,Id hp,float a,float b,Id now){
-        std::unique_lock g(lock_,std::defer_lock);
-        if(route==boss_rooms::Court){if(!g.try_lock())return false;}
-        else g.lock();
+    void Drain(){
+        const auto end=posted_.load();
+        for(auto n=taken_.load();n!=end;++n){
+            const auto& report=notices_[n%notices_.size()];
+            const auto& sample=report.sample;
+            if(report.kind==Notice::SetupCall){
+                auto& saved=setups_[setupCount_++%setups_.size()];saved=sample;Attach(saved);
+            }else if(report.kind==Notice::Duplicate){
+                for(auto& prior:setups_)if(prior.tick==sample.tick&&prior.key==sample.key&&prior.target==sample.target)
+                    prior.duplicates=sample.duplicates;
+            }else if(report.kind==Notice::After)SaveReadback(sample.key,sample.route,sample.target,sample.afterMax,
+                sample.afterHp,sample.observedMax,sample.observedHp,sample.readAt);
+            else ConsumeLocked(Consumer::Boss,sample.factor,1,sample.factor,sample.tick);
+        }
+        taken_=end;
+    }
+    void SaveReadback(boss_setup::Key key,Id route,Id target,Id maximum,Id hp,float a,float b,Id now){
         for(Id i=0;i<setupCount_&&i<setups_.size();++i){
             auto& s=setups_[(setupCount_-1-i)%setups_.size()];
             if(s.key!=key||s.route!=route||s.target!=target||s.afterMax!=maximum||s.afterHp!=hp)continue;
@@ -88,11 +96,31 @@ public:
             }
             break;
         }
-        return true;
+    }
+public:
+    // Zero skips a repeated setter on this exact attempt. One runs stock.
+    unsigned Setup(boss_setup::Sample s,boss_setup::Agreement agreement,bool active,unsigned courtFactor=0){
+        auto& decision=decisions_[s.route==boss_rooms::Duo&&s.target==boss_rooms::duo[1].source];
+        if(s.key&&s.key==decision.key&&s.route==decision.route&&s.target==decision.target&&active&&
+           s.slot==decision.slot&&s.generation==decision.generation){
+            ++decision.duplicates;Post(Notice::Duplicate,decision);return 0;
+        }
+        const auto result=boss_setup::Decide(s,agreement,active,courtFactor);
+        if(s.decided)decision=s;
+        Post(Notice::SetupCall,s);
+        return result;
+    }
+    void ResetSetup(){decisions_={};}
+    void Readback(boss_setup::Key key,Id route,Id target,Id maximum,Id hp,float a,float b,Id now){
+        boss_setup::Sample s{key,0,route,0,target,0,0,maximum,hp,now,a,b};
+        Post(Notice::After,s);
+    }
+    void BossFactor(unsigned factor,Id now){
+        boss_setup::Sample s{};s.tick=now;s.factor=factor;Post(Notice::Factor,s);
     }
     void Network(EncounterKey key,bool host,bool localCap,bool peerCap,const char* admission,
                  const ExchangeEvidence& exchange,Settings applied,Id expiry,Id now){
-        std::lock_guard g(lock_);
+        std::lock_guard g(lock_);Drain();
         if(!rows_.empty()){
             auto& prior=rows_.back();
             if(key.seq&&!prior.closed&&prior.key.seq==key.seq&&prior.localHost==host&&prior.key.attempt==key.attempt&&prior.key.sub==key.sub&&
@@ -138,8 +166,8 @@ public:
     void Json(std::ostream& out){
         std::deque<SettingsRecord> rows;Id dropped{};
         decltype(setups_) samples;Id count{};
-        {std::lock_guard g(lock_);rows=rows_;dropped=dropped_;samples=setups_;count=setupCount_;}
-        out<<",\"bossRoutes\":[";
+        {std::lock_guard g(lock_);Drain();rows=rows_;dropped=dropped_;samples=setups_;count=setupCount_;}
+        out<<",\"bossNoticeMisses\":"<<lost_.load()<<",\"bossRoutes\":[";
         bool firstRoute=true;
         for(const auto& room:boss_rooms::rooms)if(room.Setup()){
             const auto sub=room.sub;

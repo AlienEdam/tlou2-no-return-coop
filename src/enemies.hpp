@@ -383,7 +383,7 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
         return r97_look::Call(nullptr,original,out,count,argv,context);
     const auto ticket=TheaterTicket(source);
     const bool optional=ticket&&ticket.row.request.copy;
-    if(optional&&!TheaterAllowed(ticket)){*out=0;return out;}
+    if(optional&&!TheaterAllowed(ticket,scope)){*out=0;return out;}
     if(!scope.connected||!scope.enabled){
         // Presence can lapse while a previously requested wave is in flight.
         // The disconnected path bypasses GuestWave and has no host assignment.
@@ -454,14 +454,10 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     }
     // Do not consume a script ordinal on a failed optional allocation. A
     // skipped extra cannot turn a later original into its network identity.
-    const auto type=theater::Source(initial[0]);
-    const bool unpaired=type<3&&theater::arrivals.With([&](const auto& s){
-        return s.scope==version&&s.quarantined[type];
-    });
+    // Originals always use the ordinary roster, even after a refusal.
     const bool tracked=ticket&&!wave&&source==initial[0]&&ticket.scope==version;
     if(optional&&!tracked){*out=0;return out;}
-    if(unpaired&&!optional)return r97_look::Call(nullptr,original,out,count,argv,context);
-    const auto request=tracked?encounter_join::EnemyBook::WaveSpawn{book.PeekNaturalSpawn(initial[0])}:book.NaturalSpawn(initial[0]);
+    const auto request=optional?encounter_join::EnemyBook::WaveSpawn{book.PeekNaturalSpawn(initial[0])}:book.NaturalSpawn(initial[0]);
     if(!scope.host&&wave&&request.key.run){
         if(request.terminal){*out=0;++missingTerminal;return out;}
         if(request.existingId){
@@ -485,7 +481,7 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     const bool claimOffered=placement.impose;
     placement.authoredOnly=authored;
     r97_look::Spawn look;r97_look::Begin(look,LookKey(request.key,scope,version),ordered?&placement:nullptr,!scope.host&&wave?request.hostId:0);
-    if(optional&&!TheaterAllowed(ticket)){
+    if(optional&&!TheaterAllowed(ticket,scope)){
         r97_look::Commit(look,false,0,false);*out=0;return out;
     }
     auto* result=r97_look::Call(&look,original,out,count,argv,context);
@@ -518,9 +514,9 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
         }
         const bool exact=!tracked||(id==ticket.row.id&&identity.id==id&&identity.handle.slot&&identity.handle.generation&&
             request.key.occurrence==ticket.row.ordinal&&enemy_animation::Family(process)==1&&identity.Matches(process));
-        if(id&&exact&&!game.faulted&&book.RecordSpawn(request.key,tracked?0:initial[1],id,wave?encounter_join::WaveSpawnRecipe:0,
-                false,game.Tick(),tracked,0,true,identity.id==id?identity.handle.generation:0,
-                ordered&&scope.host&&assault_director::director.Ordinal(WaveScope(scope)),0,tracked?identity.handle.slot:0)){
+        if(id&&(!optional||exact)&&!game.faulted&&book.RecordSpawn(request.key,optional?0:initial[1],id,wave?encounter_join::WaveSpawnRecipe:0,
+                false,game.Tick(),optional,0,true,identity.id==id?identity.handle.generation:0,
+                ordered&&scope.host&&assault_director::director.Ordinal(WaveScope(scope)),0,optional?identity.handle.slot:0)){
             recordedId=id;
             SpawnEvidence(request.key,id,process,scope.host);
             if(!wave&&identity.id==id&&bossCensus.Enabled()==version&&boss_infected::current.load().sub!=boss_infected::Rattler&&
@@ -531,11 +527,11 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
         }
         if(reserve&&!wave)boss_infected::reservations.Set(version,id,recordedId?
             boss_infected::Registration::Recorded:boss_infected::Registration::Refused);
-        if(tracked)TheaterReceipt(ticket,n,initial[1],process,id,identity.handle.generation,recordedId!=0);
+        if(tracked)TheaterReceipt(ticket,n,initial[1],process,id,identity.handle.generation,exact&&recordedId!=0);
         if(wave&&practice::ActiveRoom())practice::room.Remember(initial[0],process,game.faulted?0:id,base);
     }
     if(tracked&&(!result||!*result||!request.key.run))
-        theater::arrivals.With([&](auto& s){s.Constructed({ticket,n,initial[1]});});
+        theater::arrivals.Constructed({ticket,n,initial[1]});
     if(ordered&&scope.host&&result&&*result){
         const auto s=WaveScope(scope);const auto state=assault_director::director.Current(s);
         if(state&&state->ordinal)waveMembers.Returned(s,state->ordinal,hostSlot,initial[0],VmWaveBody(*result),game.Tick(),

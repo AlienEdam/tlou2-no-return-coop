@@ -1,5 +1,6 @@
 #pragma once
 #include "wave_spawns.hpp"
+#include "boss_entry.hpp"
 #include "arcade_arrivals.hpp"
 #include "boss_phase.hpp"
 #include "boss_schedule.hpp"
@@ -126,12 +127,86 @@ inline constexpr Id HoldoutScope=Sid("nr-holdout-scope"),HoldoutGoal=Sid("nr-hol
 inline constexpr std::array Commands{boss_schedule::Command,arcade::Select,arcade::Gate,arcade::Begin,arcade::Before,arcade::Append,theater::Open,theater::Before,theater::Append,boss_phase::Command,boss_setup::Setup,boss_setup::Readback,HoldoutScope,HoldoutGoal,HoldoutProgress,HoldoutSuccess,HoldoutWait,HoldoutTarget,HoldoutGroup,Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
 inline float Float(Id bits){return std::bit_cast<float>(static_cast<std::uint32_t>(bits));}
 inline HuntedClock clock;
-inline std::mutex clockLock,bossLock;
+inline std::mutex clockLock;
+inline std::atomic<bool> resetClock{};
+inline std::atomic_flag bossEditing{};
 inline boss_phase::Gate phases;
+inline MotionSnapshot<boss_phase::Record> phaseReport;
+struct BossEdit {
+    bool entered{!bossEditing.test_and_set()};
+    ~BossEdit(){if(entered)bossEditing.clear();}
+};
 inline bool huntedWasScaled{};
+inline void ApplyClockReset(){
+    if(resetClock.exchange(false)){clock={};huntedWasScaled=false;}
+}
+enum class RatStep : unsigned {Main=1,Carried,Detached,Split,Damage,MainDamage};
+constexpr Id RatMain=Sid("npc-ratking-bloater-1"),RatCarried=Sid("npc-superstalker-3"),RatDetached=Sid("npc-superstalker-2");
+struct Life {
+    Id slot{},generation{};
+    explicit operator bool()const{return slot&&generation;}
+    bool operator==(const Life&)const=default;
+};
+struct Bodies {Life main{},carried{},detached{};};
 struct Fight {
     unsigned factor{};
     std::array<unsigned,2> scaledMaximum{};
+    boss_setup::Key owner{};
+    Bodies bound{};
+    bool mainVerified{},carriedVerified{};
+    boss_setup::Key retired{};
+    // These are actual stock setter readbacks, tied to the handles seen
+    // before the calls. A split poll or a new body cannot create proof.
+    void Verify(Id target,Life life,Id maximum,Id hp,float seenMaximum,float seenHp){
+        if(owner.sub!=boss_setup::Rat||!life||!maximum||!hp||hp>maximum||
+           seenMaximum!=float(maximum)||seenHp!=float(hp))return;
+        if(target==RatMain&&bound.main==life)mainVerified=true;
+        if(target==RatCarried&&bound.carried==life)carriedVerified=true;
+    }
+    unsigned RatFactor(const boss_setup::Decision& d,Id departed,Bodies b,RatStep step){
+        const bool setup=step==RatStep::Main||step==RatStep::Carried;
+        const bool signedRoom=d.matched&&d.rules.key.sub==boss_setup::Rat;
+        if(signedRoom&&owner!=d.rules.key&&retired!=d.rules.key)*this={};
+        if(owner&&owner.sub==boss_setup::Rat){
+            const auto replaced=[](Life prior,Life now){return prior&&now&&prior!=now;};
+            if(replaced(bound.main,b.main)||replaced(bound.carried,b.carried)||replaced(bound.detached,b.detached)){
+                const auto key=owner;*this={};retired=key;
+            }
+        }
+        if(signedRoom&&!setup&&!owner)return retired==d.rules.key?1:d.rules.health;
+        if(signedRoom&&setup){
+            ForRoom(d);
+            if(step==RatStep::Main&&b.main)bound.main=b.main;
+            if(step==RatStep::Carried&&b.carried)bound.carried=b.carried;
+        }
+        if(!signedRoom){
+            if(!owner||owner.sub!=boss_setup::Rat||!departed||departed!=owner.attempt){
+                if(departed&&departed!=owner.attempt)*this={};
+                return 1;
+            }
+            if(setup||!mainVerified||!carriedVerified||!bound.main||!bound.carried||
+               bound.main.slot==bound.carried.slot||b.main!=bound.main)return 1;
+            // A released passenger can disappear. Transfer its role only
+            // at the detached setter and keep checking that generation.
+            if(step==RatStep::Split&&b.carried!=bound.carried)return 1;
+            // Shared damage needs both operands. Cleanup and the inactive
+            // reset use only the verified main after the other life ends.
+            if(step==RatStep::Damage&&(bound.detached?b.detached!=bound.detached:b.carried!=bound.carried))return 1;
+        }
+        if(step==RatStep::Detached){
+            if(!b.detached||b.detached.slot==b.main.slot)return 1;
+            if(owner&&owner.sub==boss_setup::Rat)bound.detached=b.detached;
+        }
+        return factor?factor:1;
+    }
+    unsigned ForRoom(const boss_setup::Decision& decision){
+        if(!decision.matched)return 1;
+        if(decision.rules.key!=owner){
+            *this={};
+            owner=decision.rules.key;
+        }
+        return Factor(true,decision.rules.health);
+    }
     unsigned Factor(bool boss,unsigned setting){
         if(!boss)return 1;
         if(!factor)factor=setting;
@@ -185,14 +260,8 @@ struct Lease {
     Settings settings{};
     Id until{};
     bool scaleHoldoutGoal{};
-    boss_phase::Attempt attempt{};
-    void Set(Settings s,Id expiry,bool goal=false,boss_phase::Attempt key={}){
-        std::lock_guard g(lock);settings=s;until=expiry;scaleHoldoutGoal=goal;attempt=key;
-    }
-    std::pair<boss_phase::Attempt,unsigned> Phase(Id room,Id now){
-        std::lock_guard g(lock);
-        auto key=attempt;key.room=room;
-        return {key,CanApplyRules()&&now<until?settings.boss:1u};
+    void Set(Settings s,Id expiry,bool goal=false){
+        std::lock_guard g(lock);settings=s;until=expiry;scaleHoldoutGoal=goal;
     }
     Id HoldoutGoal(Id stock,Id now){
         std::lock_guard g(lock);
@@ -286,8 +355,7 @@ inline void Json(std::ostream& out,Id now,Id activeHostScope=0){
        <<",\"HuntedSpawnRate\":"<<s.rate<<",\"HuntedActiveEnemyCap\":"<<s.cap<<",\"BossHealth\":"<<s.boss
        <<",\"cappedGroups\":"<<cappedGroups.load()<<",\"lastCappedRequest\":"<<lastRequested.load()
        <<",\"lastCappedTotal\":"<<lastAllowed.load()<<",\"refusedSchemas\":"<<overlayRefusals.load();
-    boss_phase::Record phase;
-    {std::lock_guard g(bossLock);phase=phases.Latest();}
+    const auto phase=phaseReport.Load();
     out<<",\"bossPhase\":";boss_phase::Write(out,phase);
     RuleFailure firstSchema,lastSchema;
     {std::lock_guard g(failuresLock);firstSchema=firstFailure;lastSchema=lastFailure;}
@@ -304,6 +372,6 @@ inline void Json(std::ostream& out,Id now,Id activeHostScope=0){
             <<",\"baseCap\":"<<a.base<<",\"liveCount\":"<<a.live<<",\"factor\":"<<a.factor
             <<",\"effectiveCap\":"<<a.effective<<",\"usedExtraCapacity\":"<<(a.Extra()?"true":"false")<<'}';
      }out<<']';}
-    CensusJson(out,activeHostScope);hunted.Json(out);history.Json(out);theater::arrivals.Json(out);arcade::arrivals.Json(out);boss_schedule::channel.Json(out);out<<'}';
+    CensusJson(out,activeHostScope);hunted.Json(out);history.Json(out);boss_setup::entry.Json(out);theater::arrivals.Json(out);arcade::arrivals.Json(out);boss_schedule::channel.Json(out);out<<'}';
 }
 }
