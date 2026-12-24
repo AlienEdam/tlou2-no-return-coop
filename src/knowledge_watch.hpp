@@ -38,7 +38,7 @@ struct Watch {
     std::array<Seen,64> seen{};
     std::array<Damage,8> rows{};
     std::atomic<unsigned> kept{};
-    std::atomic<Id> checks{},damaged{},unknown{};
+    std::atomic<Id> checks{},damaged{},unknown{},moving{};
     std::atomic_flag busy{};
     // Read returns false on any unreadable address. Such a pass decides nothing.
     template<class Read> bool Check(Address image,Address actor,Key who,Id now,Read read){
@@ -64,6 +64,8 @@ struct Watch {
         // A memory move during this pass would make a sound slot look wrong.
         if(!read(actor+Component,again)||again!=component||!read(component+Pool,again)||again!=h.storage)return false;
         if(!d.bad){row->good=now;return false;}
+        // Stock points the pool at its new home before it copies the slots there.
+        if(d.bad==d.capacity){++moving;return false;}
         if(!read(d.slotAt,table)||table==wanted)return false;
         row->reported=true;++damaged;
         read(h.occupied,d.occupied);d.copied=read(d.slotAt,d.bytes);
@@ -72,7 +74,7 @@ struct Watch {
         return true;
     }
     void Write(std::ostream& out)const{
-        out<<"{\"checks\":"<<checks<<",\"unknownKind\":"<<unknown<<",\"damaged\":"<<damaged<<",\"rows\":[";
+        out<<"{\"checks\":"<<checks<<",\"unknownKind\":"<<unknown<<",\"moving\":"<<moving<<",\"damaged\":"<<damaged<<",\"rows\":[";
         const unsigned n=kept.load(std::memory_order_acquire);
         for(unsigned i=0;i<n;++i){
             const auto& d=rows[i];

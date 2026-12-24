@@ -76,8 +76,10 @@ inline void Slots(){
     const auto own=std::make_unique<kw::Watch>();auto& w=*own;const kw::Key who{99,237903};
     Check(!w.Check(image,actor,who,1000,read)&&w.checks==1&&!w.damaged,"sound slots");
     Check(!w.Check(image,actor,who,1016,read)&&w.checks==1,"not every frame");
+    const auto sound=slots;for(auto& word:slots)word=0;
+    Check(!w.Check(image,actor,who,1060,read)&&!w.damaged&&w.moving==1,"a move still being copied is not damage");slots=sound;
     slots[18*kw::Stride/8]=0xf382caeb26b77af0ULL;const auto hurt=slots;
-    readable=false;Check(!w.Check(image,actor,who,1100,read)&&!w.damaged,"an unreadable pass decides nothing");readable=true;
+    readable=false;Check(!w.Check(image,actor,who,1120,read)&&!w.damaged,"an unreadable pass decides nothing");readable=true;
     Check(w.Check(image,actor,who,1200,read)&&w.damaged==1&&w.kept==1,"the damage is kept");
     const auto& d=w.rows[0];
     Check(d.slot==18&&d.bad==1&&d.capacity==24&&d.lastGood==1000&&d.tick==1200&&d.occupied==7&&d.copied&&
