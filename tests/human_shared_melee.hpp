@@ -15,10 +15,15 @@ inline Life Occurrence(unsigned n){
     for(auto a:lives)if(a.sample==n)return a;
     throw std::runtime_error("missing human life");
 }
-enum class Read { Wait, Inventory, Returned, Issued, Declined, Physical, Playing, Ready };
+enum class Read { Wait, Inventory, Returned, Issued, Declined, Physical, Playing, Ready, Removed, CopyOnly, TargetOnly };
+// The original proof walks supplied a refusal without a post-call measurement.
+enum class After { Unknown, Selector, Constructor, CopyUnreadable, TargetUnreadable, CopyOnly, TargetOnly, Fault, Positive, Created };
 struct Replay : r195_tests::Observer {
     unsigned sample;
     bool host;
+    After after{};
+    unsigned created{},postReads{};
+    bool preview{};
     explicit Replay(unsigned n,bool onHost=true):sample(n),host(onHost){
         const auto a=Occurrence(n);
         pair.enemy.spawner=a.spawner;pair.enemy.occurrence=static_cast<std::uint16_t>(a.occurrence);
@@ -54,17 +59,39 @@ struct Replay : r195_tests::Observer {
     Result Service(Waiting& h,Id now,Read state,pd::Action observed={}){
         if(!Bind(h,now))return pd::RejectedStage(h);
         auto r=Request(h);
+        r.opensPlacement=h.opensPlacement;
+        if(preview&&h.move.partnerRelative)r.placement=&h.trace.placement;
         const pd::Action action{0x50000+h.move.serial,h.move.name,{},177};
         return pd::PlaySignedStage(played,h,r,[&](const pd::Action& expected){
             ++reads;
             pd::StageSample s{};
             s.rolesVerified=true;
+            constexpr rule::Reading idle{0,0,0,true};
+            s.reads={30,pair.attacker.id,pair.defender.id,idle,idle,idle};
+            const rule::Reading active{action.name,pair.attacker.id,pair.defender.id,true};
+            const bool post=state==Read::Declined&&r.scriptCalled;
+            if(post){
+                ++postReads;
+                if(after==After::Unknown)s.rolesVerified=false;
+                if(after==After::CopyUnreadable)s.reads.copy.valid=false;
+                if(after==After::TargetUnreadable)s.reads.enemy.valid=false;
+            }
+            if(state==Read::CopyOnly||(post&&after==After::CopyOnly)){s.player=action;s.reads.copy=active;}
+            if(state==Read::TargetOnly||(post&&after==After::TargetOnly)){s.enemy=action;s.reads.enemy=active;}
             if(state==Read::Physical)s.decision={rule::Branch::Preserve,"physical fight",pair.enemy.id,{},"target"};
             else if(state==Read::Wait||(expected.instance&&state==Read::Returned))
                 s.decision={rule::Branch::Wait,"unverified reach or readback"};
-            else if(state==Read::Playing||expected.instance){
+            else if(state==Read::Playing||(expected.instance&&state!=Read::Removed)){
                 s.player=s.playing=observed.instance?observed:action;s.decision={rule::Branch::A,"confirmed allocation"};
-            }else s.decision={rule::Branch::C,"controllers clear"};
+                s.reads.copy=active;
+                if(h.move.performers){s.enemy=s.player;s.reads.enemy=active;}
+            }else s.decision=rule::Decide(s.reads,{s.rolesVerified,false,false,true,true});
+            if(r.placement)return pd::PreviewStage(r,played,s,now,[]{
+                standalone::paired_body::Plan plan{};
+                plan.kind=standalone::paired_body::Placement::InPlace;
+                plan.before=plan.target={{1,0,0,1},{0,0,0,1}};plan.infected={{0,0,0,1},{0,0,0,1}};
+                return plan;
+            },[](auto&,auto&,const auto*){return true;});
             return s;
         },[&](pd::Action){
             if(state==Read::Inventory){
@@ -73,9 +100,18 @@ struct Replay : r195_tests::Observer {
             }
             Check(standalone::melee_strike_guard::ClaimStart(&h.nativeStartIssued),"one claim per signed start");
             ++calls;r.acceptedAt=now;
-            if(state==Read::Declined)return standalone::victim_roots::Submission{{},false};
+            if(state==Read::Declined){
+                r.scriptCalled=r.decided=true;
+                r.entered=r.startEvidence.constructorCalled=after==After::Constructor||after==After::Created;
+                r.startEvidence.constructorReturned=after==After::Created;
+                r.startEvidence.scriptFault=after==After::Fault;
+                r.startEvidence.scriptResult=after==After::Positive?1:0;
+                if(r.startEvidence.constructorReturned)++created;
+                return standalone::victim_roots::Submission{{},false};
+            }
+            if(state!=Read::Issued)++created;
             return standalone::victim_roots::Submission{state==Read::Issued?pd::Action{}:action,true};
-        },[&]{return now;},[](const pd::StageSample&){});
+        },[&]{return now;},[](const pd::StageSample&){},[](pd::Replay&,const pd::StageSample&){});
     }
 };
 inline void Cases(){
@@ -227,8 +263,8 @@ inline pd::Move Proof(const pd::Move& original){
     return m;
 }
 struct WalkResult {unsigned calls;bool movedAgain,played;Id arrival;};
-inline WalkResult ProofWalk(bool opening,Id age,bool issued,bool atC){
-    Replay x(2);
+inline WalkResult ProofWalk(bool opening,Id age,bool issued,bool atC,After after=After::Unknown){
+    Replay x(2);x.after=after;x.preview=after!=After::Unknown;
     if(!opening){
         x.Seed(127);Waiting prior{x.Move(128),90};
         Check(x.Service(prior,95,Read::Playing)==Result::AlreadyPlaying,"P128 confirmed before P129");
@@ -248,7 +284,10 @@ inline WalkResult ProofWalk(bool opening,Id age,bool issued,bool atC){
     }
     Waiting proof{Proof(m),now};
     x.Service(proof,now,Read::Ready);
-    return {x.calls,atC&&x.received.pair==x.pair,x.played.lastSignedPlayback==proof.move.serial,proof.arrival};
+    const bool played=x.played.lastSignedPlayback==proof.move.serial;
+    Check(x.created==unsigned(played)&&(!played||(x.played.accepted.instance&&x.played.confirmedPairEnemy==x.played.accepted)),
+          "only a confirmed pair plays and at most one allocation was created");
+    return {x.calls,atC&&x.received.pair==x.pair,played,proof.arrival};
 }
 inline void LateProof(){
     unsigned walks{};
@@ -262,6 +301,104 @@ inline void LateProof(){
         }
     Check(walks==32,"all late proof permutations covered");
     std::puts("PASS r798 B1 32 human opening and P129 proof walks at 115/499/500/501 ms, B/C, inventory and declined starts");
+}
+inline void DeclinedStarts(){
+    for(auto cause:{After::Selector,After::Constructor}){
+        unsigned confirmed{};
+        for(Id age=115;age<=501;++age){
+            const auto row=ProofWalk(false,age,true,false,cause);
+            Check(row.arrival==100&&!row.movedAgain&&row.calls==(age<=500?2u:1u)&&row.played==(age<=500),
+                  "P129 proof must play once through 500 ms and expire at 501");
+            confirmed+=row.played;
+        }
+        Check(confirmed==386,"every millisecond of the remaining window");
+        for(bool opening:{true,false})for(Id age:{115u,499u,500u,501u})
+            for(bool issued:{false,true})for(bool atC:{false,true}){
+                const auto row=ProofWalk(opening,age,issued,atC,cause);
+                const bool ready=!atC&&age<=500;
+                Check(!row.movedAgain&&row.calls==unsigned(issued)+unsigned(ready)&&row.played==ready&&
+                      (atC||row.arrival==100),"a proved refusal changes only the eligible start at B");
+            }
+    }
+    std::puts("PASS r798 B2 P129 selector and null constructor each play 386/386 proofs at 115-500 ms, expire at 501, one transfer");
+}
+inline void RetryMessages(){
+    for(bool anchored:{false,true})for(bool phase:{false,true})for(bool moved:{false,true}){
+        Replay x(2);x.Seed(128);x.after=After::Selector;x.preview=true;
+        Waiting first{x.Move(129),100};
+        if(anchored){
+            first.move.partnerRelative=Proof(first.move).partnerRelative;
+            first.move.partnerRelative->firstPhase=first.move.phase.index;
+            first.move.partnerRelative->proofOf=0;
+        }
+        Check(x.Service(first,145,Read::Declined)==Result::Refused&&first.nativeStartIssued&&x.postReads==1&&
+              x.calls==1&&!x.created&&!x.played.lastSignedPlayback,"decline is final for the original entry");
+        Waiting duplicate{first.move,150};
+        Check(!x.Bind(duplicate,150),"the original message cannot claim its retry");
+        if(moved)++x.pair.attackerBody;
+        auto later=first.move;
+        if(phase)later=r195_tests::Next(later,later.name);
+        else ++later.serial;
+        Waiting retry{later,210};
+        Check(x.Service(retry,210,Read::Inventory)==Result::Wait&&x.calls==1&&retry.arrival==100&&
+              retry.copyRelocated==moved&&!retry.nativeStartIssued,"weapon wait cannot consume the retry or extend its clock");
+        Check(x.Service(retry,215,Read::Declined)==Result::Refused&&x.calls==2&&!x.created,
+              "the one retry can also be refused");
+        auto next=r195_tests::Next(later,later.name);
+        Waiting third{next,250};
+        Check(x.Service(third,250,Read::Ready)==Result::Wait&&third.nativeStartIssued&&x.calls==2&&!x.created&&
+              third.arrival==100&&!x.played.lastSignedPlayback,"a second refusal leaves no third attempt");
+        ++x.pair.attackerBody;
+        Check(!x.Bind(third,260),"a spent retry cannot move");
+    }
+    Replay x(2);x.Seed(128);x.after=After::Constructor;
+    Waiting original{x.Move(129),100};
+    Check(x.Service(original,145,Read::Declined)==Result::Refused,"no action created at A");
+    ++x.pair.attackerBody;
+    Waiting proof{Proof(original.move),200};
+    Check(x.Service(proof,200,Read::Ready)==Result::FreshPhase&&proof.copyRelocated&&proof.arrival==100&&
+          x.calls==2&&x.created==1&&x.played.lastSignedPlayback==proof.move.serial,"proof at B creates exactly one action");
+    auto end=proof.move;end.ended=true;++end.serial;
+    Check(pd::CurrentHumanEnd(x.received,x.scope,end,x.pair)&&x.played.End(x.scope,end,x.pair),"retry has an exact END");
+    x.received.move=end;
+    Check(x.played.Finish(400,[]{return std::optional<pd::Action>{pd::Action{}};},
+          [](pd::Action){return false;})==Result::Natural,"retried action released");
+    auto fresh=x.Move(127);fresh.episode=fresh.serial=end.serial+1;
+    Waiting swing{fresh,700};
+    Check(x.Service(swing,700,Read::Declined)==Result::Refused&&!swing.copyRelocated,"new swing has fresh limits");
+    ++x.pair.attackerBody;++fresh.serial;
+    Waiting again{fresh,1200};
+    Check(x.Service(again,1200,Read::Ready)==Result::Started&&again.arrival==700&&again.copyRelocated&&
+          x.calls==4&&x.created==2,"fresh swing keeps its own retry after release");
+    std::puts("PASS r798 B2 repeats, phases and proof at the same or moved copy, no third attempt, fresh swing after release");
+}
+inline void UncertainStarts(){
+    for(auto after:{After::Unknown,After::CopyUnreadable,After::TargetUnreadable,After::CopyOnly,After::TargetOnly,
+                    After::Fault,After::Positive,After::Created}){
+        Replay x(2);x.Seed(128);x.after=after;
+        Waiting first{x.Move(129),100};
+        Check(x.Service(first,145,Read::Declined)==Result::Refused,"failed or uncertain submission");
+        Waiting proof{Proof(first.move),215};
+        Check(x.Service(proof,215,Read::Ready)==Result::Wait&&x.calls==1&&!x.played.lastSignedPlayback,
+              "an unreadable, matching or ambiguous result is spent even after the controllers clear");
+        Check(x.Service(proof,601,Read::Ready)==Result::Refused&&x.calls==1,"expiry cannot restore a spent request");
+    }
+    for(auto observation:{Read::Returned,Read::Playing,Read::CopyOnly,Read::TargetOnly}){
+        Replay x(2);x.Seed(128);x.after=After::Selector;
+        Waiting first{x.Move(129),100};
+        Check(x.Service(first,145,Read::Declined)==Result::Refused,"retry eligible");
+        Waiting proof{Proof(first.move),215};
+        const auto result=x.Service(proof,215,observation);
+        const bool adopted=observation==Read::Playing;
+        Check(result==(adopted?Result::AlreadyPlaying:Result::Wait)&&x.calls==(observation==Read::Returned?2u:1u),
+              "only exact independent playback or a pending return may own the action");
+        auto repeat=proof.move;++repeat.serial;
+        Waiting removed{repeat,245};
+        const auto calls=x.calls;
+        Check(x.Service(removed,245,Read::Removed)==Result::Wait&&x.calls==calls&&
+              x.played.lastSignedPlayback==(adopted?proof.move.serial:0),"creation or observation survives removal");
+    }
+    std::puts("PASS r798 B2 unknown or occupied controller, script fault, positive result and created then removed action never reissue");
 }
 inline void ActionHistory(){
     Replay x(2);x.Seed(128);
@@ -422,5 +559,5 @@ inline void Priority(){
     }
     std::puts("PASS r798 exact human comparison, phase continuation, tie, unknown order, action and actor turnover");
 }
-inline void Run(){Cases();Boundaries();LateProof();ActionHistory();ProofIdentity();Priority();}
+inline void Run(){Cases();Boundaries();LateProof();DeclinedStarts();RetryMessages();UncertainStarts();ActionHistory();ProofIdentity();Priority();}
 }
