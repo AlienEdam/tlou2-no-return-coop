@@ -77,6 +77,8 @@ struct Options {
         return (*this)(L"TraceEnemyMotion")||(*this)(L"TraceHumanContinuity")||(*this)(L"TraceInfectedContinuity")||
             (*this)(L"TraceHumanMelee")||(*this)(L"TraceHumanStance")||(*this)(L"TraceHumanState");
     }
+    // Paired kills leave through the same file, without the enemy movement.
+    bool MotionFile()const{return Motion()||(*this)(L"TracePairedKills");}
 };
 // Set before worker threads and callbacks are enabled.
 inline Options options;

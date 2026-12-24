@@ -1286,6 +1286,7 @@ void ConfigureRescueCaptures(bool search,bool fit){
 }
 void ConfigureDiagnosticTraces(const wchar_t* ini){
     recording::options.Load(ini);
+    enemy_motion::journal.saving=recording::options.Motion();
     const auto option=[ini](const wchar_t* key){
         if(std::wstring_view(key).starts_with(L"Trace"))return recording::options(key);
         return GetPrivateProfileIntW(coop_profile::Section(ini),key,1,ini)!=0;

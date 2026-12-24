@@ -49,7 +49,8 @@ struct Watch {
         if(now>=next)Refresh(now,GetForegroundWindow());
     }
     void Refresh(ULONGLONG now,HWND window){
-        if(now<next||!exit_observations::live.load())return;
+        // The quit notice matters without recording: it lets the worker say goodbye.
+        if(now<next)return;
         next=now+250;
         DWORD owner{};
         const DWORD tid=GetWindowThreadProcessId(window,&owner);

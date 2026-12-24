@@ -106,5 +106,18 @@ inline void Run(){
           status.find("\"observations\":210000")!=std::string::npos&&status.find("\"queueDrops\":0")!=std::string::npos,
           "dedicated motion journal spans 210000 draws and refuses the retired room");
     std::cout<<"PASS r321 whole encounter motion batches retain 210000 draws across drains and a failed write retries in order\n";
+    motion::Journal quiet;quiet.saving=false;
+    for(unsigned n=1;n<=7;++n){
+        const motion::Room each{17,29,1,n};quiet.SetRoom(each);d.actor.room=each;
+        for(unsigned f=1;f<=20000;++f){
+            d.frame=f;d.us+=16000;quiet.Observe(d);
+            if(f%500==0){quiet.Timing(false,double(f),double(f)+2);quiet.Relocated({d.actor,f,d.us,"test","test",Before,After,After});}
+        }
+        Check(quiet.CurrentRoom()==each,"rooms still open without a file writer");
+    }
+    quiet.SetRoom({});
+    Check(quiet.Waiting()==0&&quiet.Status().find("\"observations\":140000")!=std::string::npos&&
+          quiet.Status().find("\"queueDrops\":0")!=std::string::npos,"no movement rows wait when nothing will save them");
+    std::cout<<"PASS r813 140000 draws across seven rooms leave no queued rows while recording is off\n";
 }
 }

@@ -66,9 +66,9 @@ inline void Codes(){
     address_entry::Attempt entry;entry.port=28771;entry.ticket=4;
     Check(!entry.Accept(3,Wide(code))&&!entry.Accept(4,L"ABC12-34567")&&entry.otherMode,"stale address and legacy hint");
     v::enabled=false;
-    Check(!entry.Submit(4,Wide(code),10)&&entry.TakeInvalid(4,11)&&entry.otherMode&&std::strstr(v::OtherMode(),"JoinFlow=2"),"NR2 paste");
+    Check(!entry.Submit(4,Wide(code),10)&&entry.TakeInvalid(4,11)&&entry.otherMode&&std::strstr(v::OtherMode(),"same version on both PCs"),"NR2 paste");
     v::enabled=true;
-    Check(!entry.Submit(4,L"ABC12-34567",12)&&entry.TakeInvalid(4,13)&&entry.otherMode&&std::strstr(v::OtherMode(),"JoinFlow=1"),"legacy paste");
+    Check(!entry.Submit(4,L"ABC12-34567",12)&&entry.TakeInvalid(4,13)&&entry.otherMode&&std::strstr(v::OtherMode(),"same version on both PCs"),"legacy paste");
     Check(entry.Accept(4,Wide(code))&&entry.invite==both&&!entry.lobbyCode&&!entry.directCode,"use native address entry");
     std::cout<<"PASS r674 one-code order, mapped and local ports, typed address, both paste warnings and malformed inputs\n";
 }

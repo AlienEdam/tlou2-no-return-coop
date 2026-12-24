@@ -580,6 +580,14 @@ public:
         movement_.Edge(active_.pairMotion,found->motion,found->actor,frame,us,event,writer,action,move,live);
         movement_.Sample(active_.pairMotion,found->motion,found->actor,frame,us,live,writer);
     }
+    // Only the file writer empties these batches. Set once at startup, before
+    // any callback: without a writer, keep the live identities and drop the rows.
+    std::atomic<bool> saving{true};
+    size_t Waiting(){
+        std::lock_guard g(lock_);
+        return active_.draws.size()+active_.clocks.size()+active_.relocations.size()+active_.boundaries.size()+
+            active_.writers.size()+active_.glides.size()+active_.pairMotion.size();
+    }
     std::atomic<Id> rosterBusy{},unstableReads{};
     std::array<std::atomic<Id>,2> writerCalls{},writerChanges{},writerMetreSteps{};
     std::atomic<Id> rootLocalMetreSteps{},jobMatrixMetreSteps{};
@@ -713,7 +721,7 @@ public:
            live.occurrence!=a.occurrence||live.guestId!=a.guestId||live.hostId!=a.hostId){++writerInvalid;return;}
         if(a.kind!=Dog&&w.firstFrame==w.lastFrame&&w.lastFrame&&SameMotionLife(live,a))
             movement_.Written(active_.pairMotion,it->second.motion,w,delta);
-        if(quiet)return;
+        if(quiet||!saving.load(std::memory_order_relaxed))return;
         if(active_.writers.size()>=QueueLimit){++writerDrops;return;}
         active_.writers.push_back(w);
     }
@@ -726,9 +734,14 @@ public:
         for(auto& [rig,row]:watched_)movement_.Retire(active_.pairMotion,row.motion,row.actor,row.frame,0,"room closed");
         watched_.clear();for(auto& s:traceRigs_)if(s.current.handle)s.Set({});
         for(auto& bits:rigBits_)bits.store(0,std::memory_order_relaxed);
-        if(room_)active_.boundaries.push_back({room_,false,roomDraws_,roomDrops_,segment_});
+        const bool keep=saving.load(std::memory_order_relaxed);
+        if(!keep)active_.pairMotion.clear();
+        if(room_&&keep)active_.boundaries.push_back({room_,false,roomDraws_,roomDrops_,segment_});
         room_=r;roomDraws_=roomDrops_=0;
-        if(room_)active_.boundaries.push_back({room_,true,0,0,++segment_});
+        if(room_){
+            ++segment_;
+            if(keep)active_.boundaries.push_back({room_,true,0,0,segment_});
+        }
         paired_kill::segment.store(room_?segment_:0);
     }
     Room CurrentRoom(){std::lock_guard g(lock_);return room_;}
@@ -737,7 +750,7 @@ public:
         const auto sent=Micros(echo),at=Micros(arrival);
         if(!sent||!at)return;
         std::lock_guard g(lock_);
-        if(!room_)return;
+        if(!room_||!saving.load(std::memory_order_relaxed))return;
         if(active_.clocks.size()>=QueueLimit){++dropped_;return;}
         active_.clocks.push_back({room_,sent,at,hostReceive,segment_});
     }
@@ -761,7 +774,8 @@ public:
             }
             Watch(d);
             ++observed_;++roomDraws_;
-            if(active_.draws.size()>=QueueLimit){
+            if(!saving.load(std::memory_order_relaxed))active_.pairMotion.clear();
+            else if(active_.draws.size()>=QueueLimit){
                 ++dropped_;++roomDrops_;
                 if(d.actor.kind==Human&&!d.actor.host&&d.alive&&continuity::enabled)++continuity::drops;
             }
@@ -778,7 +792,7 @@ public:
         if(!event.actor.room||!event.actor.generation||!event.frame)return;
         std::unique_lock guard(lock_,std::try_to_lock);
         if(!guard||active_.glides.size()>=QueueLimit){++writerDrops;return;}
-        if(event.actor.room==room_)active_.glides.emplace_back(event).actor.segment=segment_;
+        if(event.actor.room==room_&&saving.load(std::memory_order_relaxed))active_.glides.emplace_back(event).actor.segment=segment_;
     }
     void Relocated(const Relocation& e){
         if(result_trace::Closing())return;
@@ -787,6 +801,7 @@ public:
         if(e.actor.room!=room_)return;
         ++relocations_;
         if(detail_.size()<DetailLimit)detail_.push_back(e);
+        if(!saving.load(std::memory_order_relaxed))return;
         if(active_.relocations.size()>=QueueLimit){++dropped_;return;}
         active_.relocations.emplace_back(e).actor.segment=segment_;
     }
