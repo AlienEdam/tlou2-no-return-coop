@@ -90,7 +90,9 @@ public:
                     ext,client,port,protocol,description,enabled,remote,lease);
                 Record("generic",external,i,rc);
                 if(rc)break;
-                if(key==ext&&!_stricmp(protocol,"UDP")&&(!*remote||!std::strcmp(remote,"0.0.0.0"))){
+                IN_ADDR filter{};
+                if(key==ext&&!_stricmp(protocol,"UDP")&&(!*remote||
+                   (InetPtonA(AF_INET,remote,&filter)==1&&filter.s_addr==INADDR_ANY))){
                     found=true;break;
                 }
             }

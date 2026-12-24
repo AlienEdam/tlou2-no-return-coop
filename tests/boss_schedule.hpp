@@ -470,6 +470,19 @@ inline void Replay(Draw data,bool reverse,Loss loss={}){
 }
 inline void Run(){
     Protocol();Controls();Ordering();
+    for(bool host:{false,true}){
+        bs::State state{};
+        state.Link(Here(br::Court,host),9000,false);
+        state.peerAt=100;
+        for(unsigned n:{1u,2u}){
+            state.hostPlan.phase=n;
+            Check(state.Decide(bs::Phase,n,host,101,false)&&state.local.phase==n-1,"preview does not spend release");
+            Check(!state.ClaimCourt(n,host,102,[]{return false;})&&state.local.phase==n-1,"refused body keeps release");
+            Check(state.ClaimCourt(n,host,103,[]{return true;})&&state.local.phase==n,"retry publishes once");
+            Check(!state.ClaimCourt(n,host,104,[]{return true;}),"never repeat a clamp");
+        }
+    }
+    std::puts("PASS r813 host and guest keep both Courthouse releases through a refused first claim");
     for(bool first:{false,true})for(bool poll:{false,true}){
         for(unsigned scale:{1u,2u,8u})for(unsigned initial:{400u,600u,800u})for(unsigned hit:{20u,40u,48u}){
             const auto after=initial*scale-3*hit/4;

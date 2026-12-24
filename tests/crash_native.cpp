@@ -100,7 +100,7 @@ int main(){
     try {
         observing=true;
         const auto ok=nj::menu::Sid("messageBoxOk"),back=nj::menu::Sid("messageBoxCancel");
-        prompts.Show(Panel::Question,"question");
+        prompts.Show(Panel::GitHub,"issue");
         nj::foreground=false;NativeFrame();check(!(nj::ui::modal.page!=nullptr),"wait for focus");
         nj::foreground=true;minimized=true;NativeFrame();check(!nj::ui::modal.page,"hidden owner");
         minimized=false;nj::ui::stockBox={1,1};NativeFrame();check(!(nj::ui::modal.page!=nullptr),"wait for stock modal");
@@ -108,7 +108,7 @@ int main(){
         nj::shared.flow.stage=nj::Stage::Solo;NativeFrame();
         check((nj::ui::modal.page!=nullptr)&&Dispatch(nj::box,&ok)&&prompts.choice==Choice::None,"ignore premature accept");
         NativeFrame();
-        check(armed&&nj::focus==nj::address+1&&std::string(Label(nj::buttons[1]))=="No","negative default");
+        check(armed&&nj::focus==nj::address+1&&std::string(Label(nj::buttons[1]))=="Close","negative default");
         nj::foreground=false;check(Dispatch(nj::box,&ok)&&prompts.choice==Choice::None,"focus lost");
         nj::foreground=true;nj::top=nj::stack;check(Dispatch(nj::box,&ok)&&prompts.choice==Choice::None,"covered");
         nj::top=nj::box;nj::identity=false;check(!Dispatch(nj::box,&ok)&&prompts.choice==Choice::None,"foreign message");
@@ -120,7 +120,7 @@ int main(){
         check(std::string(Label(nj::buttons[0]))=="Report on GitHub","issue option");
         nj::active=1;NativeFrame();
         check(nj::popped==1&&!observing&&!startup.Alive()&&prompts.choice==Choice::None,"leave without acknowledgment");
-        std::puts("PASS native report stack, modal priority, focus loss, default No, controller actions and withdrawal");
+        std::puts("PASS native report stack, modal priority, focus loss, default Close, controller actions and withdrawal");
         const auto restart=[]{
             startup.tick=0;
             observing=true;nj::active=0;nj::foreground=true;nj::identity=true;nj::focus=0;

@@ -146,6 +146,13 @@ struct PairedRunAddress : Address {
         return true;
     }
 };
+inline Address AnyAddress(unsigned port){
+    if(!port||port>65535)throw std::runtime_error("port");
+    Address out;
+    out.value.sin_family=AF_INET;out.value.sin_port=htons(static_cast<u_short>(port));
+    out.value.sin_addr.s_addr=INADDR_ANY;
+    return out;
+}
 inline Address MakeAddress(const std::wstring& ip,unsigned port) {
     if(!port || port>65535)throw std::runtime_error("port");
     Address out;

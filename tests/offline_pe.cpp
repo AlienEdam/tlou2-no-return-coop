@@ -1,3 +1,4 @@
+#include "public_recording.hpp"
 // Exercise startup against a private image mapping. This executable does not
 // run any instruction from the mapped game or open a game process.
 #include <windows.h>
@@ -288,16 +289,13 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     standalone::ConfigureDiagnosticTraces(ini);
     if(!standalone::melee_trace::alternate)return 99;
     if(!WritePrivateProfileStringW(L"NoReturnCoop",L"TraceRouteAlternate",nullptr,ini))return 98;
-    if(!enabled){
-        for(const wchar_t* key:{L"TraceHumanMelee",L"TraceHumanState",L"TraceHumanStance",L"TracePartnerVelocity",
-                                L"TraceRescueSearch",L"TraceFitVm",L"TraceClickerStrikeChoice",L"TraceRouteAlternate",
-                                L"TracePuppetBinding",L"TraceFlinchDecisions",L"TracePhysicalInventory",
-                                L"TracePartnerInputs",L"TraceLegGroundInputs",L"TracePartnerBlendInputs",
-                                L"TraceCoopInteraction",L"TraceEngagedDecisions",L"TracePairedKills",L"TraceBench",L"TraceShortJoin",L"TraceStatisticsSection",L"TraceHuntedCap"}){
-            if(!WritePrivateProfileStringW(L"NoReturnCoop",key,L"0",ini))return 98;
-        }
+    if(enabled){
+        for(const auto* key:standalone::recording::Keys)
+            if(!WritePrivateProfileStringW(L"NoReturnCoop",key,L"1",ini))return 98;
     }
     standalone::ConfigureDiagnosticTraces(ini);
+    if(standalone::recording::options.any!=enabled)return 98;
+    for(const auto* key:standalone::recording::Keys)if(standalone::recording::options(key)!=enabled)return 98;
     if(standalone::paired_kill::native::enabled!=enabled||standalone::encounter_scaling::traceHunted!=enabled||
        standalone::bench::trace!=enabled)return 199;
     if(standalone::partner_input::enabled!=enabled||standalone::leg_ground_trace::enabled!=enabled||
@@ -374,8 +372,8 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     std::cout<<"PASS r371 melee, rescue, particle spawn and stamp sites verified with all traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r540 permanent partner probe and seven optional velocity sites with all traces "<<(enabled?"on":"off")<<'\n';
     std::cout<<"PASS r383 private backpack animation scripts verified after human trace hooks "<<(enabled?"on":"off")<<'\n';
-    std::cout<<"PASS r385 production INI trace switches "<<(enabled?"default on":"explicit off")<<" and restored hook map\n";
-    if(enabled)std::cout<<"PASS r385 TraceRouteAlternate defaults to 0 and all nine diagnostic Trace switches default to 1\n";
+    std::cout<<"PASS r385 production INI trace switches "<<(enabled?"explicit on":"default off")<<" and restored hook map\n";
+    if(enabled)std::cout<<"PASS r385 TraceRouteAlternate defaults to 0 and recording switches accept explicit opt-in\n";
     return receipt.good()?0:91;
 }
 static int CaptureSwitches(std::uintptr_t base,const wchar_t* image,const wchar_t* output,std::wstring_view switches){

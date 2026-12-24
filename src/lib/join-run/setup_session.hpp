@@ -69,7 +69,7 @@ class Session {
     }
     Failure Retire(unsigned path,Failure reason){
         if(record::attempt)record::Note(Lane(path),"route_ended",0,0,unsigned(reason));
-        if(reason!=Failure::NoResponse)tried_=reason;
+        if(reason!=Failure::NoResponse&&tried_!=Failure::UpdateNeeded)tried_=reason;
         candidates_[path]={};
         for(const auto& c:candidates_)if(c.live)return Failure::None;
         return tried_;

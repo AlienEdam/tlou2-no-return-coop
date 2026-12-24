@@ -9,7 +9,7 @@
 
 namespace standalone::coop_revive_game {
 inline void ObserveSeats(const coop_revive::View& state,const coop_revive_health::Pair& p){
-    if(!rescue_trace::enabled)return;
+    if(!rescue_trace::enabled&&!rescue_trace::watchStanding)return;
     for(unsigned i=0;i<2;++i){
         const std::uint64_t episode=i?(state.remoteDown?state.remoteEpisode:0):(state.localDown?state.localEpisode:0);
         const auto& seat=i?p.partner:p.physical;

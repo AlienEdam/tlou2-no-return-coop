@@ -229,8 +229,8 @@ inline void Run(const std::filesystem::path& dir,const std::filesystem::path& ou
             auto filename=file.path().filename().string();
             if(filename.starts_with(stem+".")&&file.path()!=live)++count;
         }
-        Check(count==8&&archive::Identity(live).birth==12&&archive::Identity(archive::Named(history,stem,{123,11})).birth==11,
-              "bounded history and correct launch owner for each snapshot");
+        Check(count==12&&archive::Identity(live).birth==12&&archive::Identity(archive::Named(history,stem,{123,11})).birth==11,
+              "complete history and correct launch owner for each snapshot");
         auto duplicate=archive::Named(history,stem,{123,12});std::ofstream(duplicate)<<"already archived";
         Check(archive::Rotate(history,stem,{321,13})==archive::Named(history,stem,{321,13})&&
               archive::Identity(live).birth==12,"collision preserves previous evidence and redirects new writes");
@@ -245,10 +245,10 @@ inline void Run(const std::filesystem::path& dir,const std::filesystem::path& ou
         count=0;
         for(const auto& file:std::filesystem::directory_iterator(history))
             if(file.path().filename().string().starts_with(stem+"."))++count;
-        Check(count==9&&archive::Identity(live).birth==12,"persistent sharing failure keeps a bounded history");
+        Check(count==30&&archive::Identity(live).birth==12,"persistent sharing failure retains every launch");
     }
     std::filesystem::remove_all(history);
-    std::cout<<"PASS r315 bounded per-launch status and movement preserve PID reuse and archive collisions\n";
+    std::cout<<"PASS r315 per-launch status and movement preserve PID reuse and archive collisions\n";
     auto saveReceiver=[&](unsigned slot,const char* name){
         const auto* fn=reinterpret_cast<const buddy::vm::Lambda*>(ReadWord(manager.live,slot,8));
         std::ofstream program(output/name,std::ios::binary);

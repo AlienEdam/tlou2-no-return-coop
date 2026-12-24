@@ -216,7 +216,11 @@ inline void Run(const fs::path& folder){
     const auto root=folder/L"NoReturnCrashReports",ini=folder/L"NoReturnCoop.ini";
     fs::create_directories(folder);
     Require(!fs::exists(root)&&!fs::exists(ini),"test requires its own new folder");
-    Require(cr::Ask(ini)&&!cr::Enabled(ini),"fresh install defaults to no");
+    Require(!cr::Enabled(ini)&&!cr::Configured(ini)&&!fs::exists(ini),"no file created on a fresh launch");
+    // Simulate edits by the user. The plugin has no profile writer.
+    const auto configure=[](const fs::path& path,bool yes){
+        return WritePrivateProfileStringW(cr::Section,L"CrashUpload",yes?L"1":L"0",path.c_str())&&cr::Enabled(path)==yes;
+    };
     {
         std::ofstream file(ini);
         file<<"[NoReturnCoop]\nCrashUpload=0\nEnemyCopyMotion=hybrid\nHostMotionTiming=MySecret\n"
@@ -224,7 +228,7 @@ inline void Run(const fs::path& folder){
               "Lobby=JOIN-K79BG\nPeer=fe80::abc7\nSteamId=76561198012345678\nEpic=private-account\n"
               "Computer=DESKTOP-PRIVATE\nCrashUploadDsn=https://deadbeef@o123.ingest.us.sentry.io/456\n";
     }
-    Require(cr::Ask(ini)&&cr::Consent(ini,false)&&!cr::Ask(ini)&&!cr::Enabled(ini),"decline persists once");
+    Require(!cr::Configured(ini)&&!cr::Enabled(ini),"a destination alone grants no consent");
     auto ring=std::make_unique<fx::Shared>();
     ring->events.Put({101,77,3,4,5,6,7,8,76561198012345678ULL,10,11,12,13,2,1,2});
     auto stateStorage=std::make_unique<cr::Capture>();
@@ -294,7 +298,7 @@ inline void Run(const fs::path& folder){
             cr::Claim claim;Require(claim.Open(path),"read saved report");return claim.row;
         };
         for(bool enabled:{false,true}){
-            Require(cr::Consent(config,enabled),"fixture consent");
+            Require(configure(config,enabled),"fixture consent");
             state.allowed=enabled;state.observedAllowed=enabled;
             const auto dir=folder/(enabled?L"enabled":L"disabled");
             auto save=[&](const cr::Incident& report,DWORD code,bool recent,unsigned when){
@@ -325,7 +329,7 @@ inline void Run(const fs::path& folder){
                 claim.row.pending=1;claim.next=0;
                 Require(claim.Commit(),"write old pending record");
             }
-            Require(cr::Consent(config,true),"opt in on later launch");
+            Require(configure(config,true),"opt in on later launch");
             LiveFrames live;
             unsigned sends{};
             const auto expected=cr::Multipart(readRow(known).incident);
@@ -369,7 +373,7 @@ inline void Run(const fs::path& folder){
     Require(cr::Site(incident)=="tlou-ii.exe+0x1608bbb"&&cr::Site(cr::Fatal(state,EXCEPTION_BREAKPOINT,modules))=="unknown",
             "use an exception hint only for the matching failure");
     const auto initial=cr::SnapshotOf(incident,state,*ring,false,1000);
-    Require(cr::Consent(ini,true),"opt-in before delayed save");
+    Require(configure(ini,true),"opt-in before delayed save");
     const auto first=cr::Save(root,ini,initial);
     Require(!first.empty()&&!fs::exists(cr::Marker(first,L".pending")),"opt-out only writes a local report");
     auto data=Read(first);
@@ -421,37 +425,13 @@ inline void Run(const fs::path& folder){
     cr::Startup fresh;activate(fresh);
     Require(panels.Pick(fresh,P::Folder,false,true,true,true)&&panels.choice==cr::Choice::Back&&
             !panels.Pick(fresh,P::Folder,true,true,true,true),"controller Back consumes exactly one selection");
-    panels.Show(P::Question,"ask");fresh.Stop();
-    Require(!panels.Pick(fresh,P::Question,true,true,true,true),"dismissal during transition cannot enable uploads");
-    const auto iniBefore=Read(ini);
-    Require(!cr::Consent(ini,false,+[]{return false;})&&Read(ini)==iniBefore,"revoke before consent commit");
-    Require(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_READONLY)&&!cr::Consent(ini,false)&&Read(ini)==iniBefore&&
-            SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_NORMAL),"failed consent save is visible and leaves both keys intact");
-    {
-        const auto config=folder/L"consent.ini";
-        fs::copy_file(ini,config);
-        const auto displayed=cr::VersionOf(config);
-        bool changed=false;
-        const auto staleYes=cr::SaveConsent(config,true,displayed,[&]{
-            if(!changed){changed=true;Require(cr::Consent(config,false),"newer No");}
-            return true;
-        });
-        Require(changed&&staleYes==cr::SaveChoice::Stale&&!cr::Enabled(config),"staged Yes cannot undo newer No");
-        const auto stale=cr::VersionOf(config);
-        std::ofstream(config,std::ios::app)<<"OtherSetting=1\n";
-        Require(cr::SaveConsent(config,true,stale)==cr::SaveChoice::Stale&&
-                Read(config).find("OtherSetting=1")!=std::string::npos,"retain external edit");
-        const auto version=cr::VersionOf(config);
-        Require(cr::SaveConsent(config,true,version,nullptr,+[](const fs::path&,bool){return false;})==
-                cr::SaveChoice::Unverified&&cr::Enabled(config),"failed readback after a successful replacement");
-        auto lock=config;lock+=L".consent.lock";
-        cr::ProfileHandle held;
-        held.h=CreateFileW(lock.c_str(),GENERIC_WRITE|DELETE,0,nullptr,CREATE_NEW,FILE_FLAG_DELETE_ON_CLOSE,nullptr);
-        Require(held.h!=INVALID_HANDLE_VALUE&&cr::SaveConsent(config,false,cr::VersionOf(config))==
-                cr::SaveChoice::Stale&&cr::Enabled(config),"competing consent commit refused");
-    }
-    std::puts("PASS concurrent consent, stale Yes, external edit, commit lock and unverified replacement");
-    std::puts("PASS verified menu, freshness, focus, competing modal, controller selection, refusal and failed consent save");
+    panels.Show(P::GitHub,"issue");fresh.Stop();
+    Require(!panels.Pick(fresh,P::GitHub,true,true,true,true),"dismissal during transition");
+    const auto iniBefore=cr::VersionOf(ini);
+    Require(iniBefore.valid&&SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_READONLY)&&cr::Configured(ini)&&
+            cr::VersionOf(ini)==iniBefore&&SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_NORMAL),
+            "read-only opt-in A/B leaves the profile untouched");
+    std::puts("PASS verified menu, freshness, focus, competing modal, controller selection and read-only opt-in");
     struct Thread {DWORD tid;CONTEXT ctx;};
     struct Sample {std::array<DWORD,1> roles;std::array<Thread,2> threads;};
     Sample sample{};sample.roles[0]=7;sample.threads[0].tid=5;sample.threads[1].tid=7;
@@ -620,9 +600,9 @@ inline void Run(const fs::path& folder){
         LiveFrames frames;cr::Pass{}.Run(root,ini,birth,frames.gate,simulate);
     };
     run(100);
-    Require(cr::Consent(ini,false),"opt out after incident");
+    Require(configure(ini,false),"opt out after incident");
     run(101);
-    Require(cr::Consent(ini,true),"opt in persists");
+    Require(configure(ini,true),"opt in persists");
     for(const auto* bad:{L"",L"http://deadbeef@o1.ingest.sentry.io/1",L"https://deadbeef@sentry.io.test/1",
                          L"https://deadbeef@o1.ingest.sentry.io/1?private=1"}){
         WritePrivateProfileStringW(cr::Section,L"CrashUploadDsn",bad,ini.c_str());run(102);
@@ -697,20 +677,19 @@ inline void Run(const fs::path& folder){
     std::puts("PASS departure at send, cancellation wake, deadline, shutdown and irreversible gameplay cutoff");
     for(unsigned i=0;i<7;++i)next(6000+i);
     const auto reports=cr::Reports(root);
-    Require(reports.size()==5&&cr::Created(reports.back())==6002&&cr::Created(reports.front())==6006&&
-        !fs::exists(first)&&Read(unrelated)=="player","retain five and protect matching unrelated names");
+    Require(reports.size()>=9&&cr::Created(reports.back())==1000&&cr::Created(reports.front())==6006&&
+        fs::exists(first)&&Read(unrelated)=="player","retain every report and protect matching unrelated names");
     const auto held=reports.back();
     {
         cr::File locked;Require(locked.Open(held,GENERIC_READ),"lock oldest during prune");
         next(7000);
     }
-    Require(cr::Reports(root).size()==6,"simulate retention overflow");
+    Require(cr::Reports(root).size()==reports.size()+1,"preserve locked evidence");
     const auto before=calls;
     cr::Pass bounded;LiveFrames activePass;const auto& admitted=activePass.gate;
     bounded.Run(root,ini,140,admitted,simulate);bounded.Run(root,ini,140,admitted,simulate);
     Require(transportValid&&calls==before+5&&bounded.tried==5,"five maximum despite overflow");
-    cr::Prune(root);
-    Require(cr::Reports(root).size()==5&&fs::exists(unrelated),"retry locked retirement");
+    Require(cr::Reports(root).size()==reports.size()+1&&fs::exists(first)&&fs::exists(unrelated),"no automatic retirement");
     const auto oversized=cr::Reports(root).front();
     std::ofstream(oversized,std::ios::binary|std::ios::app)<<std::string(cr::UploadLimit,'x');
     cr::Claim invalid;
@@ -762,7 +741,7 @@ inline void Run(const fs::path& folder){
     Require(prepared&&closed&&cancelled&&admittedCalls==1&&spent.attempts==1&&spent.pending&&
             spent.lastLaunch==birth,"helper observes game closure and preserves a spent reservation");
     std::puts("PASS read-only report channel closes on real menu exit and defers reserved work to a later launch");
-    {cr::MenuLifetime declined;declined.Start(folder,ini,birth,false);}
+    {cr::MenuLifetime declined;declined.Start(folder,birth,false);}
     Require(!cr::observing&&!cr::observer&&!cr::capture.load(),"unsupported lookup and startup refusal retire callbacks");
     std::puts("PASS rotation overflow, stale ownership, size cap, observer refusal and startup retirement");
 }

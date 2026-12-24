@@ -1,4 +1,5 @@
 #pragma once
+#include "standalone_version.hpp"
 #include "../../melee_trace.hpp"
 #include "body.hpp"
 #include "../../equipment_state.hpp"
@@ -9,7 +10,16 @@
 #include "../combined/join_handshake.hpp"
 
 namespace native_join {
-inline constexpr std::uint32_t HandshakeBuild=0x3254464e; // Authenticated owner throw, impact pose and host burn authority.
+// Leave the low two mode bits, path flags and practice bit independent.
+constexpr std::uint32_t ReleaseBuild(std::string_view build){
+    std::uint32_t n{};
+    for(char c:build.substr(build.find_last_of('r')+1)){
+        if(c<'0'||c>'9')break;
+        n=n*10+unsigned(c-'0');
+    }
+    return 0x4e000000u|((n&0x3fffu)<<2)|((n>>14)<<19);
+}
+inline constexpr std::uint32_t HandshakeBuild=ReleaseBuild(NR_STANDALONE_BUILD);
 inline std::atomic<bool> practiceProfile{};
 inline std::uint32_t ActiveHandshakeBuild(){return HandshakeBuild^(practiceProfile.load()?0x80000000u:0u);}
 inline constexpr std::uint64_t HeartbeatMs=50,PeerTimeoutMs=5000;

@@ -42,6 +42,37 @@ class Fight(Vm):
         self.shared = 1
 
     def call(self, name, args):
+        if self.sub == COURT and name == sid("get-script-state"):
+            return sid("phase-two" if self.clamps else "phase-one")
+        if self.sub == COURT and name == sid("send-event"):
+            if args[0] == sid("nr-boss-phase"):
+                _, room, step, *values = args
+                assert room == COURT
+                if step == 1:
+                    assert values[1] == values[2] == self.fields[sid("total-health")]
+                    return int(bool(values[3]) and not self.health)
+                if step == 3:
+                    assert values[:2] == values[2:] == self.life
+                    self.confirmed = getattr(self, "confirmed", 0) + 1
+                    return 0
+                if step == 16:
+                    self.last_poll = values[3]
+                    return 1
+                if step == 9:
+                    assert self.last_poll == values[0] and self.phase >= values[0]
+                    if getattr(self, "refuse", False):
+                        self.refuse = False
+                        return 0
+                    return 1
+                if step == 15:
+                    assert len(self.clamps) == values[3]
+                    return 0
+                raise AssertionError(args)
+            if args[0] == sid("nr-boss-readback"):
+                assert args[2] == sid("npc-infected-bloater-king-carpark-1")
+                assert args[3:5] == args[5:] == self.life
+                self.published = getattr(self, "published", 0) + 1
+                return int(self.published == 1)
         if name == sid("send-event") and args[0] == sid("nr-scripted-boss"):
             _, sub, op, index, raw, *tail = args
             assert sub == self.sub
@@ -455,6 +486,9 @@ def run(folder):
             c.run(action(33), 0)
             assert not c.clamps
             c.hp = 3200
+            c.phase, c.refuse = 1, True
+            c.run(action(33), 0)
+            assert not c.clamps and not c.refuse
             for c.phase in (1, 2, 2):
                 c.run(action(33), 0)
             assert c.clamps == [2134, 1068]
@@ -498,6 +532,8 @@ def run(folder):
     c.run(action(34), 0)
     c.run(action(34), 0)
     assert c.life == [3200, 3200] and len(c.health) == 1
+    assert c.health[0][0] == sid("self") and c.confirmed == 1 and c.published == 2 and c.frames == 1
+    print("PASS r813 Courthouse self setter once, busy readback retries publication only, refused claim then two clamps")
     for r.shared, end in ((0, 91), (1, 19)):
         r.reg[0] = True
         assert r.run(action(16), 18, 91, 19) == end

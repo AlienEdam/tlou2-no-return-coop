@@ -197,7 +197,7 @@ bool Dump(const fs::path& path,DWORD pid,const std::vector<Module>& modules,cons
     DWORD count=static_cast<DWORD>(modules.size());
     pos=stream(ModuleListStream,4+count*sizeof(MINIDUMP_MODULE));b.At(pos,count);pos+=4;
     for(const auto& m:modules){MINIDUMP_MODULE row{};row.BaseOfImage=m.base;row.SizeOfImage=m.size;
-        row.TimeDateStamp=m.timestamp;row.CheckSum=m.checksum;row.ModuleNameRva=b.String(m.path);b.At(pos,row);pos+=sizeof(row);}
+        row.TimeDateStamp=m.timestamp;row.CheckSum=m.checksum;row.ModuleNameRva=b.String(fs::path(m.path).filename().wstring());b.At(pos,row);pos+=sizeof(row);}
     count=static_cast<DWORD>(a.threads.size());pos=stream(ThreadListStream,4+count*sizeof(MINIDUMP_THREAD));b.At(pos,count);pos+=4;
     for(const auto& t:a.threads){MINIDUMP_THREAD row{};row.ThreadId=t.tid;
         if(t.ctx.Rip){
@@ -241,8 +241,8 @@ int wmain(int argc,wchar_t** argv){
             DWORD n=static_cast<DWORD>(exe.size());
             if(QueryFullProcessImageNameW(process.h,0,exe.data(),&n)){
                 exe.resize(n);
-                ini=coop_profile::ReadPath(fs::current_path());
-                reportsRoot=fs::path(exe).parent_path()/L"NoReturnCrashReports";
+                ini=coop_profile::ReadPath(fs::path(exe).parent_path());
+                reportsRoot=fs::current_path()/L"NoReturnCrashReports";
             }
         }catch(...){}
     }
@@ -262,7 +262,6 @@ int wmain(int argc,wchar_t** argv){
     Word armed{},lastIncidentBeat{};
     const auto* local=channel&&channel->ready.load()==1&&channel->birth==birth?&channel->localExit:nullptr;
     evidence::Heartbeat(receipt,process.h,GetTickCount64());
-    std::deque<std::wstring> retained;
     DWORD wait{};
     while((wait=WaitForSingleObject(process.h,40))==WAIT_TIMEOUT){
         const Word encounter=s->encounter.load(),beat=s->frame.load(),since=s->since.load(),now=GetTickCount64();
@@ -303,16 +302,8 @@ int wmain(int argc,wchar_t** argv){
 
         // First close both independent snapshots, then decode only their saved stacks and disk images.
         Symbols symbols(process.h,modules);
-        const bool stacksA=Stacks(first+L".json",a,symbols,firstOk);
-        const bool stacksB=Stacks(second+L".json",b,symbols,secondOk);
-        if(firstOk&&secondOk&&stacksA&&stacksB){
-            retained.push_back(incident);
-            if(retained.size()>3){
-                for(const auto* suffix:{L".1.dmp",L".2.dmp",L".1.json",L".2.json"})
-                    DeleteFileW((retained.front()+suffix).c_str());
-                retained.pop_front();
-            }
-        }
+        Stacks(first+L".json",a,symbols,firstOk);
+        Stacks(second+L".json",b,symbols,secondOk);
         if(!reportsRoot.empty())try {
             auto snap=reports::SnapshotOf(reports::Frozen(a,modules),*channel,*s,consent,captured);
             const auto image=s->gameBase.load();
@@ -374,11 +365,9 @@ int wmain(int argc,wchar_t** argv){
     receipt.outsidePossible=evidence::OutsidePossible(receipt);
     if(&receipt!=&evidence::empty){
         FlushViewOfFile(&receipt,sizeof(receipt));
-        // Release our writable view before the exclusive retention check.
         evidence::current.store(nullptr);
         UnmapViewOfFile(&receipt);
     }
-    try {evidence::Prune(fs::current_path());}catch(...){}
     // Exit evidence is already saved. Join before releasing the read-only view.
     if(uploads.joinable()){uploads.request_stop();uploads.join();}
     if(writer.worker.joinable()){writer.worker.request_stop();writer.worker.join();}

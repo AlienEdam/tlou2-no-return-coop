@@ -13,7 +13,7 @@ inline constexpr Id IntervalMs=100;
 
 
 inline bool FromIni(const wchar_t* path){
-    return GetPrivateProfileIntW(coop_profile::Section(path),L"TraceHumanState",1,path)==1;
+    return GetPrivateProfileIntW(coop_profile::Section(path),L"TraceHumanState",0,path)==1;
 }
 
 // Only the serialized awareness poll owns a slot's clock. Rebinding or a failed read

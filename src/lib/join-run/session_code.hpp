@@ -29,7 +29,7 @@ inline std::atomic<Tick> requested{};
 inline std::atomic<std::shared_ptr<const GatewayResult>> gateway;
 inline std::atomic<bool> gatewayFailed{};
 inline bool Enabled(const wchar_t* ini) {
-    return GetPrivateProfileIntW(coop_profile::Section(ini),L"JoinFlow",1,ini)==2;
+    return GetPrivateProfileIntW(coop_profile::Section(ini),L"JoinFlow",2,ini)==2;
 }
 inline bool Local(Endpoint e) {
     return e.JoinTarget() && (e.Loopback() || e.ip>>24==10 || e.ip>>20==0xac1 || e.ip>>16==0xc0a8);

@@ -308,7 +308,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         }
     } windowThread;
     try {
-        diagnosticWorker=std::jthread([folder=statusPath.parent_path()](std::stop_token stop){
+        if(recording::options.Freeze())diagnosticWorker=std::jthread([folder=statusPath.parent_path()](std::stop_token stop){
             try {host_hang::watchdog.Run(stop,folder,nj::native::PauseState);}
             catch(const std::exception&){host_hang::watchdog.WorkerError(ERROR_UNHANDLED_EXCEPTION);}
         });
@@ -337,7 +337,12 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         host_hang::journal.statusBegin.store(GetTickCount64(),std::memory_order_relaxed);
         if(sample.role==Role::Host)host_frame::journal.Status(true,host_frame::Now);
         std::string text;
-        try{ wave_trace::Flush(folder);text=BuildLiveStatus(sample); }
+        try{
+            if(recording::options.any){
+                if(trace_options::wave||trace_options::placement)wave_trace::Flush(folder);
+                text=BuildLiveStatus(sample);
+            }else text=StampSnapshot(recording::Compact(sample.runLive,sample.role==Role::Host,sample.sequence));
+        }
         catch(...){
             if(sample.role==Role::Host)host_frame::journal.Status(false,host_frame::Now);
             host_hang::journal.statusEnd.store(GetTickCount64(),std::memory_order_relaxed);
@@ -351,27 +356,27 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         recorder->savedLastReport=recorder->publication.Save(launchStatusPath,statusPath,text,sample.now);
     };
     auto flushFiles=[folder,recorder,writerPath,statusEnabled]{
-        if(result_trace::Expired())return;
+        if(!recording::options.any||result_trace::Expired())return;
         if(result_trace::Closing()){
             // The helper owns the exit receipt. Never start another large
             // status snapshot or synchronous disk flush during shutdown.
             result_trace::Exit("flush start");
-            combat_history::Flush(folder,true);
-            if(!result_trace::Expired())camera_history::Flush(folder,true);
-            if(!result_trace::Expired())enemy_motion::Flush(folder);
-            if(!result_trace::Expired())infected_binding::Flush(folder);
-            if(!result_trace::Expired())player_traversal::Flush(folder);
-            if(!result_trace::Expired())rescue_alignment::Flush(folder);
+            if(history_log::archive)combat_history::Flush(folder,true);
+            if(!result_trace::Expired()&&camera_history::enabled)camera_history::Flush(folder,true);
+            if(!result_trace::Expired()&&recording::options.Motion())enemy_motion::Flush(folder);
+            if(!result_trace::Expired()&&recording::options(L"TraceInfectedBinding"))infected_binding::Flush(folder);
+            if(!result_trace::Expired()&&recording::options(L"TracePlayerMovement"))player_traversal::Flush(folder);
+            if(!result_trace::Expired()&&rescue_alignment::enabled)rescue_alignment::Flush(folder);
             result_trace::Exit(result_trace::Expired()?"flush deadline":"flush returned");
             return;
         }
         const auto now=GetTickCount64();
-        if(!recorder->finishing)rescue_alignment::Flush(folder);
+        if(!recorder->finishing&&rescue_alignment::enabled)rescue_alignment::Flush(folder);
         const bool leaving=recorder->flushMovement.exchange(false);
         std::string trace;
         bool host{};
         const bool due=player_traversal::journal.Revision()!=recorder->heightRevision&&(leaving||now-recorder->heightSavedAt>=4000);
-        if(tw_trace::tape.TakeJson(trace,now,leaving,&host)||due){
+        if(recording::options(L"TracePlayerMovement")&&(tw_trace::tape.TakeJson(trace,now,leaving,&host)||due)){
             if(trace.empty())trace=tw_trace::tape.Json(&host);
             const auto heights=player_traversal::journal.Read(false);
             std::ostringstream document;document.imbue(std::locale::classic());
@@ -394,13 +399,13 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         }
         if(result_trace::Expired())return;
         runner_trace::Flush(GetTickCount64());
-        enemy_motion::Flush(folder);
-        infected_binding::Flush(folder);
+        if(recording::options.Motion())enemy_motion::Flush(folder);
+        if(recording::options(L"TraceInfectedBinding"))infected_binding::Flush(folder);
         if(!recorder->finishing.load())camera_history::WatchMouse(GetTickCount64());
-        camera_history::Flush(folder,recorder->finishing.load());
-        combat_history::Flush(folder,recorder->finishing.load());
-        wave_trace::Flush(folder);
-        player_traversal::Flush(folder);
+        if(camera_history::enabled)camera_history::Flush(folder,recorder->finishing.load());
+        if(history_log::archive)combat_history::Flush(folder,recorder->finishing.load());
+        if(trace_options::wave||trace_options::placement)wave_trace::Flush(folder);
+        if(recording::options(L"TracePlayerMovement"))player_traversal::Flush(folder);
         if(result_trace::Expired())return;
         melee_trace::checkpoint.Save(melee_trace::mappedPath,melee_trace::memory.load(),now,recorder->finishing.load());
         std::ostringstream health;
@@ -482,7 +487,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         status_writer::running=false;
         status_quit::Completion::Reported();
         rescue_alignment::journal.Stop();
-        rescue_alignment::Flush(folder);
+        if(rescue_alignment::enabled)rescue_alignment::Flush(folder);
         result_trace::Finish(shieldWriter,"shield writer");
     };
     if(!status_quit::Arm(reinterpret_cast<void**>(gameBase+retail::ExitProcessImport),
@@ -514,7 +519,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             Sleep(10);
         }
         if(workers.Stopping(windowThread.Ended())){finishStatus();return;}
-        if(!nj::network.OpenListeners(transport,MakeAddress(L"0.0.0.0",static_cast<unsigned>(basePort)+1))){
+        if(!nj::network.OpenListeners(transport,AnyAddress(static_cast<unsigned>(basePort)+1))){
             nj::network.LatePortFailure();callbacksReady=false;
             finishStatus();
             State("join_port_unavailable");return;

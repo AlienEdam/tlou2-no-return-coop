@@ -1,5 +1,7 @@
 # Status
 
+HOST and JOIN are the default. Both peers must use the same mod revision. Profiles are optional and read only. Recording is opt-in. Status, exit receipts and selected diagnostics use the per-launch files in `NoReturnCoop/logs/`. The plugin does not prune prior launches. Check both host assignments, setup retries, Courthouse transitions and shutdown in paired play.
+
 For private host tests, set `BossTest` under `[NoReturnCoop]` before a new run.
 Omit it or use 0 for stock play. 1 Theater, 2 Resort Farm (Rattler captain), 3 Courthouse car park Bloater, 4 Arcade Bloater, 5 Rat King, 6 Brute and archer.
 Other values leave the board alone.

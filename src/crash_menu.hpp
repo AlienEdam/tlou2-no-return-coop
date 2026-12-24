@@ -76,7 +76,7 @@ struct Notice {
         return c.Commit();
     }
 };
-enum class Panel {None,Folder,GitHub,Question,Failed};
+enum class Panel {None,Folder,GitHub,Failed};
 enum class Choice {None,Accept,Back};
 struct Prompts {
     std::atomic<Panel> panel{};
@@ -119,17 +119,15 @@ bool NoticeAction(const Notice& notice,Panel panel,bool accept,Open open,Live li
     }
     return false;
 }
-inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t birth){
+inline void ServeMenu(const fs::path& root,std::uint64_t birth){
     const auto begin=GetTickCount64();
     while(!startup.tick.load()&&GetTickCount64()-begin<90000)Sleep(40);
     if(!startup.Alive())return;
     // Look again during the verified startup menu for a previous helper that
     // publishes after relaunch. The source birth, not publication time, owns it.
-    Prune(root);
     const auto started=GetTickCount64();
     Notice notice;
-    ProfileVersion shownVersion;
-    bool notified=false,ask=Ask(ini);
+    bool notified=false;
     Panel shown=Panel::None;
     ULONGLONG scan{};
     while(startup.Alive()){
@@ -137,18 +135,7 @@ inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t bir
         if(action!=Choice::None&&shown!=Panel::None){
             const bool yes=action==Choice::Accept;
             const auto previous=shown;shown=Panel::None;
-            if(previous==Panel::Question){
-                ask=false;
-                if(!startup.Alive())break;
-                const auto result=SaveConsent(ini,yes,shownVersion,+[]{return startup.Alive();});
-                if(result!=SaveChoice::Saved){
-                    shown=Panel::Failed;
-                    prompts.Show(shown,result==SaveChoice::Unverified?
-                        "Settings were updated, but we could not verify your choice.":
-                        result==SaveChoice::Stale?"Settings changed in another window. Your choice was not saved.":
-                        "Could not save your crash reporting choice.");
-                }
-            }else if(previous==Panel::Folder||previous==Panel::GitHub){
+            if(previous==Panel::Folder||previous==Panel::GitHub){
                 const auto open=[](const std::wstring& target){
                     return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL));
                 };
@@ -175,11 +162,6 @@ inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t bir
                     std::string("<br>Report: ")+notice.zip.filename().string());
             }else if(!notified&&notice.retrying){
                 scan=now+100;
-            }else if(ask){
-                shownVersion=VersionOf(ini);
-                if(!Ask(ini)){ask=false;continue;}
-                shown=Panel::Question;
-                prompts.Show(shown,"Allow automatic crash reports?<br>At startup, the mod can send a scrubbed minidump and build details to Sentry. Nothing is sent without a valid upload destination.");
             }else if(now-started>=30000)break;
         }
         Sleep(40);
@@ -187,12 +169,12 @@ inline void ServeMenu(const fs::path& root,const fs::path& ini,std::uint64_t bir
 }
 struct MenuLifetime {
     std::jthread worker;
-    void Start(const fs::path& dir,const fs::path& ini,std::uint64_t birth,bool verified) noexcept {
+    void Start(const fs::path& dir,std::uint64_t birth,bool verified) noexcept {
         if(!verified||!birth||!PinReporter()){StopMenu();return;}
         try {
             observing=true;
-            worker=std::jthread([dir,ini,birth]{
-                try {ServeMenu(dir/L"NoReturnCrashReports",ini,birth);}catch(...){}
+            worker=std::jthread([dir,birth]{
+                try {ServeMenu(dir/L"NoReturnCrashReports",birth);}catch(...){}
                 StopMenu();
             });
         }catch(...){StopMenu();}

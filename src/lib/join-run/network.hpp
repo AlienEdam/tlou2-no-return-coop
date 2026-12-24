@@ -615,7 +615,9 @@ public:
                 else {
                     const auto expected=Destination();
                     if(punched==directAttempt_&&from==expected&&probeNonce_&&availability.nonce==probeNonce_&&probeTicket_==shared.flow.Attempt()){
-                        shared.Apply(shared.flow.Available(probeTicket_,availability.available,availability.build==ActiveHandshakeBuild()));probeNonce_=0;
+                        if(availability.build!=ActiveHandshakeBuild())shared.Fail(setup::Compatibility(availability.build));
+                        else shared.Apply(shared.flow.Available(probeTicket_,availability.available,true));
+                        probeNonce_=0;
                     }
                 }
                 continue;
@@ -665,7 +667,7 @@ public:
             const auto destination=Destination();
             if(auto retry=client_->Poll(now))SendControl(destination,*retry,directAttempt_);
             if(client_->Status().state==join_flow::ClientSession::State::Failed)
-                shared.Fail(client_->LastReason()==join_flow::Reason::BuildMismatch?Failure::Incompatible:Failure::Unavailable);
+                shared.Fail(client_->LastReason()==join_flow::Reason::BuildMismatch?Failure::UpdateNeeded:Failure::Unavailable);
         }
         if(setup::enabled)SetupTick(now);
         if(deferExpiry&&!shared.resetPending&&!svc.path.paired)svc.Tick(now);

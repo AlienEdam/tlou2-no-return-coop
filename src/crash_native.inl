@@ -37,13 +37,12 @@ inline const char* Label(std::uint64_t id){
     }
     if(id==AcceptId){
         switch(visible){
-        case Panel::Question:return "Yes";
         case Panel::Folder:return "Open report folder";
         case Panel::GitHub:return "Report on GitHub";
         default:return "OK";
         }
     }
-    if(id==BackId)return visible==Panel::Question?"No":visible==Panel::Folder?"Next":"Close";
+    if(id==BackId)return visible==Panel::Folder?"Next":"Close";
     return nullptr;
 }
 inline bool Top(void* stack,void* box){

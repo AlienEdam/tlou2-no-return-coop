@@ -581,7 +581,8 @@ static void Units() {
     practiceProfile=false;Check(ActiveHandshakeBuild()==HandshakeBuild,"normal handshake version");
     practiceProfile=true;Check(ActiveHandshakeBuild()!=HandshakeBuild,"practice and ordinary clients cannot join each other");practiceProfile=false;
     GuestHitUnits();GuestCaptureUnits();MovementUnits();PartnerEntryWaitUnits();EnemyUnits();ArchivedArchetypes();EquipmentUnits();PairedMeleeUnits();R17VictimCommandUnits();R23NativePlayerFacePlayback();R17EnemyCommandLoadUnits();
-    static_assert(HandshakeBuild==0x3254464e);
+    static_assert(HandshakeBuild!=0x3254464e);
+    static_assert(ReleaseBuild("standalone-r100")!=ReleaseBuild("standalone-r101"));
     for(const auto previousBuild:{0x3832524eu,0x3733524eu,0x3833524eu,0x3933524eu,0x3034524eu,0x3134524eu,0x3234524eu,0x3334524eu,0x3434524eu,0x3534524eu,0x3634524eu,0x3734524eu,0x3834524eu,0x3934524eu,0x3035524eu,0x3135524eu,0x3235524eu,0x3335524eu,0x3435524eu,0x3535524eu,0x3635524eu,0x3735524eu,0x3835524eu,0x3935524eu,0x3036524eu,0x3136524eu,0x3236524eu,0x3336524eu,0x3436524eu,0x3536524eu,0x3636524eu,0x3736524eu,0x3836524eu,0x3936524eu,0x3037524eu}){
         join_flow::HostSession currentHost(28771,HandshakeBuild);
         join_flow::ClientSession previousGuest(28771,previousBuild);
@@ -1379,6 +1380,9 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "trace_writing.hpp"
 #include "dog_presentation.hpp"
 int main(int argc,char** argv){
+    if(argc==3&&std::string_view(argv[1])=="public-launch")return coop_profile_tests::PublicLaunch(argv[2]);
+    // Offline observation suites exercise the recording path explicitly.
+    standalone::trace_options::Configure([](auto){return 1;});
     if(argc==2&&std::string_view(argv[1])=="dog-presentation"){
         try{dog_tests::Run();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }

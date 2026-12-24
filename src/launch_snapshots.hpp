@@ -43,27 +43,6 @@ inline Owner Identity(const fs::path& file){
 inline fs::path Named(const fs::path& folder,const std::string& stem,Owner id){
     return folder/(stem+"."+std::to_string(id.pid)+"."+std::to_string(id.birth)+".json");
 }
-inline void Prune(const fs::path& folder,const std::string& stem,size_t keep){
-    const auto prefix=stem+".";
-    std::vector<std::pair<Number,fs::path>> archived;
-    std::error_code ec;
-    for(fs::directory_iterator it(folder,ec),end;!ec&&it!=end;it.increment(ec)){
-        const auto filename=it->path().filename().wstring();
-        if(!std::all_of(filename.begin(),filename.end(),[](wchar_t x){return x>0&&x<128;}))continue;
-        std::string ascii;
-        ascii.reserve(filename.size());
-        for(const auto ch:filename)ascii.push_back(static_cast<char>(ch));
-        std::string_view tail(ascii);
-        if(!tail.starts_with(prefix))continue;
-        tail.remove_prefix(prefix.size());
-        Owner id;
-        if(NumberAt(tail,id.pid,'.')&&NumberAt(tail,id.birth,'.')&&tail=="json"&&it->is_regular_file(ec))
-            archived.emplace_back(id.birth,it->path());
-    }
-    if(ec||archived.size()<=keep)return;
-    std::sort(archived.begin(),archived.end());
-    for(size_t i=0;i<archived.size()-keep;++i)fs::remove(archived[i].second,ec);
-}
 // A quiet terminal report has one payload and two directory entries on NTFS.
 inline bool PublishCanonical(const fs::path& named,const fs::path& canonical){
     if(named==canonical)return true; // Rotate found a locked canonical file.
@@ -87,8 +66,6 @@ inline fs::path Rotate(const fs::path& folder,const std::string& stem,Owner curr
         else
             available=old.birth&&MoveFileW(live.c_str(),archive.c_str());
     }else available=!ec;
-    // A locked canonical file still counts as a previous launch.
-    Prune(folder,stem,available?8:7);
     return available?live:Named(folder,stem,current);
 }
 }

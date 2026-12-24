@@ -18,7 +18,7 @@ inline void StateQueryBudget(){
     wchar_t dir[MAX_PATH]{},file[MAX_PATH]{};
     Check(GetTempPathW(MAX_PATH,dir)&&GetTempFileNameW(dir,L"hsq",0,file),"create disposable human-state INI");
     struct Cleanup{const wchar_t* path;~Cleanup(){DeleteFileW(path);}} cleanup{file};
-    Check(h::FromIni(file),"missing human trace option defaults on");
+    Check(!h::FromIni(file),"missing human trace option defaults off");
     const auto setting=[&](const wchar_t* value){
         Check(WritePrivateProfileStringW(L"NoReturnCoop",L"TraceHumanState",value,file)!=FALSE,"write human trace test option");
         return h::FromIni(file);

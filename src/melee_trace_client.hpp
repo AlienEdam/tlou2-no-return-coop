@@ -29,8 +29,7 @@ inline U VerifyPins(U base,std::string_view image){
         if(MatchPin(static_cast<Tap>(i),reinterpret_cast<const void*>(base+pins[i].rva)))mask|=U{1}<<i;
     return mask;
 }
-inline void Start(const std::filesystem::path& folder,U base,std::string_view image,std::string_view plugin){
-    const auto ini=coop_profile::ReadPath(folder);
+inline void Start(const std::filesystem::path& folder,U base,std::string_view image,std::string_view plugin,const std::filesystem::path& ini){
     if(!GetPrivateProfileIntW(coop_profile::Section(ini.c_str()),L"MeleeTrace",1,ini.c_str()))return;
     const U pid=GetCurrentProcessId(),birth=freeze::Birth(GetCurrentProcess());
     const auto path=folder/(L"NoReturnCoop.trace."+std::to_wstring(pid)+L"."+std::to_wstring(birth)+L".bin");

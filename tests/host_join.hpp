@@ -269,7 +269,9 @@ inline void Messages(){
             [&](auto,const auto& data){Check(ReadProbe(data,busy)&&busy.build!=ActiveHandshakeBuild(),"old client sees incompatible build");});
         Check(pair.host.Warning()==Failure::JoinMode,"host mode notice");
         pair.host.Receive(Guest,ProbeWire({false,false,v::Build(true)^0x100u,24}),pair.now,[](auto,const auto&){});
-        Check(pair.host.Warning()==Failure::UpdateNeeded&&!std::strstr(FailureText(pair.host.Warning()),"JoinFlow"),"host version notice");
+        Check(pair.host.Warning()==Failure::UpdateNeeded&&std::strstr(FailureText(pair.host.Warning()),"versions differ")&&
+              std::strstr(FailureTitle(pair.host.Warning()),"VERSION")&&v::Compatibility(0x3254464e)==Failure::UpdateNeeded,
+              "both menus identify a mod version mismatch separately from join mode");
         g.Choose(pick,55);h.Choose(pick,55);
         pair.Beat();
         Check(h.parallelLoad&&h.other.kind==v::Kind::Ready&&h.other.character==pick&&!g.Handoff()&&!h.Handoff(),"same-character ready and no early start");

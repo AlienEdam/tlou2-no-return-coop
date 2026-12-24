@@ -183,16 +183,6 @@ inline std::vector<fs::path> Reports(const fs::path& root){
     std::erase_if(names,[](const fs::path& file){Claim c;return !c.Open(file);});
     return names;
 }
-inline void Prune(const fs::path& root){
-    const auto all=Reports(root);
-    for(size_t i=5;i<all.size();++i){
-        Claim c;
-        if(c.Open(all[i],true)&&c.archive.Erase()){
-            c.state.Erase();
-            File local;if(local.Open(Marker(all[i],L".local.json"),DELETE))local.Erase();
-        }
-    }
-}
 // Private sibling, excluded from the ZIP, state record and transport.
 struct LocalDiagnostic {
     fs::path path;
@@ -276,7 +266,6 @@ inline fs::path Save(const fs::path& root,const fs::path& ini,const Snapshot& sn
             }
             if(receipt){receipt->rename=1;receipt->stage=9;}
         }
-        Prune(root);
         return zip;
     }
     return {};

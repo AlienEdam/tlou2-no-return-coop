@@ -38,7 +38,7 @@ inline bool watchStanding{};
 inline std::atomic<Id> attempts[2]{};
 // A failed second build can leave both engine serials pointing at the first.
 inline Id BeginProgram(unsigned seat){
-    return enabled?attempts[seat].fetch_add(1)+1:0;
+    return (enabled||watchStanding)?attempts[seat].fetch_add(1)+1:0;
 }
 inline bool Completed(const Graph& g,unsigned seat,Life life,Id frame,Id rig,Id built,Id finished){
     return g.life==life&&g.frame==frame&&rig&&g.rig==rig&&g.serial&&g.serial==built&&g.serial==finished&&
@@ -72,7 +72,7 @@ template<class T,unsigned N> struct Recent {
 inline Recent<Hit,24> hits;
 inline Recent<Pose,96> poses;
 inline void Draw(unsigned seat,Life life,Id frame,bool seen,bool completed,const Layer& layer,const Program& program={}){
-    if(!enabled||!life.episode||seat>1||watch[seat].load()!=life)return;
+    if((!enabled&&!watchStanding)||!life.episode||seat>1||watch[seat].load()!=life)return;
     const bool known=completed&&layer.clip&&!layer.uncertain&&std::isfinite(layer.phase)&&
         std::isfinite(layer.weight)&&layer.weight>0.f;
     if(watchStanding&&known&&seen&&program.fit&&layer.clip==program.fit.name)

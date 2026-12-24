@@ -49,7 +49,8 @@ inline void Encodings(){
 inline void Switches(){
     constexpr std::array<std::wstring_view,5> keys{
         L"TraceSpawnPlacement",L"TraceWaveGate",L"TraceBite",L"TraceKnee",L"TraceWoundDecisions"};
-    Check(opt::placement&&opt::wave&&opt::bite&&opt::knee&&opt::wound,"recorders default on");
+    opt::Configure([](auto){return 0;});
+    Check(!opt::placement&&!opt::wave&&!opt::bite&&!opt::knee&&!opt::wound,"public recording defaults");
     for(unsigned i=0;i<=keys.size();++i){
         opt::Configure([&](std::wstring_view key){return i==keys.size()||keys[i]!=key;});
         standalone::evidence::Spawns spawns;

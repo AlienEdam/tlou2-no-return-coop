@@ -58,6 +58,6 @@ inline void Quit(UINT code){
     if(auto* r=current.load()){r->quitCode=code;r->quitTick=GetTickCount64();}
 }
 inline void Path(Receipt& r,const std::filesystem::path& path){
-    wcsncpy_s(r.destination,path.c_str(),_TRUNCATE);
+    wcsncpy_s(r.destination,path.filename().c_str(),_TRUNCATE);
 }
 }

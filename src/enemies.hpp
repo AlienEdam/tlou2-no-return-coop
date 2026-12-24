@@ -1139,7 +1139,7 @@ inline void ReadRootLocatorOption(const wchar_t* ini){
     const bool matched=_wcsicmp(timing,L"matched")==0;
     matchedTiming.store(matched);
     humanFreeMotion=matched&&mode==M::Host&&GetPrivateProfileIntW(coop_profile::Section(ini),L"HumanFreeMotion",1,ini)==1;
-    traceHumanStance=GetPrivateProfileIntW(coop_profile::Section(ini),L"TraceHumanStance",1,ini)==1;
+    traceHumanStance=GetPrivateProfileIntW(coop_profile::Section(ini),L"TraceHumanStance",0,ini)==1;
     const bool allHumans=mode==M::Host&&GetPrivateProfileIntW(coop_profile::Section(ini),L"HumanHostMotion",1,ini)==1;
     host_timing::humanAllStates=allHumans;
     host_timing::humanEnabled=allHumans||humanFreeMotion.load();

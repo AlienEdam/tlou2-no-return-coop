@@ -300,7 +300,7 @@ struct Shared {
 inline Shared shared;
 inline const char* FailureText(Failure e) {
     switch(e) {
-    case Failure::UpdateNeeded:return "Update needed. Both players need the same mod version.";
+    case Failure::UpdateNeeded:return "Your co-op mod versions differ. Install the same version on both PCs, then host again.";
     case Failure::JoinMode:return setup::OtherMode();
     case Failure::ProfileMismatch:return "Both players need the same practice settings.";
     case Failure::Full:return "This host already has a partner or is no longer accepting players.";
@@ -312,7 +312,7 @@ inline const char* FailureText(Failure e) {
     case Failure::MissingAddress:return "Enter your friend's IPv4 address to join their run.";
     case Failure::PromptUnavailable:return "The IP address prompt could not open. Please try JOIN RUN again.";
     case Failure::MenuTransition:return "The join menu could not continue. Please try JOIN RUN again.";
-    case Failure::Incompatible:return "The two players need the same Native Join Run build and matching run settings.";
+    case Failure::Incompatible:return "Use the same co-op mod version and matching run settings on both PCs.";
     case Failure::InviteFailed:return "Could not create a secure invite. Try INVITE again.";
     case Failure::LobbyUnavailable:return "Could not find the invite. Check the code.<br>Same network? Join with the host's local IP shown on INVITE.";
     case Failure::NoOffer:return "No offer from the host in 60 seconds.<br>Same network? Join with the host's local IP shown on INVITE.";
@@ -330,7 +330,7 @@ inline const char* FailureText(Failure e) {
     }
 }
 inline const char* FailureTitle(Failure e) {
-    if(e==Failure::UpdateNeeded)return "UPDATE NEEDED";
+    if(e==Failure::UpdateNeeded)return "MOD VERSION MISMATCH";
     if(e==Failure::SetupCancelled)return "SESSION ENDED";
     if(e==Failure::Unavailable)return "NO GAMES AVAILABLE";
     if(e==Failure::Disconnected)return "CONNECTION LOST";
