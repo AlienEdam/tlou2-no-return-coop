@@ -150,7 +150,7 @@ template<class Muzzle> void SpawnedWith(Capture c,void* result,Id now,Muzzle&& m
     c.event.particles=Particles(object);
     // An authored shot can intentionally have no tracer. Its sound and separate
     // muzzle particles are still reported by their own capture paths.
-    if(!c.event.particles){if(c.local)++emptyTrails;return;}
+    if(!c.event.particles){if(c.local&&object)++emptyTrails;return;}
     if(!c.local){CreditVisible(c,false,now);return;}
     unsigned generation{};if(!id::Read(object+0x94,generation)||!generation)return;
     const Track track{object,generation,c,now};
