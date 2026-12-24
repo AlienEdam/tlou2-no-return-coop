@@ -165,13 +165,21 @@ struct TimedGuest {
     struct Call {unsigned provider;bool post;Time begin,end,limit;};
     std::vector<Call> calls;
     bool online[2]{};
+    Time nextReadMs{50};
+    bool host{};
+    direct::Service* observe{};
     explicit TimedGuest(rv::Fake& b):bus(b){}
     Time Now()const{return now;}
     bool Advance(unsigned i,bool post,Time until){
-        Check(now<until&&until-now<=1500&&until<start+setup::RaceMs,"bounded guest operation");
+        Check(now<until&&until-now<=1500&&(host||until<=start+9850),"bounded menu operation");
         const auto begin=now;
-        const bool ok=online[i]&&now+50<until;
-        now=ok?now+50:until;
+        const auto duration=post?50:std::exchange(nextReadMs,Time{50});
+        const bool ok=online[i]&&now+duration<until;
+        now=ok?now+duration:until;
+        if(observe&&now==start+7200){
+            observe->path.advertised=net::guestEp;
+            observe->CheckMenuReply();
+        }
         calls.push_back({i,post,begin-start,now-start,until-start});
         return ok;
     }
@@ -202,7 +210,7 @@ inline void LateReply(unsigned provider,Return service,Time sendAt,bool lastPoll
     Check(pump(offered-50).remote&&guest.now==start+offered&&job.phase==lobby::Phase::Joining&&
           guest.calls.back().provider==provider,"offer accepted from the reachable provider");
     if(lastPoll){
-        Check(guest.calls.back().limit==8200&&p.g.replyPending,"late lookup preserves a complete return attempt");
+        Check(guest.calls.back().limit==9649&&p.g.replyPending,"late lookup preserves a complete return attempt");
     }else{
         const auto n=guest.calls.size();
         for(Time t=3100;t<=7150;t+=150)pump(t);
@@ -241,6 +249,45 @@ inline void LateReply(unsigned provider,Return service,Time sendAt,bool lastPoll
     std::printf("Menu return provider %u offer %llu send %llu operations %zu done %llu confirmed %u warning %u\n",
         provider,offered,sendAt,calls.size(),guest.now-start,unsigned(result.ready),unsigned(job.MenuUnavailable()));
 }
+// Replay the M2 worker schedule with independent host and guest clocks.
+// Only the guest's last GET varies. The offer itself wakes the reply worker.
+inline void LateOffer(Time duration,bool outage=false){
+    Pair p(net::hostEp,{},true);
+    TimedGuest guest(p.bus),host(p.bus);
+    host.host=true;
+    guest.observe=&p.g;
+    host.online[0]=host.online[1]=guest.online[0]=guest.online[1]=true;
+    lobby::Exchange client(p.g.lobby.code,p.g.lobby.menuTag),server(p.h.lobby.code,p.h.lobby.menuTag);
+    const auto poll=[&](Time elapsed){
+        guest.now=start+elapsed;
+        return rv::Pump(client,guest,p.g,*p.guest,guest.now);
+    };
+    for(Time t=400;t<8000;t=guest.now-start+lobby::WorkerIntervalMs)
+        Check(!poll(t).remote,"no offer before the host observation");
+    Check(guest.calls.size()==20&&guest.calls.back().end==7250,"last empty feed before the offer");
+    Check(p.g.path.advertised==net::guestEp&&!p.g.replyPending&&!p.g.path.candidate.port,"M2 waiting for a valid offer");
+    host.now=start+7500;
+    Check(!rv::Pump(server,host,p.h,*p.host,host.now).remote&&host.calls.size()==6&&
+          host.calls[2].post&&host.calls[2].end==7650&&host.calls.back().end==7800,"late host offer on both feeds");
+    guest.nextReadMs=duration;
+    const auto offer=poll(8000);
+    const auto accepted=8000+duration;
+    Check(offer.remote&&p.g.replyPending&&!p.g.lobby.MenuUnavailable()&&p.g.path.candidate==net::hostEp&&
+          guest.calls.back().limit==9500&&guest.calls.back().end==accepted,"in-flight offer survives lookup cutoff");
+    p.g.replyPending=false;
+    guest.online[0]=guest.online[1]=!outage;
+    guest.calls.clear();
+    const auto result=poll(accepted);
+    Check(!guest.calls.empty()&&guest.calls.front().post&&guest.calls.front().provider==0&&
+          guest.calls.front().begin==accepted&&guest.calls.front().limit==accepted+1500&&
+          guest.now<=start+9850&&p.g.lobby.deadline==start+10000&&
+          result.unavailable==outage&&p.g.lobby.MenuUnavailable()==outage,"immediate full send and unchanged deadline");
+    host.now=start+8700;
+    const auto answer=rv::Pump(server,host,p.h,*p.host,host.now);
+    Check(answer.remote.has_value()==!outage&&!p.h.path.peer.port&&!p.g.path.peer.port,"UDP proof still required");
+    if(!outage)Check(guest.calls.front().end==accepted+50&&host.calls.size()>6&&host.calls[6].end==8750&&
+                     p.h.path.candidate==net::guestEp,"host fetched the late reply at 8750 ms");
+}
 inline void Timing(){
     for(unsigned provider:{0u,1u}){
         LateReply(provider,Return::Offering,7200);
@@ -251,6 +298,10 @@ inline void Timing(){
         LateReply(provider,Return::Offering,8501);
     }
     LateReply(0,Return::Offering,8199,true);
+    for(Time duration=200;duration<=350;++duration)LateOffer(duration);
+    LateOffer(250,true);
+    LateOffer(350,true);
+    std::puts("PASS r804 all 151 in-flight M2 reads from 200 to 350 ms, immediate replies and late outages");
     std::puts("PASS r804 2950 ms offer, 7200 ms observation, either provider, reserved send, late outage and UDP deadline");
 }
 

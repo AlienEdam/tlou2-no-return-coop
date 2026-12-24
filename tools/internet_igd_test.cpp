@@ -5,11 +5,33 @@ int main(int argc,char** argv) {
     const bool pc3=std::string_view(argv[1])=="internet-igd-pc3";
     const std::string_view mode=argv[1];
     const bool replaced=mode=="manual"||mode=="cancel"||mode=="restored";
-    if(!pc3&&!replaced&&mode!="internet-igd-loopback")return 2;
+    if(!pc3&&!replaced&&!mode.starts_with("cleanup-")&&mode!="internet-igd-loopback")return 2;
     const auto port=std::stoul(argv[2]);if(!port||port>65535)return 2;
     WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))return 3;
     struct Cleanup{~Cleanup(){WSACleanup();}} cleanup;
-    native_join::internet::Gateway gateway({0x7f000001,0x7f000001},0x7f000001,static_cast<unsigned short>(port));
+    std::stop_source worker;
+    native_join::internet::Gateway gateway({0x7f000001,0x7f000001},0x7f000001,static_cast<unsigned short>(port),worker.get_token());
+    if(mode.starts_with("cleanup-")){
+        using namespace native_join::internet;
+        Mapping map(gateway,29100,true,true);
+        if(!map.Tick(0,true))return 24;
+        if(mode.starts_with("cleanup-lost")||mode=="cleanup-refused"){
+            // The simulator checks rollback even if the Add was applied.
+            return map.Get().state==State::Refused&&!map.Get().port&&map.Release()?0:25;
+        }
+        if(map.Get().state!=State::Ready||map.Get().port!=29100)return 26;
+        if(mode!="cleanup-immediate"){
+            for(unsigned p:{29101u,29102u})
+                if(gateway.Readback(p,p)!=PortCheck::Match)return 27;
+        }
+        if(mode=="cleanup-exit"||mode=="cleanup-immediate"){
+            worker.request_stop();
+            return 0; // Exercise the worker's destructor path while stopped.
+        }
+        if(mode=="cleanup-renew"&&(!map.Tick(RenewMs,true)||map.Get().state!=State::Ready))return 28;
+        if(mode=="cleanup-stuck"&&map.Release())return 29;
+        return map.Release()?0:30;
+    }
     if(replaced){
         using namespace native_join::internet;
         Mapping map(gateway,29100,true,true);

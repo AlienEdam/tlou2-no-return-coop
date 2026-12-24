@@ -82,7 +82,7 @@ class Exchange {
     // a full operation, including the host's polling and retry slots.
     template<class Transport,class Clock>
     bool Deliver(Transport& transport,Delivery& d,unsigned i,const Clock& clock,std::uint64_t until,
-                 std::string* feed=nullptr,bool menuGuest=false) {
+                 std::string* feed=nullptr,bool menuGuest=false,std::uint64_t feedBy=0) {
         if(d.confirmed[i])return true;
         const auto now=clock();
         if(now<d.retry[i]||now>=until||(!menuGuest&&now+budget_>until))return false;
@@ -101,13 +101,16 @@ class Exchange {
             // A late successful reply POST can still reach HOST. Do not
             // turn lack of time to confirm it into a service outage.
             if(at>=until||(at+budget_>until&&(!menuGuest||!feed)))return false;
-            const auto end=(std::min)(at+budget_,until);
+            // A lookup confirmation also reads the offer feed. Admit it
+            // before the lookup cutoff, then allow the normal read timeout.
+            const auto end=(std::min)(at+budget_,feedBy?feedBy:until);
             std::string cached;
             auto& body=feed?*feed:cached;
             bool read;
             if constexpr(requires{transport.GetUntil(i,cipher_.topic,body,end);})
                 read=transport.GetUntil(i,cipher_.topic,body,end);
             else read=transport.Get(i,cipher_.topic,body);
+            if(!read&&menuGuest)body.clear(); // Never parse a partial offer feed.
             if(read&&Contains(body,d.wire)){
                 Note(clock(),step,"confirmed",i);
                 d.confirmed[i]=true;
@@ -300,8 +303,8 @@ public:
             requestPost_.wire=cipher_.Seal(request,seconds);
             request_=request.id;guestAttempt_=request.attempt;
         }
-        // Even a slow lookup must leave a worker turn and one complete
-        // reply POST to the provider that actually returned the offer.
+        // Stop starting lookups early. An admitted feed read can still
+        // finish and wake the reply worker immediately, without a sleep.
         const bool menuLookup=state.menuTag&&state.phase==Phase::Lookup;
         const auto reserve=budget_+WorkerIntervalMs;
         const auto pollBy=menuLookup?(replyBy>reserve?replyBy-reserve:0):state.deadline;
@@ -310,16 +313,24 @@ public:
             if(clock()<retry_[i])continue;
             if(clock()+budget_>state.deadline)break;
             const auto until=offer_?(std::min)(pollBy,offer_->Retry(clock(),budget_)):pollBy;
-            if(clock()>=until)break;
+            const auto begin=clock();
+            if(begin>=until)break;
+            const auto readBy=menuLookup?replyBy:until;
+            bool confirmed=true;
             std::string body;
             if(state.phase==Phase::Lookup&&!requestPost_.confirmed[i]){
                 if(state.menuTag&&clock()>=requestPost_.retry[i])attempted=true;
-                if(!Deliver(transport,requestPost_,i,clock,until,&body,menuLookup))continue;
+                if(!Deliver(transport,requestPost_,i,clock,until,&body,menuLookup,readBy)){
+                    // A busy feed may already have evicted our request but
+                    // still contain the authenticated offer answering it.
+                    if(!menuLookup||body.empty())continue;
+                    confirmed=false;
+                }
             }else{
                 bool read=false;
                 if constexpr(requires{transport.GetUntil(i,cipher_.topic,body,until);})
-                    read=transport.GetUntil(i,cipher_.topic,body,state.menuTag?(std::min)(until,clock()+budget_):until);
-                else if(clock()+budget_<=until)read=transport.Get(i,cipher_.topic,body);
+                    read=transport.GetUntil(i,cipher_.topic,body,state.menuTag?(std::min)(readBy,begin+budget_):until);
+                else if(begin+budget_<=readBy)read=transport.Get(i,cipher_.topic,body);
                 else break;
                 if(!read){
                     if(clock()>=until){
@@ -332,7 +343,6 @@ public:
                 }
             }
             attempted=true;
-            online=true;
             auto lines=Recent(body);
             bool rejected=false;
             if(state.phase==Phase::Lookup)Note(clock(),"lookup_reply",body.empty()?"empty":"ok",i);
@@ -350,6 +360,7 @@ public:
                 if(end==lines.npos)break;
                 lines.remove_prefix(end+1);
             }
+            if(confirmed||result.remote)online=true;
         }
         if(online)failedRounds_=0;
         else if(attempted)++failedRounds_;

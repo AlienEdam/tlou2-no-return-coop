@@ -19,7 +19,7 @@ def envelope(body):
             '"><s:Body>' + body + '</s:Body></s:Envelope>').encode()
 
 
-def run(exe, pc3=False, replacement=None):
+def run(exe, pc3=False, replacement=None, cleanup=None):
     entries, calls, errors = {}, [], []
     readbacks, writes, deletes = [], [], []
     # For each score, slots 0-2 are created here. Slots 3-4 already
@@ -36,6 +36,9 @@ def run(exe, pc3=False, replacement=None):
             values["NewPortMappingDescription"] = "Manual"
         return values
 
+    game, control = 29101, 29102
+    lost = game if cleanup == "lost-game" else control
+    events = []
     base = 28771
     occupied = base + 2
     if pc3:
@@ -100,11 +103,22 @@ def run(exe, pc3=False, replacement=None):
                     port = int(args["NewExternalPort"])
                     assert args["NewProtocol"] == "UDP" and not args["NewRemoteHost"]
                     if name == "GetSpecificPortMappingEntry":
+                        events.append(("read", port))
                         if port not in entries:
                             self.fault(714)
                             return
                         values = dict(entries[port])
-                        if replacement and port == 29101:
+                        if cleanup:
+                            readbacks.append(port)
+                            if port == control and readbacks.count(port) == 1:
+                                if cleanup == "one-blank":
+                                    values["NewPortMappingDescription"] = ""
+                                if cleanup in ("cancel", "renew"):
+                                    entries[port].update(NewPortMappingDescription="Manual", NewLeaseDuration="0")
+                                if cleanup == "lost-retry":
+                                    self.close_connection = True
+                                    return
+                        elif replacement and port == 29101:
                             readbacks.append(port)
                             if len(readbacks) == 2:
                                 # Replace the lost entry before the next check. The
@@ -150,20 +164,38 @@ def run(exe, pc3=False, replacement=None):
                         assert args["NewInternalClient"] == "127.0.0.1"
                         assert args["NewEnabled"] == "1" and args["NewLeaseDuration"] == "3600"
                         writes.append(port)
+                        events.append(("add", port))
                         if port == occupied:
                             self.fault(718)
                             return
                         expected = {base + 1: base + 1, base + 3: base + 1, base + 4: base + 2}
                         if pc3:
                             expected = {p: 28772 + p % 2 for p in (28776, 28777, 28778, 28779, 28782)}
-                        if replacement:
-                            expected = {29101: 29101, 29102: 29102}
+                        if replacement or cleanup:
+                            expected = {game: game, control: control}
                         if pc3 and 29000 <= port < 29080:
                             expected = {port: 28772}
                         # The attempt at the next base may also meet the existing reservation on its first port.
                         assert int(args["NewInternalPort"]) == expected[port]
                         entries[port] = {key: args[key] for key in ("NewInternalPort", "NewInternalClient",
                                                                     "NewEnabled", "NewPortMappingDescription", "NewLeaseDuration")}
+                        if cleanup:
+                            if cleanup in ("cancel", "renew", "exit", "immediate", "lost-rewrite"):
+                                entries[port]["NewPortMappingDescription"] = "Router " + str(port)
+                            if cleanup == "blank":
+                                entries[port]["NewPortMappingDescription"] = ""
+                            if cleanup == "refused" and port == control:
+                                entries[port].update(NewPortMappingDescription="Manual", NewLeaseDuration="0")
+                                self.fault(501)
+                                return
+                            if cleanup.startswith("lost-") and port == lost:
+                                if cleanup == "lost-missing":
+                                    del entries[port]
+                                if cleanup == "lost-other":
+                                    entries[port]["NewInternalPort"] = "29103"
+                                # Fail after applying the write, before sending any HTTP response.
+                                self.close_connection = True
+                                return
                         if pc3 and 29000 <= port < 29080 and (port - 29000) % 5 == 0:
                             for slot in (3, 4):
                                 entries[port + slot] = row(entries[port], (port - 29000) // 5)
@@ -171,8 +203,15 @@ def run(exe, pc3=False, replacement=None):
                             entries[port]["NewInternalClient"] = "127.0.0.2"
                     elif name == "DeletePortMapping":
                         assert port in entries and port != occupied
+                        if cleanup:
+                            assert events[-1] == ("read", port)
+                            assert entries[port]["NewLeaseDuration"] != "0"
                         deletes.append(port)
-                        del entries[port]
+                        events.append(("delete", port))
+                        if cleanup == "stuck" and port == control and deletes.count(port) <= 3:
+                            pass  # Three acknowledgements with the forward still in place.
+                        else:
+                            del entries[port]
                     else:
                         raise AssertionError(name)
                 xml = "".join(f"<{k}>{v}</{k}>" for k, v in values.items())
@@ -196,33 +235,50 @@ def run(exe, pc3=False, replacement=None):
             except Exception as exc:
                 errors.append(repr(exc))
 
-        server = threading.Thread(target=http.serve_forever, daemon=True)
+        server = threading.Thread(target=http.serve_forever, args=(0.05,), daemon=True)
         discovery = threading.Thread(target=discover, daemon=True)
         server.start()
         discovery.start()
         try:
             mode = replacement or ("internet-igd-pc3" if pc3 else "internet-igd-loopback")
+            if cleanup:
+                mode = "cleanup-" + cleanup
             subprocess.run([exe, mode, str(ssdp.getsockname()[1])], check=True, timeout=20)
         finally:
             http.shutdown()
             server.join(3)
             discovery.join(11)
     assert not errors, errors
+    if cleanup:
+        kept = cleanup in ("cancel", "renew", "one-blank", "lost-other", "refused")
+        assert set(entries) == ({control} if kept else set()), (cleanup, sorted(entries))
+        assert writes == [game] + ([] if cleanup == "lost-game" else [control]) + ([game] if cleanup == "renew" else [])
+        assert deletes.count(game) == 1
+        assert deletes.count(control) == (4 if cleanup == "stuck" else int(not kept and cleanup not in ("lost-game", "lost-missing")))
+        if cleanup.startswith("lost-"):
+            assert events[events.index(("add", lost)) + 1] == ("read", lost)
+        for idx, (action, port) in enumerate(events):
+            if action == "delete":
+                assert events[idx + 1] == ("read", port)
+        print("Router cleanup", cleanup, "writes", writes, "deletes", deletes, "remaining", sorted(entries))
+        return
     if replacement:
         assert set(entries) == {29101} and entries[29101]["NewLeaseDuration"] == "0"
         assert writes == [29101, 29102] + ([] if replacement == "cancel" else [29102])
         assert deletes == [29102] and len(readbacks) == (3 if replacement == "cancel" else 4)
         return
     if pc3:
-        assert {p for p in entries if p < 29000} == set(range(28776, 28783))
-        assert [p for p in writes if p < 29000] == [28776, 28777, 28778, 28779, 28782]
-        assert [readbacks.count(p) for p in range(28776, 28780)] == [3, 3, 2, 2]
-        print("PASS r804 PC3 six 7/15 readbacks stay usable without renewing or deleting rewritten rules")
+        assert {p for p in entries if p < 29000} == {28780, 28781, 28782}
+        assert [p for p in writes if p < 29000] == [28776, 28777] * 2 + [28778, 28779] * 2 + [28782]
+        assert [readbacks.count(p) for p in range(28776, 28780)] == [4, 4, 3, 3]
+        assert deletes[:4] == list(range(28776, 28780))
+        print("PASS r804 PC3 six 7/15 readbacks, four rewritten forwards renewed and all four deleted")
         for score in range(16):
             p = 29000 + 5 * score
             assert readbacks.count(p) == 1
-            assert [writes.count(p + i) for i in range(5)] == [1, 1 + (score == 15), 1, 0, 0], score
-        assert deletes == [29075, 29076, 29077], deletes
+            assert [writes.count(p + i) for i in range(5)] == [1, 1 + (score in (7, 15)), 1, 0, 0], score
+        # Score 7 in slot 0 changes labels on the second read. Slots 1 and 2 stay stable.
+        assert deletes[4:] == [29036, 29037, 29075, 29076, 29077], deletes
         print("PASS r804 all 16 gateway scores with independent readback, tracked and untracked renewal and cancel")
         return
     # Control lost ownership during the simulated mismatches. Gameplay
@@ -240,3 +296,9 @@ if __name__ == "__main__":
     for case in ("manual", "cancel", "restored"):
         run(sys.argv[1], replacement=case)
     print("PASS r804 missing via specific or generic lookup, manual replacement, renewal, cancel and copied label")
+    for case in ("exit", "immediate", "blank", "one-blank", "cancel", "renew", "stuck", "refused"):
+        run(sys.argv[1], cleanup=case)
+    print("PASS r804 Cancel, stopped worker, stable blank, changed labels, refused Add and verified deletion retries")
+    for case in ("lost-game", "lost-control", "lost-rewrite", "lost-retry", "lost-missing", "lost-other"):
+        run(sys.argv[1], cleanup=case)
+    print("PASS r804 lost Add acknowledgement on either listener, rewritten label, failed lookup, missing and foreign rules")

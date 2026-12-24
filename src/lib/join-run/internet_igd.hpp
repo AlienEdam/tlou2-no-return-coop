@@ -2,6 +2,7 @@
 #include "internet_ssdp.hpp"
 #include "join_observation.hpp"
 #include <charconv>
+#include <optional>
 #include <bcrypt.h>
 #include <miniupnpc.h>
 #include <upnpcommands.h>
@@ -16,10 +17,13 @@ class Gateway {
     UPNPUrls urls_{};
     IGDdatas data_{};
     std::string local_, owner_;
-    // Only this gateway instance can authorize a change. A saved label
-    // from a prior session or a usable route alone cannot prove ownership.
-    struct Lease {unsigned external{},internal{};};
-    std::array<Lease,2> added_{}; // Only successful Add calls on this gateway.
+    // Only a session Add can create a slot. The router may store
+    // an empty label, distinct from no readback yet.
+    struct Lease {
+        unsigned external{},internal{};
+        std::optional<std::string> label;
+    };
+    std::array<Lease,2> added_{};
     Lease* Added(unsigned external){
         for(auto& entry:added_)if(entry.external==external)return &entry;
         return nullptr;
@@ -34,13 +38,6 @@ class Gateway {
         if(fixedRoute_&&join_observation::attempt)
             join_observation::Note(join_observation::Gateway,event,ip,port,detail,result);
     }
-    int Lookup(unsigned port,char* client,char* internal,char* description,char* enabled) const {
-        char lease[32]{};
-        const int rc=UPNP_GetSpecificPortMappingEntry(urls_.controlURL,Service(),std::to_string(port).c_str(),
-            "UDP",nullptr,client,internal,description,enabled,lease);
-        Record("lookup",port,0,rc);
-        return rc;
-    }
 public:
     explicit Gateway(std::stop_token stop = {}) : stop_(stop) {
         unsigned long long nonce{};
@@ -48,7 +45,7 @@ public:
             owner_=Label(nonce);
     }
     Gateway(std::stop_token stop,Route route) : Gateway(stop) {route_=route;fixedRoute_=true;}
-    Gateway(Route route, std::uint32_t target, unsigned short port) : Gateway() {
+    Gateway(Route route, std::uint32_t target, unsigned short port, std::stop_token stop = {}) : Gateway(stop) {
         route_=route; target_=target; discoveryPort_=port; fixedRoute_=true;
     }
     Gateway(const Gateway&)=delete;
@@ -60,25 +57,33 @@ public:
         return route_.address;
     }
     void Close(){ FreeUPNPUrls(&urls_); urls_={}; data_={}; added_={}; }
-    // Check the pair independently of the success response. A generic listing
-    // is bounded and read-only. Never use a listed record to claim or delete a lease.
     PortCheck Readback(unsigned external,unsigned expected){
-        if(!urls_.controlURL||Stopping())return PortCheck::Unknown;
+        return Inspect(external,expected,Query::Periodic);
+    }
+private:
+    enum class Query { Periodic, BeforeAdd, Cleanup };
+    // All reads resolve the same per-port record. An orderly stop
+    // interrupts discovery and polling, but still permits cleanup.
+    PortCheck Inspect(unsigned external,unsigned expected,Query query){
+        const bool cleanup=query==Query::Cleanup;
+        if(!urls_.controlURL||(!cleanup&&Stopping()))return PortCheck::Unknown;
         char client[64]{},port[16]{},description[256]{},enabled[8]{},lease[32]{};
         const auto key=std::to_string(external);
-        auto rc=UPNP_GetSpecificPortMappingEntry(urls_.controlURL,Service(),key.c_str(),
-            "UDP",nullptr,client,port,description,enabled,lease);
-        Record("specific",external,expected,rc);
+        auto rc=UPNP_GetSpecificPortMappingEntryExt(urls_.controlURL,Service(),key.c_str(),
+            "UDP",nullptr,client,port,description,sizeof(description),enabled,lease);
+        Record(query==Query::Periodic?"specific":"lookup",external,expected,rc);
         if(rc==714){Disown(external);Record("readback",external,0,rc);return PortCheck::Missing;}
         if(rc>0||(!rc&&(!*client||!*port||!*enabled))){
+            // Only a specific missing result can authorize a new Add.
+            if(query==Query::BeforeAdd)return PortCheck::Unknown;
             // Do not multiply a transport timeout into a long enumeration.
             const auto end=GetTickCount64()+1500;
             bool found=false;
-            for(unsigned i=0;i<32&&!Stopping()&&GetTickCount64()<end;++i){
+            for(unsigned i=0;i<32&&(cleanup||!Stopping())&&GetTickCount64()<end;++i){
                 char ext[16]{},protocol[8]{},remote[128]{};
                 *client=*port=*description=*enabled=*lease=0;
-                rc=UPNP_GetGenericPortMappingEntry(urls_.controlURL,Service(),std::to_string(i).c_str(),
-                    ext,client,port,protocol,description,enabled,remote,lease);
+                rc=UPNP_GetGenericPortMappingEntryExt(urls_.controlURL,Service(),std::to_string(i).c_str(),
+                    ext,client,port,protocol,description,sizeof(description),enabled,remote,sizeof(remote),lease);
                 Record("generic",external,i,rc);
                 if(rc)break;
                 if(key==ext&&!_stricmp(protocol,"UDP")&&(!*remote||!std::strcmp(remote,"0.0.0.0"))){
@@ -93,6 +98,15 @@ public:
         }else if(rc){Record("readback",external,0,rc);return PortCheck::Unknown;}
         const unsigned checks=(local_==client?1u:0u)|(std::to_string(expected)==port?2u:0u)|
             (Enabled(enabled)?4u:0u)|(owner_==description?8u:0u);
+        if(!*client||!*port||!*enabled)return PortCheck::Unknown;
+        if(auto* own=Added(external)){
+            if((checks&7)!=7||expected!=own->internal||(own->label&&*own->label!=description))
+                *own={};
+            else if(!own->label)own->label.emplace(description);
+        }
+        if(query!=Query::Periodic)return (checks&7)==7?PortCheck::Match:PortCheck::Mismatch;
+        // Bit 8 still compares with the requested description. Only
+        // the periodic route check also needs the lease duration.
         unsigned seconds{};
         const auto end=lease+std::strlen(lease);
         const auto parsed=std::from_chars(lease,end,seconds);
@@ -101,13 +115,10 @@ public:
         const auto address=InetPtonA(AF_INET,client,&addr)==1?ntohl(addr.s_addr):0;
         Record("readback",external,checks,0,address);
         Record("lease",external,seconds,duration?0:-1);
-        // A rewritten label can identify a usable route, never permission to
-        // renew or delete. A later matching read cannot restore that right.
-        if(checks!=15)Disown(external);
-        if(!*client||!*port||!*enabled)return PortCheck::Unknown;
         if((checks&7)!=7)return PortCheck::Mismatch;
         return duration?PortCheck::Match:PortCheck::Unknown;
     }
+public:
     bool Discover(std::uint32_t) {
         Close();
         if (owner_.empty()){Record("owner_unavailable");return false;}
@@ -133,53 +144,46 @@ public:
         return ntohl(address.s_addr);
     }
     AddResult Add(unsigned external, unsigned internal, unsigned lease) {
-        if (Stopping() || !urls_.controlURL) return AddResult::Refused;
-        char client[64]{}, port[16]{}, description[256]{}, enabled[8]{};
-        const auto lookup=Lookup(external,client,port,description,enabled);
-        const auto to=std::to_string(internal), from=std::to_string(external);
-        auto* own=Added(external);
-        if(!lookup){
-            const bool listener=local_==client&&to==port&&(!fixedRoute_||Enabled(enabled));
-            if(!listener||!own||own->internal!=internal||owner_!=description){
-                Disown(external);
-                if(fixedRoute_&&listener){
-                    Record("existing",external,internal);return AddResult::Ok;
-                }
-                Record("conflict",external,internal);return AddResult::Conflict;
+        const auto check=Inspect(external,internal,Query::BeforeAdd);
+        if(check==PortCheck::Unknown||Stopping())return AddResult::Refused;
+        const bool fresh=check==PortCheck::Missing;
+        auto* slot=Added(fresh?0:external);
+        if(!fresh&&!slot){
+            if(fixedRoute_&&check==PortCheck::Match){
+                Record("existing",external,internal);return AddResult::Ok;
             }
-        }else if(lookup==714){
-            Disown(external); // Even a failed new Add must not revive a lost lease.
-        }else return AddResult::Refused;
+            Record("conflict",external,internal);return AddResult::Conflict;
+        }
+        if(!slot)return AddResult::Refused;
+        const auto to=std::to_string(internal),from=std::to_string(external);
         const int error=UPNP_AddPortMapping(urls_.controlURL,Service(),from.c_str(),to.c_str(),local_.c_str(),
             owner_.c_str(),"UDP",nullptr,std::to_string(lease).c_str());
-        Record(!lookup?"renew":"add",external,internal,error);
-        if(error==718)Disown(external);
-        if(!error){
-            if(!own)own=Added(0);
-            if(own)*own={external,internal};
+        Record(fresh?"add":"renew",external,internal,error);
+        if(error==718){Disown(external);return AddResult::Conflict;}
+        const bool uncertain=error==UPNPCOMMAND_HTTP_ERROR||error==UPNPCOMMAND_INVALID_RESPONSE||
+                             error==UPNPCOMMAND_UNKNOWN_ERROR;
+        if(fresh&&(!error||uncertain)){
+            *slot={external,internal,{}};
+            // Legacy COPY has no initial pair readback. Keep its exact-label guard.
+            if(!fixedRoute_)slot->label=owner_;
         }
-        return error==0 ? AddResult::Ok : error==718 ? AddResult::Conflict : AddResult::Refused;
+        // Rollback resolves an uncertain Add just like a normal close.
+        if(uncertain)return AddResult::Uncertain;
+        return error?AddResult::Refused:AddResult::Ok;
     }
     bool Remove(unsigned port) {
-        if(!urls_.controlURL)return false;
         auto* own=Added(port);
         if(!own)return true;
-        char client[64]{}, internal[16]{}, description[256]{}, enabled[8]{};
-        const auto status=Lookup(port,client,internal,description,enabled);
-        if(status){
-            if(status==714)*own={};
-            Record("delete_lookup",port,0,status);return status==714;
-        }
-        if(local_!=client||std::to_string(own->internal)!=internal||
-           owner_!=description||(fixedRoute_&&!Enabled(enabled))){
-            *own={};
-            Record("delete_other_owner",port);return true;
-        }
+        const auto internal=own->internal;
+        if(Inspect(port,internal,Query::Cleanup)==PortCheck::Unknown)return false;
+        if(!Added(port))return true; // Missing, disabled or replaced.
         const int rc=UPNP_DeletePortMapping(urls_.controlURL,Service(),std::to_string(port).c_str(),"UDP",nullptr);
         Record("delete",port,0,rc);
-        if(rc&&rc!=714)return false;
-        *own={};
-        return !fixedRoute_||Lookup(port,client,internal,description,enabled)==714;
+        if(rc==714){Disown(port);return true;}
+        if(rc)return false;
+        // Retain ownership on a failed verification. ClearPorts must
+        // look up the current entry again on its next attempt.
+        return Inspect(port,internal,Query::Cleanup)!=PortCheck::Unknown&&!Added(port);
     }
 };
 }

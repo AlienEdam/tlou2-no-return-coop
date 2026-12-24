@@ -80,7 +80,7 @@ inline Snapshot Current() {
 }
 inline constexpr unsigned LeaseSeconds = 3600;
 inline constexpr std::uint64_t RetryMs = 60000, RenewMs = 1800000;
-enum class AddResult { Ok, Conflict, Refused };
+enum class AddResult { Ok, Conflict, Refused, Uncertain };
 
 template<class Router> bool ClearPorts(Router& router,unsigned base,bool verify){
     bool control{},game{};
@@ -146,7 +146,10 @@ template<class Router> class Mapping {
                 return;
             }
             if(verify_){if(!RemovePair()){Show(State::Refused,wan);return;}}
-            else if (game == AddResult::Ok) router_.Remove(base + 1);
+            else {
+                if(control==AddResult::Uncertain)router_.Remove(base+2);
+                if(game==AddResult::Ok||game==AddResult::Uncertain)router_.Remove(base+1);
+            }
             if ((game == AddResult::Ok ? control : game) != AddResult::Conflict || router_.Stopping()) { nextCandidate_ = local_; break; }
             nextCandidate_ = base < 65533 ? static_cast<std::uint16_t>(base + 1) : local_;
         }
