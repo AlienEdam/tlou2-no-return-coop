@@ -99,7 +99,9 @@ struct Handback {
         return static_cast<Time>((std::max)(.1,(std::max)(double(metres)/GlideSpeed,radians/GlideTurn))*1.e6);
     }
     Pose drawn{},origin{};
-    Time glide{};
+    // The selection time of the displayed pose. Selection continues for an enemy
+    // out of view, so its latest time can be well past the pose last seen.
+    Time glide{},shown{};
     bool pending{},active{},directed{};
     unsigned started{},finished{},cut{},large{},missing{};
     bool CanResume(Time frame,Time now,const Pose& target)const{
@@ -109,7 +111,7 @@ struct Handback {
     void Stop(){if(active)++cut;directed=active=pending=false;glide=0;}
     void Forget(){Stop();drawFrame=drawUs=0;}
     void Draw(Time frame,Time now,const Pose& p){
-        if(frame>=drawFrame&&nr_enemy::Valid(p)){drawFrame=frame;drawUs=now;drawn=p;}
+        if(frame>=drawFrame&&nr_enemy::Valid(p)){drawFrame=frame;drawUs=now;drawn=p;shown=(std::min)(last,now);}
     }
     bool Apply(Time frame,Time now,const Pose& target,Pose& result,bool mayGlide=false){
         if(pending){
@@ -123,7 +125,7 @@ struct Handback {
                 if(!mayGlide||metres>GlideReach)return false;
                 glide=GlideTime(metres,Angle(drawn,target));
             }
-            start=last=now;origin=drawn;result=drawn;active=true;++started;return true;
+            start=last=shown=now;origin=drawn;result=drawn;active=true;++started;return true;
         }
         if(!active){result=target;return true;}
         if(drawFrame+1!=frame&&((!directed&&!glide)||!drawFrame||frame<=drawFrame||now<drawUs||now-drawUs>FreshUs)){
@@ -136,11 +138,11 @@ struct Handback {
             const auto left=[&](Time at){
                 const double v=(std::min)(1.,double(at>start?at-start:0)/double(glide));return 1.-v*v*(3.-2.*v);
             };
-            const double u=(std::min)(1.,double(elapsed)/double(glide)),before=left(last);
+            const double u=(std::min)(1.,double(elapsed)/double(glide)),before=left(shown);
             // Turning from the displayed facing keeps a host that spins past the
             // opposite direction from flipping the enemy to the other side.
             result=Blend(drawn,target,before>0.?1.-left(now)/before:1.);
-            last=(std::max)(last,now);
+            last=now;
             if(u==1.){result=target;glide=0;directed=active=false;++finished;}
             return true;
         }

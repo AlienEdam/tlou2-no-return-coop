@@ -165,6 +165,26 @@ inline void GlideControls(){
         }
         Check(!h.active&&h.finished==1,"a turning return ends");++paths;
     }
+    // Out of view, poses are still selected but not displayed. Compare the first two
+    // visible frames with the largest step of the same return without the gap.
+    float widest{};
+    for(const float gap:{.6f,1.04f,3.06f,3.6f})for(const unsigned stepUs:{8000u,16000u,33000u})for(const float run:{-6.f,0.f,6.f})
+    for(unsigned from=2;from<40;++from)for(unsigned hidden=0;hidden*stepUs+stepUs<hm::FreshUs;++hidden)for(const bool selecting:{true,false}){
+        if(!hidden&&!selecting)continue;
+        ht::Handback h;hm::Pose shown{};hm::Time now=1000000,frame=10;h.Draw(frame,now,place(gap,0));h.pending=true;
+        for(unsigned n=0;n<400;++n){
+            now+=stepUs;++frame;const bool seen=n<from||n>=from+hidden;
+            if(!seen&&!selecting)continue;
+            if(n==1&&!h.glide)break; // the short ease has always stopped on a missed frame
+            const auto before=h.drawn;const bool was=h.active;
+            Check(h.Apply(frame,now,place(-run*float(now-1000000)*1.e-6f,0),shown,true),"a short time out of view keeps the return");
+            if(!seen){if(was&&!h.active)break;continue;}
+            if(n!=from+hidden||!hidden)widest=(std::max)(widest,ht::Distance(before,shown)/(float(stepUs)*1.e-6f));
+            h.Draw(frame,now,shown);if(!h.active)break;
+        }
+        ++paths;
+    }
+    Check(widest<=15.05f,"no jump after an enemy comes back into view");
     std::printf("PASS r815 returns stay between the enemy and the host in %u approaching and turning paths\n",paths);
     std::puts("PASS r815 long returns: 63 recorded sizes, frame rates and host speeds");
 }
