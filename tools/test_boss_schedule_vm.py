@@ -238,6 +238,7 @@ class Rat(Fight):
         self.damage = damage
         self.writes, self.received, self.published, self.bars = [], {}, {}, {}
         self.applied = set()
+        self.pending_prior = False
         self.updates = 0
         self.offers = []
         self.fake = 950*scale
@@ -256,12 +257,12 @@ class Rat(Fight):
                 self.offers.append((body, *tail))
                 if tail[0]:
                     assert tail[1] == (self.lives[self.main][1] if body == self.detached else 0)
-                if tail[0] == 2:  # These single-hit cases have no preceding attack.
+                if tail[0] == 2 and not self.pending_prior:
                     return 0
                 if body not in self.received:
                     return 0
                 if body in self.applied:
-                    return 0x7fffffff if tail[0] else 0
+                    return 0x7fffffff if tail[0] and not self.pending_prior else 0
                 return self.received[body][0]
             if op == 11:
                 assert tail == self.lives[body] and body not in self.applied
@@ -345,6 +346,40 @@ def rat_health(action):
     print("PASS 27 Rat King cases, shared loss and phase reset, seven orders each, matching HP and read-only HUD fractions")
 
 
+def rat_corrections(action):
+    attack, update = map(action, (16, 47))
+    body = Rat.detached
+    host, guest = Rat(1, 400, 40), Rat(1, 400, 40)
+    host.lives[body][1] = 380
+    host.run(attack, 0)
+    guest.run(attack, 0)
+    assert guest.lives[body] == [370, 370] and host.lives[body] == [368, 350]
+    guest.received.update(host.published)
+    for _ in range(3):
+        guest.run(update, 0)
+    assert guest.lives == host.lives and len(guest.writes) == 2
+
+    # Deliver the previous result before either scaled comparison, with
+    # main HP already reflecting the next attack. Exercise both boundaries.
+    for scale in (1, 2, 8):
+        for combined in (False, True):
+            for offset in (-1, 0, 1):
+                g = Rat(scale, 400*scale, 40)
+                g.lives[body][1] = 320*scale
+                if combined:
+                    g.lives[Rat.main][1] = 292*scale + offset
+                    g.received[body] = [308*scale, 308*scale]
+                else:
+                    g.received[body] = [362*scale, 300*scale + offset]
+                g.pending_prior = True
+                g.run(attack, 0)
+                assert len(g.writes) == 1 + (offset > 0)
+                assert len(g.transitions) == (offset <= 0)
+                if offset <= 0:
+                    assert g.lives[body] == g.received[body]
+    print("PASS Rat King 350/368 wound correction and 18 pending results across both scaled cutoffs")
+
+
 def run(folder):
     def action(index):
         return program(next(folder.glob(f"*-{index}.bin")))
@@ -352,6 +387,7 @@ def run(folder):
     waves(action)
     combat(action)
     rat_health(action)
+    rat_corrections(action)
     for local in range(6):
         for host in range(6):
             c = Fight(COURT, local, host)

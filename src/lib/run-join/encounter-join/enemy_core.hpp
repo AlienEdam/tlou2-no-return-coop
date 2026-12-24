@@ -65,22 +65,25 @@ inline constexpr std::uint64_t PlayerSymbol=Sid("player");
 // Two spare flag bits in a signed host roster entry. Zero is a legacy or unreadable sample.
 enum class PairOwner : std::uint8_t { Unknown, Free, Host, Guest };
 // Named lives have neither a location nor an occurrence. In a negotiated
-// host row these fields carry the setter result and its per-phase sequence.
+// host row these fields carry the current snapshot and its per-phase step.
 // Source HP identifies a delayed attack callback after a host-only update.
 inline constexpr std::uint8_t HasParameters=64;
-inline constexpr std::uint16_t ParameterVersion=7;
+inline constexpr std::uint16_t ParameterVersion=8;
 struct HealthParameters {
     std::uint32_t maximum{};
     std::uint16_t sequence{};
     unsigned phase{};
     float sourceHp{};
     bool operator==(const HealthParameters&)const=default;
+    bool OlderThan(const HealthParameters& prev)const{
+        return phase<prev.phase||(phase==prev.phase&&sequence<prev.sequence);
+    }
     std::uint64_t Pack()const{
         return maximum|(std::uint64_t(phase)<<25)|(std::uint64_t(std::bit_cast<std::uint32_t>(sourceHp))<<32);
     }
     bool Valid(float hp)const{
         return sequence&&maximum&&maximum<=0x1000000&&hp>=1.f&&hp<=float(maximum)&&
-            ((phase==1&&std::isfinite(sourceHp)&&sourceHp>0)||(phase==2&&sourceHp==0));
+            ((phase==1&&std::isfinite(sourceHp)&&sourceHp>=0)||(phase==2&&sourceHp==0));
     }
 };
 struct EnemyEntry {
@@ -850,7 +853,9 @@ private:
             m.absentSince=0;
             if(!m.seen){m.seen=true;m.dirty=true;Note(EnemyEventKind::Alive,m,now);}
             const auto sampled=plan.lowered?plan.lowerTo:r.health;
-            if(m.health!=sampled)m.parameters={}; // A later wound is an ordinary sample.
+            // Keep the verified maximum across ordinary wounds. The next
+            // signed row carries the new current HP at the same host step.
+            if(m.parameters.sequence&&!m.parameters.Valid(sampled))m.parameters={};
             m.health=sampled;
             if(plan.lowered)++healthLowered_;
             if(r.located){m.located=true;m.positionAt=now;m.x=r.x;m.y=r.y;m.z=r.z;}
@@ -1879,6 +1884,7 @@ public:
     struct Parameters {
         HealthParameters stamp{};
         float hp{};
+        std::uint32_t serial{};
         bool operator==(const Parameters&)const=default;
     };
     // Called from a verified script action with a fresh actor resolution. No
@@ -1897,11 +1903,15 @@ public:
            !m.pairedAt||m.boundPeer!=key.id||m.boundHostBoot!=host||m.boundGuestBoot!=guest||
            !t||!Fresh(*t,now)||t->location||t->recipe||t->scriptConflict||t->firstDeadAt)return {};
         if(!publish){
-            if(!t->parameters.Valid(t->health)||t->scriptLiveReceiver!=guest)return {};
-            return {t->parameters,t->health};
+            if(t->scriptLiveReceiver!=guest)return {};
+            // A live pair can have schedule evidence before its first HP row.
+            if(!t->parameters.Valid(t->health))return {{},0,t->serial};
+            return {t->parameters,t->health,t->serial};
         }
-        if(!result.stamp.Valid(result.hp)||result.stamp.sequence<=m.parameters.sequence)return {};
-        m.parameters=result.stamp;m.health=result.hp;m.sampleAt=now;m.dirty=true;
+        if(!result.stamp.sequence)return {{},0,t->serial};
+        if(!result.stamp.Valid(result.hp)||result.stamp.OlderThan(m.parameters))return {};
+        m.dirty|=m.parameters!=result.stamp||m.health!=result.hp;
+        m.parameters=result.stamp;m.health=result.hp;m.sampleAt=now;
         return result;
     }
     struct ScriptLife {bool valid{},named{};std::uint64_t pairedAt{},hostLive{},hostDeath{};};
@@ -2104,6 +2114,9 @@ public:
                 *t={};t->spawner=e.spawner;t->occurrence=e.occurrence;t->firstSeen=now;
             }
             else if(page.serial<=t->serial){++duplicateEntries_;continue;}
+            // A newer envelope cannot replace an unconsumed host result
+            // with an earlier step or generation. Death keeps its own path.
+            if(e.parameters.sequence&&e.parameters.OlderThan(t->parameters)){++duplicateEntries_;continue;}
             if(role_==Role::Join&&hostAuthority_&&page.role==Role::Host){
                 if(!e.id||e.recipe||e.location||(e.flags&(EnemyFriendly|EnemyGone))||
                    (t->serial&&t->id!=e.id)||(t->scriptLiveReceiver&&t->scriptLiveReceiver!=page.receiver)||

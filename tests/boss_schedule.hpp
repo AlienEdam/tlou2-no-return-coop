@@ -274,6 +274,8 @@ inline void Replay(Draw data,bool reverse,Loss loss={}){
         const auto source=id==br::Main?0:bits(950-loss.hit);
         Check(!call(hs,bs::OfferHealth,1,source),"host runs original");
         Check(!call(gs,bs::OfferHealth,0,0),"missing delivery stays local");
+        auto bounds=hs;
+        Check(!call(bounds,bs::PublishHealth,0x1000001,1),"out-of-range maximum refused before conversion");
         Check(!call(hs,bs::PublishHealth,loss.maximum,loss.hp,true),"replacement host refused");
         Check(call(hs,bs::PublishHealth,loss.maximum,loss.hp),"publish paired result");
         ej::EnemyPage page{},read{},scalar{};
@@ -326,29 +328,28 @@ inline void Replay(Draw data,bool reverse,Loss loss={}){
         if(id==br::Main)return;
         const auto next=bits(950-2*loss.hit);
         const unsigned after=loss.hp-3*loss.hit/4;
-        const auto fallback=[&](bs::State& s,Id witness,unsigned hp){
-            Check(!check(s,bs::OfferHealth,1,witness),"missing next result runs stock");
-            Check(!check(s,bs::PublishHealth,hp,hp),"confirmed guest setter retained");
+        const auto predict=[&](bs::State& s,Id witness,unsigned hp){
+            Check(!check(s,bs::OfferHealth,bs::LocalEffect,witness),"uncovered callback predicts");
+            Check(!check(s,bs::PublishHealth,hp,hp),"guest setter is only a prediction");
         };
-        // Guest fallback first, then a late copy of result 1 before hit 2.
-        local.healthPairs=false;fallback(local,source,loss.hp);local.healthPairs=true;
-        Check(local.detached.applied==1&&!check(local,bs::OfferHealth,0,0),"late first result spent locally");
-        fallback(local,next,after);
-        Check(local.detached.applied==2&&!check(local,bs::OfferHealth,0,0),"old 370 cannot replace 355");
-        // Only the host had event 1. A delayed callback is covered, but a
-        // second hit of the same size must take the next fallback step.
+        // A guest can predict more than one hit before receiving anything.
+        // Neither prediction is a reason to discard a complete host row.
+        local.healthPairs=false;predict(local,source,loss.hp);predict(local,next,after);local.healthPairs=true;
+        Check(!local.detached.applied&&check(local,bs::OfferHealth,0,0)==loss.maximum&&
+              check(local,bs::TakeHealth,bits(after),bits(after))==loss.hp&&local.detached.applied==1,
+              "only host steps count, including after two predictions");
         Check(check(early,bs::OfferHealth,0,0)==loss.maximum&&
               check(early,bs::TakeHealth,bits(loss.oldMax),current)==loss.hp,"independent delivery");
         auto delayed=early;
         Check(check(delayed,bs::OfferHealth,1,source)==bs::AlreadyApplied&&delayed.detached.applied==1,
               "late first event after host-only delivery");
-        fallback(early,next,after);
-        Check(early.detached.applied==2&&!check(early,bs::OfferHealth,0,0),"second equal hit counted");
+        predict(early,next,after);
+        Check(early.detached.applied==1&&!check(early,bs::OfferHealth,0,0),"cached page cannot undo a new equal hit");
         Check(!check(pending,bs::OfferHealth,bs::PriorHit,source)&&
               check(pending,bs::OfferHealth,bs::PriorHit,next)==loss.maximum&&
               check(pending,bs::TakeHealth,bits(loss.oldMax),current)==loss.hp,"catch up before a distinct hit");
-        fallback(pending,next,after);
-        Check(pending.detached.applied==2,"no fight update between the two hits");
+        predict(pending,next,after);
+        Check(pending.detached.applied==1,"no guest step between the two hits");
         Check(check(retired,bs::OfferHealth,0,0)==loss.maximum,"offer before reset");
         auto reset=retired;reset.hostPlan.phase=2;retired.local.phase=2;
         for(auto* ended:{&reset,&retired}){
@@ -358,7 +359,11 @@ inline void Replay(Draw data,bool reverse,Loss loss={}){
         // The same life receives a later result while a take is pending.
         Check(!call(hs,bs::OfferHealth,1,next)&&call(hs,bs::PublishHealth,after,after),"second host result");
         send(a,b,host,1720);tick=1730;
-        Check(!check(early,bs::OfferHealth,0,0)&&!check(local,bs::OfferHealth,0,0),"fallback step cannot replay");
+        Check(check(early,bs::OfferHealth,0,0)==after&&
+              check(early,bs::TakeHealth,bits(after),bits(after))==bs::AlreadyApplied,
+              "predicted pair confirmed without another write");
+        Check(check(local,bs::OfferHealth,0,0)==after&&check(local,bs::TakeHealth,bits(loss.hp),bits(loss.hp))==after,
+              "later row replaces the first host step");
         Check(check(gs,bs::OfferHealth,0,0)==after,"second offer");
         const unsigned third=after-15;
         Check(!call(hs,bs::OfferHealth,1,bits(930-2*loss.hit))&&call(hs,bs::PublishHealth,third,third),"third host result");
@@ -371,9 +376,49 @@ inline void Replay(Draw data,bool reverse,Loss loss={}){
         // Force a fresh envelope around an older, otherwise valid result.
         read.serial+=20;g->Receive(read,1835);g->Receive(read,1836);tick=1840;
         Check(!check(gs,bs::OfferHealth,0,0)&&!check(gs,bs::TakeHealth,bits(third),bits(third)),"out-of-order result");
+        // A later envelope can correct either field at the very same step.
+        auto correction=read;correction.serial+=1;
+        auto& row=correction.entries[0];
+        row.parameters.sequence=3;row.parameters.maximum=368;row.health=350;
+        g->Receive(correction,1845);tick=1850;
+        Check(check(gs,bs::OfferHealth,0,0)==368&&check(gs,bs::TakeHealth,bits(370),bits(370))==350&&
+              gs.detached.applied==3,"same-step wound corrects 370/370 to 350/368");
+        g->Receive(correction,1851);
+        Check(!check(gs,bs::OfferHealth,0,0),"same envelope is a duplicate");
+        ++correction.serial;g->Receive(correction,1852);tick=1853;
+        Check(check(gs,bs::OfferHealth,0,0)==368&&check(gs,bs::TakeHealth,bits(368),bits(350))==bs::AlreadyApplied,
+              "fresh unchanged row needs no setter");
         b.reading.health=float(third);const auto before=b.writes;
         b.Poll(1870);b.Poll(2090);
         Check(b.writes==before&&b.reading.health==float(third),"later scalar polls cannot replay a tagged row");
+        // The schedule can end sharing before the next roster page. The
+        // inactive detached snapshot must survive a delayed active page.
+        auto closed=gs;closed.hostPlan.phase=2;
+        const std::array<Id,7> share{bs::Command,br::Rat,bs::Share,id,1,0,next};
+        const auto decide=[&](bs::State& state){
+            return bi::ScriptHealth(state,*g,g->Local(id).key,{b.handle,b.generation},share,tick);
+        };
+        Check(!decide(closed)&&!check(closed,bs::OfferHealth,0,0),"schedule closes detached sharing before main reset");
+        closed.Stop("connection lost");
+        Check(decide(closed)==1&&!check(closed,bs::OfferHealth,1,next),"unreachable runs original");
+        ++correction.serial;row.parameters={362,1,2,0};row.health=290;
+        g->Receive(correction,1860);tick=1861;
+        Check(check(gs,bs::OfferHealth,0,0)==362&&check(gs,bs::TakeHealth,bits(324),bits(260))==290&&
+              !decide(gs)&&check(gs,bs::OfferHealth,1,next)==bs::AlreadyApplied,
+              "inactive snapshot corrects extra loss even before schedule");
+        read.serial=correction.serial+1;g->Receive(read,1862);tick=1863;
+        Check(!check(gs,bs::OfferHealth,0,0)&&!decide(gs),"old active row cannot restart sharing");
+        // Sample the two values together between setters, including after
+        // a direct wound and when the original inactive setter was skipped.
+        hs.local.phase=2;tick=2000;
+        Check(call(hs,bs::OfferHealth,bs::FightUpdate,0)==1&&
+              !call(hs,bs::TakeHealth,bits(362),bits(290)),"host takes a read-only snapshot");
+        ej::EnemyPage sample{};
+        Check(h->Build(2010,true,host.host,host.guest,sample)&&sample.entries[0].parameters.phase==2&&
+              sample.entries[0].parameters.maximum==362&&sample.entries[0].health==290,"host publishes final detached pair");
+        a.reading.health=280;a.Poll(2080);
+        Check(h->Build(2130,true,host.host,host.guest,sample)&&sample.entries[0].parameters.sequence==1&&
+              sample.entries[0].parameters.maximum==362&&sample.entries[0].health==280,"same-step direct wound retains maximum");
         return;
     }
     Id t=1500;
@@ -404,6 +449,7 @@ inline void Run(){
     }
     std::puts("PASS r807 signed Rat King current and maximum, 27 shared losses and reset, both arrival orders, replacement and retry");
     std::puts("PASS r807 ordered Rat King steps, host-only and equal hits, late fallback, duplicates, reordering and reset");
+    std::puts("PASS r807 host health overrides predictions, same-step wounds, both cutoff channels and inactive snapshots");
     for(bool reverse:{false,true}){
         for(auto d:observed)Replay(d,reverse);
         for(unsigned slot=9;slot<bs::Slots;++slot)Replay({br::Court,bs::Member(br::Court,slot),101,201},reverse);

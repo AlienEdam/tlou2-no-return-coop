@@ -145,14 +145,23 @@ inline void ScriptBoss(Code c,Edit edit){
         c.Resume(0,stock);break;
     }
     case Edit::Attacked:{
-        const auto stock=c.Redirect(18);
+        const auto start=c.Redirect(0);
         c.Sym(20,br::Main);c.Call(Sid("get-object-health"),29,{20});
+        ApplyBossHealth(c,br::Detached,bs::PriorHit);
+        c.Resume(0,start);
+        const auto stock=c.Redirect(18);
         c.Sym(27,br::Rat);c.Op(U16,28,bs::Share);c.Op(U16,21);
-        c.Event(bs::Command,22,{27,28,21,0,21,29});
-        c.Op(Move,0,22);c.Resume(18,stock);
+        c.Sym(20,br::Detached);c.Event(bs::Command,22,{27,28,20,0,21,29});
+        // At a predicted cutoff stop charging. Do not reset a paired main
+        // until the host has left sharing. An unpaired main still runs stock.
+        c.Op(U16,23,bs::Wait);c.Op(Equal,24,22,23);
+        const auto ready=c.JumpTo(IfNot,24);
+        c.Sym(20,br::Main);c.Event(bs::Command,22,{27,28,20,21,21,29});
+        c.Op(Equal,24,22,23);c.JumpTo(IfNot,24,91);
+        c.Op(U16,0);c.Op(Ret);
+        c.Here(ready);c.Op(Move,0,22);c.Resume(18,stock);
         // Keep the attacked-body check and local fake-health bookkeeping.
         const auto effect=c.Redirect(45);
-        ApplyBossHealth(c,br::Detached,bs::PriorHit);
         ApplyBossHealth(c,br::Detached,bs::LocalEffect);c.Resume(45,effect);
         PublishBossHealth(c,br::Detached,82,10,11);break;
     }

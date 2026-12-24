@@ -15,14 +15,13 @@ enum Operation : unsigned {Choose,Wave,Result,Phase,Combat,Reserve,SplitComplete
                            Request,PublishHealth,OfferHealth,TakeHealth,Consume};
 constexpr Id Wait=3,AlreadyApplied=0x7fffffff;
 enum HealthEvent : unsigned {FightUpdate,LocalEffect,PriorHit};
-// Each attempt has one sharing phase and one reset, on different named
-// lives. Link clears both clocks when the attempt changes.
+// Only the host assigns steps. A fresh roster serial can correct the same
+// step, including a guest prediction. Link clears both lives on retry.
 struct HealthTrack {
-    unsigned issued{},applied{},offered{};
-    Id book{},generation{},handle{},maximum{};
-    float sourceHp{},offeredHp{},offeredSource{};
-    bool localEffect{},echo{};
-    bool Delayed(float source)const{return echo&&source==sourceHp;}
+    unsigned issued{},phase{},applied{};
+    Id book{},generation{},handle{},serial{},offered{},sampleAt{};
+    float sourceHp{},callbackHp{};
+    bool localEffect{},sampling{};
 };
 constexpr unsigned Slots=13;
 constexpr unsigned waves[]{2,4,7,9,11,13};
@@ -97,8 +96,9 @@ struct Update {
     Plan plan{};
     bool healthPairs{};
 };
-// Bit 1 belonged to unordered rows. Never treat it as ordered support.
-constexpr unsigned HealthPairs=4;
+// Earlier peers understand neither ongoing snapshots nor the inactive
+// detached row. Negotiate these semantics before pairing either body.
+constexpr unsigned HealthPairs=8;
 template<class Signer> std::vector<std::uint8_t> Encode(const Signer& signer,const Update& u){
     std::vector<std::uint8_t> b{'B','S','C','1',std::uint8_t(u.host),std::uint8_t(unsigned(u.fallback)|(u.healthPairs?HealthPairs:0)),
         std::uint8_t(u.plan.choice),std::uint8_t(u.plan.phase)};

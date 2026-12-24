@@ -98,35 +98,27 @@ inline std::uint64_t ScriptBossDecision(std::span<const std::uint64_t> a,std::ui
     nr_enemy::Key key{};encounter_join::MeleeBody body{};
     const bool health=sub==boss_rooms::Rat&&((op>=bs::PublishHealth&&op<=bs::TakeHealth)||op==bs::Share);
     if(health&&op==bs::OfferHealth&&a.size()==7&&a[5]!=bs::LocalEffect){
-        if(link.host||!bs::channel.With([&](const auto& s){
-            return s.healthPairs&&s.Ready(now)&&s.local.phase&&
-                index==((std::max)(s.local.phase,s.hostPlan.phase)==2?boss_rooms::Main:boss_rooms::Detached);
+        if(!bs::channel.With([&](const auto& s){
+            if(!s.healthPairs||!s.Ready(now)||!s.local.phase)return false;
+            if(!link.host)return true;
+            const auto last=index==boss_rooms::Main?s.main.sampleAt:s.detached.sampleAt;
+            return a[5]==bs::FightUpdate&&(!last||now-last>=100);
         }))return 0;
     }
     if(health&&context&&link.Fresh(now)&&enemies::worldActive&&nj::shared.actorAllowed&&
        (enemies::channel.PeerCapabilities()&nr_enemy::CapAuthority)){
-        auto target=index;
-        if(op==bs::Share&&!link.host){
-            const auto phase=bs::channel.With([](auto& state){return state.hostPlan.phase;});
-            target=phase>=2?boss_rooms::Main:boss_rooms::Detached;
-        }
-        const bool hostEffect=op==bs::PublishHealth||(op==bs::OfferHealth&&a.size()==7&&a[5]==bs::LocalEffect);
-        if((target==boss_rooms::Main||target==boss_rooms::Detached)&&(link.host?hostEffect:op!=bs::PublishHealth)){
-            key=enemies::book.Local(target).key;
-            if(key)body=enemies::Game{context}.MeleeBinding(target,0);
+        if((index==boss_rooms::Main||index==boss_rooms::Detached)&&
+           (link.host?op!=bs::Share:op!=bs::PublishHealth)){
+            key=enemies::book.Local(index).key;
+            if(key)body=enemies::Game{context}.MeleeBinding(index,0);
         }
     }
     return bs::channel.With([&](bs::State& s)->std::uint64_t{
         if(here.scope!=enemies::scopeVersion.load())return stock;
         if(!s.Same(here))s.Link(here,0,false);
         if(!s.Same(here)||s.closed)return stock;
-        if(health&&s.scope==here.scope){
-            if(op==bs::Share&&!s.host&&key){
-                std::array<std::uint64_t,7> args{a[0],sub,op,key.id,stock,0,a.size()==7?a[6]:0};
-                if((s.hostPlan.phase>=2)==(key.id==boss_rooms::Main))
-                    return boss_infected::ScriptHealth(s,enemies::book,key,body,args,now);
-            }else if(op!=bs::Share)return boss_infected::ScriptHealth(s,enemies::book,key,body,a,now);
-        }
+        if(health&&s.scope==here.scope&&(op!=bs::Share||!s.host))
+            return boss_infected::ScriptHealth(s,enemies::book,key,body,a,now);
         if(op==bs::Result){
             if(a.size()!=6&&a.size()!=7)return 0;
             const bool group=a.size()==7;
