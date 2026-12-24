@@ -100,6 +100,24 @@ inline void Expiry(){
         }
     }
 }
+inline void HandPoses(){
+    using Fault=stream::HandFault;using Pose=native_join::Body;
+    const Pose root{{381.f,25.f,608.f,1.f,0.f,.110307f,0.f,.993898f}};
+    const auto judge=[&](Pose hand,Fault want,const char* why,Pose body){
+        float distance{};Check(stream::JudgeHand(hand,body,distance)==want,why);
+    };
+    Pose hand=root;hand.v[0]+=.4f;hand.v[1]+=1.3f;
+    // An attached actor's w was recorded at -6.3 in paired play.
+    for(float hw:{0.f,1.f,2.f,-6.337501f})for(float bw:{1.f,2.f,-6.337501f}){
+        auto h=hand,b=root;h.v[3]=hw;b.v[3]=bw;judge(h,Fault::None,"w is not position",b);
+    }
+    judge({{0,0,0,1,0,0,0,1}},Fault::Far,"a missing joint's default pose cannot draw",root);
+    auto bad=hand;bad.v[0]=std::numeric_limits<float>::quiet_NaN();judge(bad,Fault::NonFinite,"nonfinite hand",root);
+    bad=hand;bad.v[2]=200000.f;judge(bad,Fault::Range,"hand out of the world",root);
+    bad=hand;bad.v[7]=0.f;judge(bad,Fault::Rotation,"hand without rotation",root);
+    bad=root;bad.v[7]=0.f;judge(hand,Fault::Rotation,"unreadable partner",bad);
+    bad=hand;bad.v[0]=root.v[0]+3.1f;judge(bad,Fault::Far,"hand away from partner",root);
+}
 inline void VisualAttempts(){
     const auto gear=cf::gear.total.load();
     auto n=cf::effects.total.load();
@@ -119,8 +137,9 @@ inline void VisualAttempts(){
     a.lookupReturned=true;
     for(Id loc:{0ull,32ull,0x10001ull}){
         a.locatorPresent=loc!=0;
-        a.poseChecked=true;
-        Check(!stream::HandPose(loc,a.poseChecked)&&!a.poseChecked,"invalid locator skipped pose validation");
+        const auto hand=stream::HandPose(loc,0x20000);
+        a.poseChecked=hand.checked;
+        Check(!hand.Valid()&&!hand.checked,"invalid locator skipped pose validation");
         a.Record(Start,a.Failure());
         expect(loc?"invalid locator":"null locator",{1,8,0,0,0,0,32,3,FlamethrowerItem,4,stream::Hand,1,1,loc!=0,0,0});
     }
@@ -135,6 +154,7 @@ inline void VisualAttempts(){
         a.Record(Start,"particle",stream::Shell,true,1ull<<32,true);
         expect("particle",{1,8,stream::Shell,1,1ull<<32,1,32,3,FlamethrowerItem,gen,stream::Hand,1,1,1,1,1});
     }
+    HandPoses();
     Check(cf::gear.total==gear&&cf::effects.total==n,"one result per attempt without a gear poll");
     std::cout<<"PASS continuous fire keeps the held weapon and distinguishes skipped and failed hand checks without a gear poll\n";
 }

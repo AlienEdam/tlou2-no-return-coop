@@ -6,6 +6,7 @@
 #include "tw_player_locator.hpp"
 #include "guest_hit_owners.hpp"
 #include "limb_record.hpp"
+#include "body_read.hpp"
 #include <intrin.h>
 
 namespace standalone::player_fire_flame {
@@ -53,7 +54,8 @@ inline bool Verify(Ptr base){
 
 struct Stats {
     std::atomic<Id> starts{},refreshes{},stops{},expired{},muzzles{},shells{},retired{},killFailed{},
-        soundStarted{},soundReady{},soundMissing{},soundCovered{},soundStopped{},physicalSkipped{};
+        soundStarted{},soundReady{},soundMissing{},soundCovered{},soundStopped{},physicalSkipped{},
+        handAccepted{},handUnparented{},handLane{},handRefused{},handFault{};
 };
 inline Stats counts;
 inline bool Current(const shot::Context& ctx,const shot::BodyPair& pair,Id now){
@@ -159,17 +161,51 @@ template<std::size_t N> inline bool Invoke(const Pin& script,void* vm,const std:
         value=out[0];return value!=UINT64_MAX;
     }__except(NR_FREEZE_FILTER(111, r15_context::NativeException(GetExceptionCode()))){return false;}
 }
-inline bool HandPose(Ptr frame,bool& checked){
-    checked=frame>=0x10000&&!(frame&15);
-    if(!checked)return false;
-    alignas(16) native_join::Body world{};
+// Stock binds the locator to the collision body that owns exactly this joint.
+// A prop joint normally has none, so its world pose correctly has no parent. A
+// joint stock cannot find also gives an unparented frame, but at the world origin.
+// Accept either kind only beside the partner. The w lane carries no position.
+enum class HandFault:unsigned {None,Address,Read,NonFinite,Range,Rotation,Far};
+inline constexpr float HandReach=3.f;
+struct HandCheck {
+    HandFault fault{HandFault::Address};
+    bool checked{},parented{};
+    float lane{},distance{};
+    bool Valid()const{return fault==HandFault::None;}
+};
+inline HandFault JudgeHand(native_join::Body hand,native_join::Body body,float& distance){
+    body_read::FixLane(hand);body_read::FixLane(body);
+    for(const auto& pose:{hand,body}){
+        const auto fault=body_read::Classify(pose);
+        if(fault==body_read::NonFinite)return HandFault::NonFinite;
+        if(fault==body_read::Range)return HandFault::Range;
+        if(fault!=body_read::FaultCount)return HandFault::Rotation;
+    }
+    if(!shot::UnitRotation({hand.v[4],hand.v[5],hand.v[6],hand.v[7]}))return HandFault::Rotation;
+    distance=std::hypot(hand.v[0]-body.v[0],hand.v[1]-body.v[1],hand.v[2]-body.v[2]);
+    return distance<=HandReach?HandFault::None:HandFault::Far;
+}
+inline HandCheck HandPose(Ptr frame,Ptr body){
+    HandCheck check;
+    if(frame<0x10000||(frame&15)||body<0x10000)return check;
+    check.checked=true;check.fault=HandFault::Read;
+    alignas(16) native_join::Body world{},root{};
     using Parent=bool(__fastcall*)(Ptr);
     using World=native_join::Body*(__fastcall*)(Ptr,native_join::Body*);
     __try{
-        return reinterpret_cast<Parent>(mem::game+0x133e2e0)(frame)&&
-            reinterpret_cast<World>(mem::game+0x133db30)(frame,&world)==&world&&native_join::ValidBody(world)&&
-            shot::UnitRotation({world.v[4],world.v[5],world.v[6],world.v[7]});
-    }__except(NR_FREEZE_FILTER(112, r15_context::NativeException(GetExceptionCode()))){return false;}
+        const auto read=reinterpret_cast<World>(mem::game+0x133db30);
+        check.parented=reinterpret_cast<Parent>(mem::game+0x133e2e0)(frame);
+        if(read(frame,&world)!=&world||read(body+0x100,&root)!=&root)return check;
+    }__except(NR_FREEZE_FILTER(112, r15_context::NativeException(GetExceptionCode()))){return check;}
+    check.lane=world.v[3];
+    check.fault=JudgeHand(world,root,check.distance);
+    return check;
+}
+inline void CountHand(const HandCheck& check){
+    if(!check.Valid()){++counts.handRefused;counts.handFault=static_cast<Id>(check.fault);return;}
+    ++counts.handAccepted;
+    if(!check.parented)++counts.handUnparented;
+    if(!(std::abs(check.lane)<=1.01f))++counts.handLane;
 }
 struct Source {
     Id id{},sent{},drop{};Ptr gun{};int clip{-1};bool on{};
@@ -407,11 +443,13 @@ inline void Render(void* vm,Id now,const Holder& peer,const Selection& selected)
     }
     Id loc{};
     const bool located=Invoke(Locator,vm,std::array<Id,2>{frame.pair.remote.id,Hand},loc);
-    bool checked{};
-    const bool valid=located&&HandPose(loc,checked);
+    const auto hand=located?HandPose(loc,peer.body):HandCheck{};
+    CountHand(hand);
     attempt.lookupAttempted=true;attempt.lookupReturned=located;attempt.locatorPresent=located&&loc!=0;
-    attempt.poseChecked=checked;attempt.poseValid=valid;
-    if(!valid){attempt.Record(now,attempt.Failure());return;}
+    attempt.poseChecked=hand.checked;attempt.poseValid=hand.Valid();
+    if(hand.checked)cf::effects.Add(now,"hand","stream serial fault parented distanceBits laneBits",stream,frame.rx.serial,
+        static_cast<Id>(hand.fault),hand.parented,std::bit_cast<std::uint32_t>(hand.distance),std::bit_cast<std::uint32_t>(hand.lane));
+    if(!hand.Valid()){attempt.Record(now,attempt.Failure());return;}
     for(const Id group:{Muzzle,Shell}){
         Id handle{};
         if(!Current(frame.ctx,frame.pair,GetTickCount64())||actor::Resolve(frame.pair.remote)!=peer.body){
@@ -535,6 +573,8 @@ inline std::string Status(){
        <<",\"expired\":"<<counts.expired<<",\"muzzle\":"<<counts.muzzles<<",\"shell\":"<<counts.shells
        <<",\"retired\":"<<counts.retired<<",\"killFailed\":"<<counts.killFailed<<",\"soundStarted\":"<<counts.soundStarted
        <<",\"soundReady\":"<<counts.soundReady<<",\"soundMissing\":"<<counts.soundMissing<<",\"soundCovered\":"
-       <<counts.soundCovered<<",\"soundStopped\":"<<counts.soundStopped<<",\"physicalSkipped\":"<<counts.physicalSkipped<<"}";return out.str();
+       <<counts.soundCovered<<",\"soundStopped\":"<<counts.soundStopped<<",\"physicalSkipped\":"<<counts.physicalSkipped
+       <<",\"handAccepted\":"<<counts.handAccepted<<",\"handUnparented\":"<<counts.handUnparented<<",\"handLane\":"<<counts.handLane
+       <<",\"handRefused\":"<<counts.handRefused<<",\"handFault\":"<<counts.handFault<<"}";return out.str();
 }
 }

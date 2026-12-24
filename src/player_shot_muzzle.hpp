@@ -5,6 +5,7 @@
 #include "tw_player_locator.hpp"
 #include "equipment_observation.hpp"
 #include "audio.hpp"
+#include "body_read.hpp"
 #include "player_fire_twelve_weeks.hpp"
 
 namespace standalone::player_shot_muzzle {
@@ -59,11 +60,32 @@ inline Id Selection(Ptr base,Ptr gun){
     Id value{};__try{return reinterpret_cast<Select>(base+Selector.rva)(gun,&value)==&value&&Authored(value)?value:0;}
     __except(NR_FREEZE_FILTER(125, EXCEPTION_EXECUTE_HANDLER)){return 0;}
 }
-inline bool FramePose(Ptr base,Ptr gun,Pose& value){
-    using ReadWorld=Pose*(__fastcall*)(const void*,Pose*);
-    __try{return reinterpret_cast<ReadWorld>(base+WorldPose.rva)(reinterpret_cast<void*>(gun+0xc60),&value)==&value&&native_join::ValidBody(value);}
-    __except(NR_FREEZE_FILTER(126, EXCEPTION_EXECUTE_HANDLER)){return false;}
+// A pose composed with an attached parent can read back any w. It is not position.
+inline bool Usable(Pose& value,bool* fixed=nullptr){
+    if(fixed)*fixed=*fixed||body_read::LaneNeedsFix(value);
+    body_read::FixLane(value);return native_join::ValidBody(value);
 }
+inline bool FramePose(Ptr base,Ptr gun,Pose& value,bool* fixed=nullptr){
+    using ReadWorld=Pose*(__fastcall*)(const void*,Pose*);
+    __try{if(reinterpret_cast<ReadWorld>(base+WorldPose.rva)(reinterpret_cast<void*>(gun+0xc60),&value)!=&value)return false;}
+    __except(NR_FREEZE_FILTER(126, EXCEPTION_EXECUTE_HANDLER)){return false;}
+    return Usable(value,fixed);
+}
+// Why the shooter's own flash was not sent. Stock always draws it locally.
+enum class Refusal:unsigned {Input,Held,Ring,Group,Moved,Pose,Event,Count};
+inline constexpr std::array<const char*,static_cast<std::size_t>(Refusal::Count)> RefusalNames{
+    "input","held","ring","group","moved","pose","event"};
+struct Tally {
+    std::array<std::atomic<Id>,static_cast<std::size_t>(Refusal::Count)> refused{};
+    std::atomic<Id> lane{},lastWeapon{};
+    void Refuse(Refusal why,Id weapon){++refused[static_cast<std::size_t>(why)];lastWeapon=weapon;}
+    std::string Json()const{
+        std::string out="{\"laneFixed\":"+std::to_string(lane.load())+",\"lastWeapon\":\""+std::to_string(lastWeapon.load())+"\"";
+        for(std::size_t i=0;i<refused.size();++i)out+=",\""+std::string(RefusalNames[i])+"\":"+std::to_string(refused[i].load());
+        return out+"}";
+    }
+};
+inline Tally tally;
 inline shot::Event Event(Id sid,Id weapon,const Pose& world){
     shot::Event e;e.kind=shot::Kind::Muzzle;e.cue=sid;e.joint=weapon;
     std::copy_n(world.v.begin(),3,e.start.begin());std::copy_n(world.v.begin()+4,4,e.rotation.begin());return e;
@@ -125,8 +147,12 @@ inline void __fastcall Hook(Ptr gun,Ptr actor,const Pose* world){
     const auto who=own?bodies.local:bodies.remote;
     const auto item=Held(who,actor);const auto base=mem::game;
     unsigned before{};alignas(16) Pose input{};
-    if(!base||!SameGun(item,gun,item.id)||!id::Read(gun+0xc50,before)||before>3||
-       !id::Read(reinterpret_cast<Ptr>(world),input)||!native_join::ValidBody(input)){
+    const bool held=base&&SameGun(item,gun,item.id);
+    const bool ring=held&&id::Read(gun+0xc50,before)&&before<=3;
+    const bool read=ring&&id::Read(reinterpret_cast<Ptr>(world),input);
+    bool lane=read&&body_read::LaneNeedsFix(input);
+    if(!read||!Usable(input)){
+        if(own)tally.Refuse(!held?Refusal::Held:!ring?Refusal::Ring:Refusal::Input,item.id);
         SetLastError(incoming);stock(gun,actor,world);return;
     }
     std::unique_lock guard(peerVisual,std::defer_lock);
@@ -141,10 +167,15 @@ inline void __fastcall Hook(Ptr gun,Ptr actor,const Pose* world){
     }
     SetLastError(incoming);stock(gun,actor,world);const auto lastError=GetLastError();
     const auto group=Created(gun,before);alignas(16) Pose output{};
-    if(group&&Current(ctx,bodies,GetTickCount64())&&SameGun(Held(who,actor),gun,item.id)&&FramePose(base,gun,output)){
-        const auto event=Event(group,item.id,output);
-        if(Qualified(event)){
+    const bool same=group&&Current(ctx,bodies,GetTickCount64())&&SameGun(Held(who,actor),gun,item.id);
+    const bool posed=same&&FramePose(base,gun,output,&lane);
+    const auto event=posed?Event(group,item.id,output):shot::Event{};
+    const bool qualified=posed&&Qualified(event);
+    if(own&&!qualified)tally.Refuse(!group?Refusal::Group:!same?Refusal::Moved:!posed?Refusal::Pose:Refusal::Event,item.id);
+    if(posed){
+        if(qualified){
             if(own){
+                if(lane)++tally.lane;
                 player_fire_twelve_weeks::OwnerWorld(gun,actor,output);
                 r15_audio::PlayerMuzzle(ctx,local,event.start,now);
                 shot::channel.Publish(ctx,event,now);

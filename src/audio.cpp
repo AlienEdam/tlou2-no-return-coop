@@ -1299,7 +1299,7 @@ std::string Status(){
         ",\"encounterMaterialCaptured\":"+n(foot_emitter::encounterCaptured)+",\"encounterMaterialEmitterCompleted\":"+n(foot_emitter::encounterCompleted)+
         ",\"hideoutMaterialCaptured\":"+n(foot_emitter::captured)+",\"hideoutMaterialCaptureWithoutMix\":"+n(foot_emitter::captureWithoutMix)+
         ",\"hideoutMaterialEmitterCompleted\":"+n(foot_emitter::completed)+",\"hideoutMaterialGenericPlayed\":"+n(foot_emitter::genericPlayed)+",\"playerShotCaptured\":"+n(gunCaptured)+
-        ",\"playerShotPublished\":"+n(gunPublished)+",\"playerShotAtMuzzle\":"+n(gunMuzzle)+",\"playerShotReady\":"+n(gunReady)+
+        ",\"playerShotPublished\":"+n(gunPublished)+",\"playerShotAtMuzzle\":"+n(gunMuzzle)+",\"playerMuzzleCapture\":"+player_shot_muzzle::tally.Json()+",\"playerShotReady\":"+n(gunReady)+
         ",\"markedEllieWorkerMatches\":"+n(mark_speaker::overrides)+",\"importedMarkSubtitleLookups\":"+n(mark_speaker::captionMatches)+",\"playerShotBankPending\":"+n(gunPending)+",\"playerShotPistolFallbackReady\":"+n(gunFallback)+",\"playerShotStockMatched\":"+n(gunCovered)+
         ",\"playerShotListenerMixSuppressed\":"+n(gunLocalMix)+",\"playerShotSourceDropped\":"+n(gunLost)+",\"spatialCaptured\":"+n(counts.spatial)+
         ",\"groundCaptured\":"+n(counts.groundCaptured)+",\"groundPlayed\":"+n(counts.groundPlayed)+
