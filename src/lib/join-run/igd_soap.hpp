@@ -1,6 +1,7 @@
 #pragma once
 #include "igd_http.hpp"
 #include <map>
+#include <upnpreplyparse.h>
 #include <shlwapi.h>
 #include <wrl/client.h>
 #include <xmllite.h>
@@ -37,7 +38,7 @@ inline int Parse(const std::string& xml,int status,const std::string& service,
        FAILED(reader->SetInput(stream.Get())))return -1;
     constexpr auto soap="http://schemas.xmlsoap.org/soap/envelope/";
     const bool fault=status==500;
-    bool body=false,response=false;
+    bool header=false,body=false,response=false;
     std::string* field=nullptr;
     XmlNodeType node{};
     HRESULT hr{};
@@ -53,10 +54,12 @@ inline int Parse(const std::string& xml,int status,const std::string& service,
             if(depth==0){
                 if(name!="Envelope"||uri!=soap)return -1;
             }else if(depth==1){
-                if(body||name!="Body"||uri!=soap)return -1;
+                if(body||uri!=soap)return -1;
+                if(!header&&name=="Header"){header=true;continue;}
+                if(name!="Body")return -1;
                 body=true;
             }else if(depth==2){
-                if(response||name!=(fault?"Fault":action+"Response")||uri!=(fault?soap:service))return -1;
+                if(!body||response||name!=(fault?"Fault":action+"Response")||uri!=(fault?soap:service))return -1;
                 response=true;
             }else if((!fault&&depth==3)||(fault&&depth==5&&name=="errorCode")){
                 auto [it,inserted]=fields.try_emplace(name);
@@ -65,6 +68,8 @@ inline int Parse(const std::string& xml,int status,const std::string& service,
             }
         }else if(node==XmlNodeType_EndElement){
             field=nullptr;
+        }else if(!body&&(node==XmlNodeType_Text||node==XmlNodeType_CDATA)){
+            return -1;
         }else if(field&&(node==XmlNodeType_Text||node==XmlNodeType_CDATA||node==XmlNodeType_Whitespace)){
             if(FAILED(reader->GetValue(&text,&size)))return -1;
             *field+=Utf8(text,size);
@@ -79,6 +84,22 @@ inline std::string Key(unsigned port){
     return "<NewRemoteHost></NewRemoteHost><NewExternalPort>"+std::to_string(port)+
            "</NewExternalPort><NewProtocol>UDP</NewProtocol>";
 }
+// The original gateway reader can recover closed fields even if the
+// envelope is cut short. Never use this path for a fault or a write.
+inline constexpr int RouteOnly=-2;
+inline int ReadRoute(const std::string& xml,Fields& fields){
+    struct Values {
+        NameValueParserData data{};
+        ~Values(){ClearNameValueList(&data);}
+    } values;
+    fields.clear();
+    ParseNameValue(xml.data(),static_cast<int>(xml.size()),&values.data);
+    if(GetValueFromNameValueList(&values.data,"errorCode"))return -1;
+    for(auto key:{"NewExternalIPAddress","NewRemoteHost","NewExternalPort","NewProtocol",
+                  "NewInternalClient","NewInternalPort","NewEnabled"})
+        if(auto* value=GetValueFromNameValueList(&values.data,key))fields.emplace(key,value);
+    return fields.empty()?-1:RouteOnly;
+}
 inline int Call(Route route,const char* url,const std::string& service,const std::string& action,
                 const std::string& args,Fields& fields,Deadline limit,std::stop_token stop){
     if(service.empty()||service.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:.-_")!=service.npos)
@@ -90,8 +111,12 @@ inline int Call(Route route,const char* url,const std::string& service,const std
     const auto payload="Content-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \""+service+"#"+action+
         "\"\r\nContent-Length: "+std::to_string(xml.size())+"\r\n\r\n"+xml;
     std::string body;
-    const auto status=Connection(limit,stop).Request(route,url,payload,body);
-    if(!status)return -1;
-    return Parse(body,status,service,action,fields);
+    Connection connection(limit,stop);
+    const auto status=connection.Request(route,url,payload,body);
+    if(!status||body.empty()||(limit&&!connection.Complete()))return -1;
+    const int result=Parse(body,status,service,action,fields);
+    if(connection.Complete()&&result>=0)return result;
+    if(limit||status!=200||!action.starts_with("Get"))return -1;
+    return result==0?RouteOnly:ReadRoute(body,fields);
 }
 }

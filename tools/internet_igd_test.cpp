@@ -1,4 +1,5 @@
 #include "../src/lib/join-run/internet_igd.hpp"
+#include <thread>
 
 int main(int argc,char** argv) {
     if(argc!=3)return 2;
@@ -13,6 +14,13 @@ int main(int argc,char** argv) {
     native_join::internet::Gateway gateway({0x7f000001,0x7f000001},0x7f000001,static_cast<unsigned short>(port),worker.get_token());
     if(mode.starts_with("cleanup-")){
         using namespace native_join::internet;
+        if(mode=="cleanup-stop-address"){
+            if(!gateway.Discover(gateway.Lan()))return 32;
+            std::jthread stop([&]{Sleep(500);worker.request_stop();});
+            const auto start=GetTickCount64();
+            const auto address=gateway.External();
+            return !address&&worker.stop_requested()&&GetTickCount64()-start<1200?0:33;
+        }
         Mapping map(gateway,29100,true,true);
         if(!map.Tick(0,true))return 24;
         if(mode.starts_with("cleanup-lost")||mode=="cleanup-refused"||mode=="cleanup-finite-refused"){
@@ -23,6 +31,14 @@ int main(int argc,char** argv) {
         if(mode!="cleanup-immediate"){
             for(unsigned p:{29101u,29102u})
                 if(gateway.Readback(p,p)!=PortCheck::Match)return 27;
+        }
+        if(mode.starts_with("cleanup-route-")){
+            // Same listener throughout. A partial poll must neither lose
+            // our lease nor let a partial recheck authorize a write.
+            if(gateway.Readback(29102,29102)!=PortCheck::Match)return 34;
+            if(gateway.Add(29102,29102,LeaseSeconds)!=AddResult::Refused)return 35;
+            if(gateway.Remove(29102))return 36;
+            // The simulator resumes complete replies for normal release.
         }
         if(mode=="cleanup-lease"){
             if(map.Get().lease!=600||map.Tick(299999,true)||!map.Tick(300000,true)||

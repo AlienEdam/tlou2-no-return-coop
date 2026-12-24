@@ -6,24 +6,27 @@
 namespace native_join::internet::igd {
 using Deadline = ULONGLONG;
 
-// A slow peer must not get a new timeout for every byte. The same deadline
-// applies to connect, the complete request and every part of the reply.
+// Cleanup has one absolute deadline across connect, send and every read.
+// Ordinary calls use the socket's connect/send timeout and allow five
+// seconds between reads. All waits still poll the worker's stop token.
 class Connection {
     SOCKET socket_=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
     Deadline end_;
     std::stop_token stop_;
     std::string input_;
     size_t pos_{};
+    bool closed_{},complete_{};
     bool Wait(bool write){
+        const auto end=end_?end_:(write?ULLONG_MAX:GetTickCount64()+5000);
         while(!stop_.stop_requested()){
             const auto now=GetTickCount64();
-            if(now>=end_)return false;
-            const auto ms=(std::min)(end_-now,50ULL);
+            if(now>=end)return false;
+            const auto ms=(std::min)(end-now,50ULL);
             timeval wait{0,static_cast<long>(ms*1000)};
             fd_set ready,errors;
             FD_ZERO(&ready);FD_SET(socket_,&ready);errors=ready;
             const int n=select(0,write?nullptr:&ready,write?&ready:nullptr,&errors,&wait);
-            if(n)return n>0&&!FD_ISSET(socket_,&errors)&&GetTickCount64()<end_&&!stop_.stop_requested();
+            if(n)return n>0&&!FD_ISSET(socket_,&errors)&&GetTickCount64()<end&&!stop_.stop_requested();
         }
         return false;
     }
@@ -32,6 +35,7 @@ class Connection {
         if(input_.size()>=limit||!Wait(false))return false;
         char block[4096];
         const int n=recv(socket_,block,sizeof(block),0);
+        closed_=n==0; // Only an orderly EOF can finish a close-delimited body.
         if(n<=0||input_.size()+n>limit)return false;
         input_.append(block,n);
         return true;
@@ -55,7 +59,7 @@ class Connection {
         return parsed.ec==std::errc{}&&parsed.ptr==end&&n<=128*1024;
     }
     bool Body(std::string& body){
-        bool chunked=false;
+        bool chunked=false,unambiguous=true;
         std::optional<unsigned> length;
         std::string_view line;
         for(;;){
@@ -69,20 +73,22 @@ class Connection {
             while(!value.empty()&&(value.back()==' '||value.back()=='\t'))value.remove_suffix(1);
             if(Equal(key,"Content-Length")){
                 unsigned n{};
-                if(length||chunked||!Count(value,n,10))return false;
+                if(!Count(value,n,10))return false;
+                if(length||chunked)unambiguous=false;
                 length=n;
             }else if(Equal(key,"Transfer-Encoding")){
-                if(length||chunked||!Equal(value,"chunked"))return false;
+                if(!Equal(value,"chunked"))return false;
+                if(length||chunked)unambiguous=false;
                 chunked=true;
             }
         }
-        if(length){
-            while(input_.size()-pos_<*length)if(!Receive())return false;
-            if(input_.size()-pos_!=*length)return false;
-            body.assign(input_,pos_,*length);
-            return true;
+        // Preserve received bytes separately from proof of framing. A router
+        // can supply a usable address before an interrupted end of message.
+        if(!chunked){
+            while((!length||input_.size()-pos_<*length)&&Receive()){}
+            body.assign(input_,pos_,length?*length:std::string::npos);
+            return unambiguous&&(length?input_.size()-pos_==*length:closed_);
         }
-        if(!chunked)return false;
         for(;;){
             unsigned n{};
             if(!Line(line)||!Count(line.substr(0,line.find(';')),n,16))return false;
@@ -93,11 +99,11 @@ class Connection {
                     if(!Line(line))return false;
                     if(!line.empty()&&line.find(':')==line.npos)return false;
                 }while(!line.empty());
-                return pos_==input_.size();
+                return unambiguous&&pos_==input_.size();
             }
-            while(input_.size()-pos_<n+2)if(!Receive())return false;
-            if(input_.compare(pos_+n,2,"\r\n"))return false;
+            while(input_.size()-pos_<n+2&&Receive()){}
             body.append(input_,pos_,n);
+            if(input_.size()-pos_<n+2||input_.compare(pos_+n,2,"\r\n"))return false;
             pos_+=n+2;
         }
     }
@@ -105,10 +111,11 @@ public:
     Connection(Deadline end,std::stop_token stop):end_(end),stop_(stop){}
     Connection(const Connection&)=delete;
     ~Connection(){if(socket_!=INVALID_SOCKET)closesocket(socket_);}
+    bool Complete()const{return complete_;}
     // RouterURL only admits the selected adapter's numeric gateway.
     // Bind to that adapter and never follow redirects or perform DNS.
     int Request(Route route,std::string_view url,const std::string& payload,std::string& body){
-        if(socket_==INVALID_SOCKET||!RouterURL(url,route.gateway)||stop_.stop_requested()||GetTickCount64()>=end_)return 0;
+        if(socket_==INVALID_SOCKET||!RouterURL(url,route.gateway)||stop_.stop_requested()||(end_&&GetTickCount64()>=end_))return 0;
         url.remove_prefix(7);
         const auto slash=url.find('/');
         const std::string host(url.substr(0,slash));
@@ -139,7 +146,9 @@ public:
         if(!Line(status)||(!status.starts_with("HTTP/1.1 ")&&!status.starts_with("HTTP/1.0 ")))return 0;
         const auto code=status.substr(9,4);
         const int result=code=="200 "?200:code=="500 "?500:0;
-        if(!result||!Body(body)||stop_.stop_requested()||GetTickCount64()>=end_)return 0;
+        if(!result)return 0;
+        complete_=Body(body);
+        if(stop_.stop_requested()||(end_&&GetTickCount64()>=end_))return 0;
         return result;
     }
 };

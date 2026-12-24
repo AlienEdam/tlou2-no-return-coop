@@ -1,6 +1,7 @@
 """Exercise the production gateway client through SSDP and IGD SOAP, entirely on IPv4 loopback."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -58,14 +59,37 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
             pass
 
         def respond(self, status, data):
+            if cleanup in ("header", "close-header"):
+                header = b"<s:Header/>" if cleanup == "header" else b"<s:Header></s:Header>"
+                data = data.replace(b"<s:Body>", header + b"<s:Body>")
             self.send_response(status)
             self.send_header("Content-Type", 'text/xml; charset="utf-8"')
-            self.send_header("Content-Length", str(len(data)))
+            if cleanup in ("close", "close-header"):
+                self.close_connection = True
+            else:
+                self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 
+        def slow_address(self, data):
+            # Same 390-byte response and split as the slow gateway replay.
+            buf = (b'HTTP/1.1 200 OK\r\nContent-Type: text/xml; charset="utf-8"\r\nConnection: close\r\n'
+                   b'cOnTeNt-LeNgTh:\t%d \r\n\r\n' % len(data)) + data
+            assert len(buf) == 390
+            self.wfile.write(buf[:-1])
+            time.sleep(1.65)
+            try:
+                self.wfile.write(buf[-1:])
+            except ConnectionError:
+                if cleanup != "stop-address":
+                    raise
+
         def interrupted(self, data, case):
             self.send_response(200)
+            if case in ("duplicate-length", "ambiguous"):
+                self.send_header("Content-Length", str(len(data)))
+                if case == "ambiguous":
+                    case = "chunk"
             if case == "bad-xml":
                 data = data[:-1]  # Correct HTTP length, incomplete envelope.
             if case.startswith("chunk"):
@@ -73,8 +97,8 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                 parts = (data[:47], data[47:])
                 data = b"".join(b"%x\r\n" % len(part) + part + b"\r\n" for part in parts)
                 data += {"chunk": b"0\r\n\r\n", "chunk-missing": b"", "chunk-cut": b"0\r\n"}[case]
-            elif case != "no-length":
-                self.send_header("Content-Length", str(len(data)))
+            elif case not in ("no-length", "reset", "timeout"):
+                self.send_header("Content-Length", str(len(data) + (case == "short")))
                 if case == "truncated":
                     data = data[:data.index(b"<NewPortMappingDescription>")]
                 elif case == "last-byte":
@@ -90,6 +114,12 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                     pass
             else:
                 self.wfile.write(data)
+                if case == "reset":
+                    time.sleep(0.03)
+                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("HH", 1, 0))
+                    self.connection.close()
+                elif case == "timeout":
+                    time.sleep(1)
 
         def do_GET(self):
             if self.path != "/igd.xml":
@@ -121,6 +151,11 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                 calls.append(name)
                 values = {}
                 if name == "GetExternalIPAddress":
+                    if cleanup in ("slow-address", "stop-address"):
+                        ip = socket.inet_ntoa(bytes((8, 8, 8, 8)))  # SOAP field only.
+                        self.slow_address(envelope(f'<u:{name}Response xmlns:u="{SERVICE}"><NewExternalIPAddress>'
+                                                   f'{ip}</NewExternalIPAddress></u:{name}Response>'))
+                        return
                     values = {"NewExternalIPAddress": "203.0.113.101"}
                 elif name == "GetGenericPortMappingEntry":
                     index = int(args["NewPortMappingIndex"])
@@ -146,6 +181,10 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                             if stopping and readbacks.count(port) == closing_read and not closing:
                                 closing.append(time.monotonic())
                             if port == control and readbacks.count(port) >= closing_read:
+                                if cleanup.startswith("route-") and readbacks.count(port) == 2:
+                                    values.update(NewPortMappingDescription="Other", NewLeaseDuration="0")
+                                if cleanup == "route-omitted" and readbacks.count(port) <= 4:
+                                    del values["NewPortMappingDescription"]
                                 if cleanup == "exit-fault" and readbacks.count(port) == closing_read:
                                     self.fault(501)
                                     return
@@ -275,9 +314,20 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                         raise AssertionError(name)
                 xml = "".join(f"<{k}>{v}</{k}>" for k, v in values.items())
                 data = envelope(f'<u:{name}Response xmlns:u="{SERVICE}">{xml}</u:{name}Response>')
+                if cleanup == "existing" and name == "GetExternalIPAddress":
+                    self.interrupted(data, "last-byte")
+                    return
+                if cleanup and name == "GetSpecificPortMappingEntry" and port == control:
+                    if cleanup == "existing":
+                        self.interrupted(data, "truncated")
+                        return
+                    if cleanup.startswith("route-") and 2 <= readbacks.count(port) <= 4:
+                        self.interrupted(data, cleanup.removeprefix("route-"))
+                        return
                 if (cleanup and name == "GetSpecificPortMappingEntry" and port == control and
                         readbacks.count(port) >= closing_read and cleanup.removeprefix("exit-") in
-                        ("chunk", "chunk-missing", "chunk-cut", "truncated", "last-byte", "no-length", "drip", "manual", "bad-xml")):
+                        ("chunk", "chunk-missing", "chunk-cut", "truncated", "last-byte", "no-length",
+                         "reset", "timeout", "drip", "manual", "bad-xml")):
                     self.interrupted(data, "truncated" if cleanup == "exit-manual" else cleanup.removeprefix("exit-"))
                 else:
                     self.respond(200, data)
@@ -301,6 +351,9 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                 errors.append(repr(exc))
 
         server = threading.Thread(target=http.serve_forever, args=(0.05,), daemon=True)
+        if cleanup == "existing":
+            entries[control] = dict(NewInternalClient=ssdp.getsockname()[0], NewInternalPort=str(control),
+                                    NewEnabled="1", NewPortMappingDescription="Manual", NewLeaseDuration="0")
         discovery = threading.Thread(target=discover, daemon=True)
         server.start()
         discovery.start()
@@ -314,6 +367,15 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
             server.join(3)
             discovery.join(11)
     assert not errors, errors
+    if cleanup == "stop-address":
+        assert calls == ["SSDP", "description", "GetExternalIPAddress"] and not entries
+        return
+    if cleanup == "existing":
+        assert writes == deletes == [game] and list(entries) == [control] and readbacks.count(control) == 2
+        return
+    if cleanup and cleanup.startswith("route-"):
+        assert readbacks.count(control) == 5 and writes == deletes == [game, control] and not entries
+        return
     if cleanup == "finite-refused":
         assert writes == [game] and not deletes and not entries
         return
@@ -330,7 +392,7 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                 assert sum(now < expires[p] for p in entries) == expected
             return
         if cleanup.startswith("exit-"):
-            safe = cleanup in ("exit-chunk", "exit-fault")
+            safe = cleanup in ("exit-chunk", "exit-fault", "exit-no-length")
             assert writes == [game, control] and deletes == ([game, control] if safe else [game])
             assert sorted(entries) == ([] if safe else [control])
             if cleanup == "exit-manual":
@@ -397,3 +459,10 @@ if __name__ == "__main__":
     for case in ("lost-game", "lost-control", "lost-rewrite", "lost-retry", "lost-missing", "lost-other"):
         run(sys.argv[1], cleanup=case)
     print("PASS r804 lost Add acknowledgement on either listener, rewritten label, failed lookup, missing and foreign rules")
+    for case in ("slow-address", "stop-address", "header", "close", "close-header"):
+        run(sys.argv[1], cleanup=case)
+    print("PASS r804 delayed address at 1650 ms, interruptible stop, empty SOAP headers and orderly close")
+    for case in ("existing", "route-short", "route-truncated", "route-omitted", "route-chunk-missing",
+                 "route-last-byte", "route-duplicate-length", "route-ambiguous", "route-reset", "exit-reset", "exit-timeout"):
+        run(sys.argv[1], cleanup=case)
+    print("PASS r804 incomplete replies can supply a route without changing ownership, renewing or deleting")

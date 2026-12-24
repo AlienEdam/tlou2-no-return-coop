@@ -64,8 +64,7 @@ private:
     // always require a complete, specific response from this gateway.
     int Call(const char* action,const std::string& arguments,igd::Fields& fields,igd::Deadline cleanupEnd=0)const{
         if(!urls_.controlURL)return -1;
-        const auto now=GetTickCount64();
-        const auto end=cleanupEnd?(std::min)(cleanupEnd,now+250):now+1500;
+        const auto end=cleanupEnd?(std::min)(cleanupEnd,GetTickCount64()+250):0;
         fields.clear();
         return igd::Call(route_,urls_.controlURL,Service(),action,arguments,fields,end,
                          cleanupEnd?std::stop_token{}:stop_);
@@ -81,46 +80,58 @@ private:
             Record("lookup",external,expected,rc);
         }
         if(rc==714){Disown(external);Record("readback",external,0,rc);return PortCheck::Missing;}
-        if(rc>0&&query==Query::Periodic){
+        // A listing has a short window to start new requests. Each admitted
+        // lookup still gets the ordinary, interruptible receive timeout.
+        const auto hasRoute=[&]{
+            for(auto key:{"NewInternalClient","NewInternalPort","NewEnabled"})
+                if(!fields.contains(key)||fields.at(key).empty())return false;
+            return true;
+        };
+        if(query==Query::Periodic&&(rc>0||(!rc&&!hasRoute()))){
+            bool completeList=rc>0;
             const auto until=GetTickCount64()+1500;
             bool found=false;
             for(unsigned i=0;i<32&&!Stopping()&&GetTickCount64()<until;++i){
-                fields.clear();
-                rc=igd::Call(route_,urls_.controlURL,Service(),"GetGenericPortMappingEntry",
-                    "<NewPortMappingIndex>"+std::to_string(i)+"</NewPortMappingIndex>",fields,until,stop_);
+                rc=Call("GetGenericPortMappingEntry",
+                    "<NewPortMappingIndex>"+std::to_string(i)+"</NewPortMappingIndex>",fields);
                 Record("generic",external,i,rc);
-                if(rc)break;
-                if(!fields.contains("NewRemoteHost")||!fields.contains("NewExternalPort")||
-                   !fields.contains("NewProtocol"))return PortCheck::Unknown;
-                const auto& remote=fields.at("NewRemoteHost");
+                if(rc&&rc!=igd::RouteOnly)break;
+                if(!fields.contains("NewExternalPort")||!fields.contains("NewProtocol"))return PortCheck::Unknown;
+                if(rc||!fields.contains("NewRemoteHost"))completeList=false;
+                const auto& remote=fields["NewRemoteHost"];
                 if(fields.at("NewExternalPort")==std::to_string(external)&&
                    !_stricmp(fields.at("NewProtocol").c_str(),"UDP")&&(remote.empty()||remote==Dotted(0))){
+                    if(!completeList)rc=igd::RouteOnly;
                     found=true;break;
                 }
             }
             if(!found){
                 Record("readback",external,0,rc?rc:-1);
-                if(rc==713){Disown(external);return PortCheck::Missing;}
+                if(rc==713&&completeList){Disown(external);return PortCheck::Missing;}
                 return PortCheck::Unknown;
             }
-        }else if(rc){Record("readback",external,0,rc);return PortCheck::Unknown;}
+        }else if(rc&&rc!=igd::RouteOnly){Record("readback",external,0,rc);return PortCheck::Unknown;}
 
-        for(auto name:{"NewInternalClient","NewInternalPort","NewEnabled","NewPortMappingDescription","NewLeaseDuration"})
-            if(!fields.contains(name))return PortCheck::Unknown;
+        if(!hasRoute())return PortCheck::Unknown;
         const auto& client=fields.at("NewInternalClient");
         const auto& enabled=fields.at("NewEnabled");
-        const auto& description=fields.at("NewPortMappingDescription");
         const bool active=enabled=="1"||!_stricmp(enabled.c_str(),"true");
         unsigned port{},seconds{};
         in_addr addr{};
         if(InetPtonA(AF_INET,client.c_str(),&addr)!=1||(!active&&enabled!="0"&&_stricmp(enabled.c_str(),"false"))||
-           !igd::Number(fields.at("NewInternalPort"),port)||!port||port>65535||
-           !igd::Number(fields.at("NewLeaseDuration"),seconds)){
+           !igd::Number(fields.at("NewInternalPort"),port)||!port||port>65535){
             Record("readback",external,0,-1);return PortCheck::Unknown;
         }
+        const bool duration=fields.contains("NewLeaseDuration")&&igd::Number(fields.at("NewLeaseDuration"),seconds);
+        const bool verified=!rc&&duration&&fields.contains("NewPortMappingDescription");
+        // Route evidence alone cannot bind, release or replace a tracked
+        // lease. A failed renewal retains the previous expiry and retries.
+        auto* own=Added(external);
+        if(!verified&&(query==Query::Cleanup||(query==Query::BeforeAdd&&own)))return PortCheck::Unknown;
+        const auto& description=fields["NewPortMappingDescription"];
         const unsigned checks=(local_==client?1u:0u)|(expected==port?2u:0u)|
             (active?4u:0u)|(owner_==description?8u:0u);
-        if(auto* own=Added(external)){
+        if(verified&&own){
             // We only request finite leases. A permanent entry can be a
             // usable route, but cannot be ours, even with a copied label.
             if(!seconds||(checks&7)!=7||expected!=own->internal||(own->label&&*own->label!=description))
@@ -129,7 +140,8 @@ private:
         }
         if(query==Query::Periodic){
             Record("readback",external,checks,0,ntohl(addr.s_addr));
-            Record("lease",external,seconds);
+            Record("lease",external,seconds,duration?0:-1);
+            if(fields.contains("NewLeaseDuration")&&!duration)return PortCheck::Unknown;
         }
         return (checks&7)==7?PortCheck::Match:PortCheck::Mismatch;
     }
@@ -141,7 +153,7 @@ public:
         Record("discovery",0,route_.index,Stopping()?-2:url.empty()?-1:0,route_.gateway);
         if (url.empty() || Stopping()) return false;
         std::string xml;
-        const int rc=igd::Connection(GetTickCount64()+1500,stop_).Request(route_,url,{},xml);
+        const int rc=igd::Connection(0,stop_).Request(route_,url,{},xml);
         if(rc==200){
             parserootdesc(xml.data(),static_cast<int>(xml.size()),&data_);
             GetUPNPUrls(&urls_,&data_,url.c_str(),0);
@@ -158,7 +170,7 @@ public:
         igd::Fields fields;
         in_addr address{};
         const auto rc=Call("GetExternalIPAddress",{},fields);
-        const bool valid=!rc&&InetPtonA(AF_INET,fields["NewExternalIPAddress"].c_str(),&address)==1;
+        const bool valid=(!rc||rc==igd::RouteOnly)&&InetPtonA(AF_INET,fields["NewExternalIPAddress"].c_str(),&address)==1;
         Record("wan",0,unsigned(valid),rc,valid?ntohl(address.s_addr):0);
         if(!valid)return 0;
         return ntohl(address.s_addr);
