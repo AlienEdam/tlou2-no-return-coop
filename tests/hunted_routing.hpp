@@ -147,10 +147,18 @@ inline void Route(hp::Room room,bool direct,bool fast){
     // Host throws use the same four bytes. A fast read must preserve the
     // authenticated contact for the hit queue on the next ordinary pass.
     hits::Scope scope{room.host,room.guest,room.start,room.encounter};
-    hits::Event impact{scope,5,{211336530113448753ULL,1,14349479277476673631ULL,14349479277476673631ULL},
+    hits::Event impact{scope,0,{211336530113448753ULL,1,14349479277476673631ULL,14349479277476673631ULL},
                        0.f,hits::Cause::ThrownImpact};
     impact.impactGeneration=197099;impact.bullet.contact.item=16220499410559332265ULL;
-    auto packet=hits::EncodeProjectile(key,hits::Encode(key,hits::Kind::Request,impact,0,true),impact.bullet.contact);
+    auto sender=std::make_unique<hits::Channel>(hits::Origin::Host);
+    sender->Pair(key);sender->Link(scope,true,now,true,false,false,false,true,true,true);
+    impact.serial=sender->QueueThrownImpact(scope,impact.target,impact.impactGeneration,now,impact.bullet.contact);
+    Check(impact.serial!=0,"host throw queued");
+    Wire packet;
+    ++now;
+    sender->Flush(now,[&](hits::Bytes bytes){
+        if(hits::IsProjectile(bytes))packet.assign(bytes.begin(),bytes.end());
+    });
     Check(Trace::Classify(packet)==Trace::HostProjectile&&!hp::Marker(packet),"host contact has a distinct route");
     hostHits->Pair(key);hostHits->Link(scope,false,now,true,false,false,false,true,true,true);
     unsigned applications{};
