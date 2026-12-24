@@ -181,9 +181,9 @@ struct State : Peer {
     std::array<Ticket,3> armed{};
     // One unanswered request per threshold. Only polled time counts toward
     // giving up, so a paused script does not lose its place on return.
-    struct Pause {Request request{};Id since{},last{},polled{};};
+    struct Pause {Request request{};Id since{},last{},polled{};bool expired{};};
     std::array<Pause,2> waits{};
-    static constexpr Id FollowMs=8000;
+    static constexpr Id FollowMs=8000,PatienceMs=2500;
     std::array<Receipt,MaxRows> records{};
     unsigned recorded{};
     bool Ready(unsigned phase,Id now)const{
@@ -209,15 +209,18 @@ struct State : Peer {
         const unsigned t=r.phase-1;
         const auto fallback=r.copy?Skip:Construct;
         auto& w=waits[t];
-        if(!w.since||w.request!=r||now<w.last)w={r,now,now,0};
-        w.polled+=(std::min)(now-w.last,Id{100});w.last=now;
-        if(now-w.since<2500)return Wait;
+        if(!w.since||w.request!=r||now<w.last)w={r,now,now,0,false};
+        w.polled+=(std::min)(now-w.last,Id{34});w.last=now;
+        if(now-w.since<PatienceMs)return Wait;
         if(path[t]!=Path::Stock){++timeouts;Stop(r);}
         if(!Following(t)||(!committed.Find(r)&&Final(t)))return fallback;
-        if(w.polled<FollowMs)return Wait;
-        // The host stopped adding copies long ago. Later numbers cannot be
-        // inferred either, so release every later threshold with this one.
-        ++abandoned;
+        // After one full wait, any further silent request gets a short one.
+        if(!w.expired&&w.polled<(abandoned?PatienceMs:FollowMs))return Wait;
+        if(!w.expired){w.expired=true;++abandoned;}
+        // Give up this body only. Every other announced copy keeps its turn.
+        if(committed.Find(r))return r.copy?Spend:Construct;
+        // No list at all. The host stopped adding copies long ago, and later
+        // numbers cannot be inferred, so release the later thresholds too.
         for(unsigned i=t;i<promised.size();++i)promised[i]=false;
         return fallback;
     }
@@ -225,7 +228,10 @@ struct State : Peer {
     // the next original from this source would wait for it forever.
     template<class Use> Choice SpendCopy(Request r,Id now,Use use){
         const auto* decision=committed.Find(r);
-        if(!decision||!use(*decision))return Hold(r,now);
+        if(!decision||!use(*decision)){
+            const auto again=Hold(r,now);
+            return again==Spend?Skip:again;
+        }
         const auto row=*decision;const unsigned t=r.phase-1;
         waits[t]={};++spent;
         if(!local.Push(row)||r.copy>=row.extras)return Skip;
@@ -259,8 +265,9 @@ struct State : Peer {
             row=*decision;
             if(r.copy){
                 if(p.peer==Witness::Terminal)return Spend;
-                if(p.existing||p.free<=Originals-successes){Stop(r);return Spend;}
-                if(p.peer!=Witness::Live)return wait();
+                // Free slots read as zero until all four opening infected
+                // are matched. That can be a frame away, so it is a wait too.
+                if(p.peer!=Witness::Live||p.existing||p.free<=Originals-successes)return wait();
             }
         }else if(r.copy){
             auto parent=r;parent.copy=0;
