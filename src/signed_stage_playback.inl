@@ -18,16 +18,19 @@ struct HumanStageAction {
     paired_body::Correction placement{};
     void Remember(const Waiting& h,bool declined){
         relocated|=h.copyRelocated;
-        if(confirmed||h.submitted.returned.instance)start.played=true;
+        if(confirmed||h.submitted.returned.instance){
+            start.spent=true;
+            if(h.submitted.returned.instance)start.local=h.submitted.returned;
+        }
         else if(h.nativeStartIssued){
-            if(declined&&!start.played&&!start.retry)start.retry=true;
-            else start.played=true;
+            if(declined&&!start.Blocked()&&!start.uncertain&&!start.retry)start.retry=true;
+            else start.spent=true;
         }
         controllers=h.controllers;submitted=h.submitted;path=h.submittedAs;parent=h.nativeParent;
         if(h.move.partnerRelative)placement=h.trace.placement;
     }
     void Resume(Waiting& h)const{
-        h.copyRelocated|=relocated;h.nativeStartIssued|=start.played;
+        h.copyRelocated|=relocated;h.nativeStartIssued|=start.Blocked();
         h.controllers=controllers;h.submitted=submitted;h.submittedAs=confirmed?StageBranch::A:path;h.nativeParent=parent;
         h.trace.placement=placement;
     }
@@ -101,17 +104,18 @@ inline bool LiveSignedDefender(void* context,const nr_enemy::Link& link,Id scope
            (r20_off_guard::Infected(p.defenderBody)||SignedHumanTarget(p.defenderBody,scope))&&
            PlayerBound(p,1,link,scope,GetTickCount64(),&m,context);
 }
-template<class Read,class Bound>
+template<class Read,class Bound,class Track>
 inline bool VerifyHumanControllers(const Move& move,HumanStageStart& start,const Waiting::Controllers& saved,
-                                   Read read,Bound bound){
+                                   Read read,Bound bound,Track track){
     const auto current=[&](bool copy){
         const auto a=read(copy);
-        start.Observe(move,a);
+        start.Observe(move,copy,a,track);
         return a;
     };
     const auto player=current(true),target=current(false);
-    if(!player||!target||!saved.Matches(*player,*target)||!bound(*player))return false;
-    return current(true)==player&&current(false)==target;
+    if(!player||!target||!saved.Matches(*player,*target,start.CanRetry())||!bound(*player))return false;
+    const auto again=current(true),other=current(false);
+    return again==player&&other==target;
 }
 inline bool VerifyStageRelocation(const Replay& r,Id arrival,const Waiting::Controllers& saved,HumanStageStart& start){
     if(!signed_stage::InWindow(arrival,GetTickCount64())||
@@ -129,7 +133,7 @@ inline bool VerifyStageRelocation(const Replay& r,Id arrival,const Waiting::Cont
                    (roles.defender&&roles.defender!=p.defender.id))return false;
             }
             return PlayerBound(p,1,r.link,r.scope,GetTickCount64());
-        }))return false;
+        },[&](const Action& a){return HumanPlayerTrack(p,a);}))return false;
     }
     return signed_stage::InWindow(arrival,GetTickCount64());
 }
@@ -191,12 +195,11 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
     const bool proof=later&&first.partnerRelative&&first.partnerRelative->proofOf&&
         first.partnerRelative!=received.move.partnerRelative;
     // An updated victim track can be signed while the owner still has the
-    // same player action. Only a distinct player generation proves a new one
-    // on a self-edge. A named proof must also agree with any known tracks.
-    const auto& tracks=received.action&&received.action->start.CanRetry()?
-        received.action->tracks:received.move.performers;
+    // same player action. Keep the last known player track across a bare phase.
+    // A named proof must also agree with any known victim track.
+    const auto& tracks=received.action?received.action->tracks:received.move.performers;
     const bool advance=later&&SignedSuccessor(received.move,first)&&melee::SameAction(received.move,first)&&
-        (!tracks||!first.performers||tracks->player.generation==first.performers->player.generation);
+        (!tracks||!first.performers||tracks->player==first.performers->player);
     auto* inherited=(repeat||advance)?received.action.get():nullptr;
     auto* action=inherited?inherited:h.humanAction.get();
     const char* relocation=nullptr;
@@ -246,7 +249,7 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
             !melee::RecordedInfectedReaction(first.name)&&!PresentationFinisher(first)&&
             !h.trace.placement.issued&&!h.trace.placement.verified&&expected.defenderBody==r.pair.defenderBody;
         const bool humanEdge=r.humanTarget&&r.unified&&r.nativePlayerAttack&&!h.observeOnly&&
-            (!action||(!action->start.played&&!action->placement.issued&&!action->placement.verified))&&
+            (!action||(!action->start.Blocked()&&!action->placement.issued&&!action->placement.verified))&&
             !h.trace.placement.issued&&!h.trace.placement.verified&&expected.defenderBody==r.pair.defenderBody&&
             ((h.binding.scope==r.scope&&h.binding.first.serial&&(!first.phase.index||trace.receivedPredecessorSerial))||
              (!h.binding.scope&&(inherited||(receivedEpisode&&SignedSuccessor(received.move,first))||
@@ -265,10 +268,10 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
         if(h.humanAction&&h.humanAction->current!=first.serial)return fail("newer receipt owns this human action");
         if(inherited&&inherited->host!=r.link.host)return fail("human action changed seats");
         if(const auto& seen=received.observed;!action&&seen&&seen->scope==r.scope&&seen->host==r.link.host&&
-           seen->start.played&&seen->pair.defenderBody==p.defenderBody&&
+           seen->start.Blocked()&&seen->pair.defenderBody==p.defenderBody&&
            (seen->pair==p||PairChange(seen->pair,p)==ChangedAttackerBody)&&
            seen->first.episode==first.episode&&seen->first.phase==first.phase&&melee::SameAction(seen->first,first)&&
-           (!seen->first.performers||!first.performers||seen->first.performers->player.generation==first.performers->player.generation))
+           (!seen->first.performers||!first.performers||seen->first.performers->player==first.performers->player))
             return fail("human strike seen during a refused transfer");
         if(proof&&(!advance||!inherited||!first.performers||(tracks&&tracks!=first.performers)||
            first.partnerRelative->firstPhase!=first.phase.index||
@@ -366,6 +369,19 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
     // Commit only after every saved identity, signed edge and inherited deadline
     // has passed. A relocation cannot publish a native start or reset a clock.
     HumanStageStart opening{};
+    if(r.humanTarget&&!action){
+        if(first.performers)opening.player=first.performers->player;
+        if(sameScope&&play.pair.attacker==r.pair.attacker&&play.pair.defender==r.pair.defender){
+            opening.priorPlayer=play.accepted;
+            opening.priorVictim=play.confirmedPairEnemy;
+        }
+        // A rejected binding never updated the mirror. Its exact local action
+        // still belongs to the earlier generation when the signed track changes.
+        if(const auto& seen=received.observed;seen&&seen->scope==r.scope&&seen->host==r.link.host&&
+           seen->pair.attacker==r.pair.attacker&&seen->pair.defender==r.pair.defender&&seen->start.local.instance)
+            opening.priorObserved=seen->start.local;
+        else if(receivedEpisode&&received.action)opening.priorObserved=received.action->start.local;
+    }
     if(relocation){
         // The existing live proof resolves the roster enemy and the currently leased
         // partner in seat 1. StageActors still arbitrates P1's physical fight.
@@ -379,7 +395,7 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
         };
         if(movedCopy&&(h.copyRelocated||(inherited&&inherited->relocated)))return fail(relocation);
         if(!live()){
-            if(r.humanTarget&&!action&&opening.played)
+            if(r.humanTarget&&!action&&opening.Blocked())
                 received.observed=std::make_shared<ReceivedStage::ObservedEdge>(r.scope,r.link.host,r.pair,first,opening);
             return fail(relocation);
         }
@@ -402,8 +418,11 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
                 h.humanAction->origin=first.serial;h.humanAction->host=r.link.host;
             }
             h.humanAction->current=first.serial;
-            if(first.performers)h.humanAction->tracks=first.performers;
-            h.observeOnly|=repeat&&(!inherited||inherited->start.played);
+            if(first.performers){
+                h.humanAction->tracks=first.performers;
+                h.humanAction->start.player=first.performers->player;
+            }
+            h.observeOnly|=repeat&&(!inherited||inherited->start.Blocked());
         }
         if(h.humanAction)h.humanAction->relocated|=h.copyRelocated;
     }
@@ -580,14 +599,18 @@ inline void RetirePairedOrigin(const Replay& r,const StageSample& s,Id before){
        anchor.session!=session.serial||anchor.lease!=copyLease.traceId||!vr::SameHandle(copyLease.partner,p.attacker.handle))return;
     guard::epoch.compare_exchange_strong(before,before+1);
 }
-// A null script result alone says nothing about what reached either controller.
-inline bool HumanActionAbsent(const Move& move,const StageSample& s){
+// A refusal can leave a predecessor in place. A different allocation that
+// appeared during the call is inconclusive, even if its name is familiar.
+inline bool HumanActionAbsent(const Move& move,const HumanStageStart& start,const Waiting::Controllers& before,
+                              const StageSample& s){
     const auto other=[&](const Action& a,const melee_query::Reading& read){
         if(!signed_stage::Complete(read)||read.move!=a.name)return false;
-        if(!a.instance)return !a.name;
-        return a.generation&&a.name&&a.name!=move.name&&(!move.performers||a.name!=move.performers->infected.move);
+        if(!a.instance)return a==Action{};
+        return a.generation&&a.name&&read.attacker==s.reads.partner&&(!read.defender||read.defender==s.reads.infected)&&
+            (a.name!=move.name||start.Earlier(a));
     };
-    return s.rolesVerified&&!s.playing.instance&&other(s.player,s.reads.copy)&&other(s.enemy,s.reads.enemy);
+    return s.rolesVerified&&!s.playing.instance&&before.sampled&&before.Matches(s.player,s.enemy,true)&&
+        other(s.player,s.reads.copy)&&other(s.enemy,s.reads.enemy);
 }
 // Sample and submit are injected into the same state machine in the archived-row and timing fixtures.
 template<class Sample,class Submit,class Clock,class EndPrior,class Commit=decltype(&CommitStageCopy)>
@@ -602,12 +625,11 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
         ~SaveAction(){if(entry.humanAction)entry.humanAction->Remember(entry,declined);}
     } save{h};
     r.humanStart=h.humanAction?&h.humanAction->start:nullptr;
+    if(r.humanStart)r.humanStart->uncertain=false;
     const auto inspect=[&](const Action& expected){
         auto s=sample(expected);
         if(auto* start=r.humanStart){
-            start->Observe(move,s.player);
-            start->Observe(move,s.enemy);
-            if(s.playing.instance||(start->CanRetry()&&!HumanActionAbsent(move,s)))start->played=true;
+            if(s.playing.instance||(start->CanRetry()&&!HumanActionAbsent(move,*start,h.controllers,s)))start->spent=true;
         }
         return s;
     };
@@ -648,7 +670,7 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     if(s.reachPassed)admission.Passed("waiting for bound contact reach",checkedAt);
     if(s.rolesVerified)h.trace.Read(s.reads,clock());
     if(r.humanTarget&&s.rolesVerified&&!h.controllers.sampled)h.controllers={true,s.player,s.enemy};
-    if(r.humanStart&&r.humanStart->played)h.observeOnly=true;
+    if(r.humanStart&&r.humanStart->Blocked())h.observeOnly=true;
     if(d.branch==StageBranch::Preserve){r.refusal=d.reason;return preserve();}
     if(d.branch==StageBranch::Wait&&!h.returnedDodge.action.instance){
         RecordStage(h,d,clock(),"waited");
@@ -657,6 +679,10 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     }
     if(signed_stage::Start(d.branch)&&!admission.firstReady)admission.firstReady=checkedAt;
     if(!h.submitted.returned.instance){
+        if(r.humanStart&&r.humanStart->CanRetry()&&s.player.instance){
+            RecordStage(h,{StageBranch::Wait,"waiting for the earlier player action to finish"},checkedAt,"waited");
+            return Result::Wait;
+        }
         if(r.humanTarget&&(h.observeOnly||h.nativeStartIssued)&&d.branch!=StageBranch::A){
             RecordStage(h,{StageBranch::Wait,"waiting for the original human start"},checkedAt,"waited");
             return Result::Wait;
@@ -683,7 +709,7 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
             if(!attempt.action.instance||!attempt.action.generation||attempt.action.name!=r.move.name){
                 if(r.changedAtSubmit){
                     if(r.humanStart&&r.humanStart->CanRetry()){
-                        r.humanStart->played=true;
+                        r.humanStart->spent=true;
                         h.observeOnly=true;
                     }
                     d=*r.changedAtSubmit;
@@ -696,12 +722,15 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
                 if(!signed_stage::InWindow(h.arrival,clock()))return expired();
                 if(!attempt.retryable){
                     const auto& evidence=r.startEvidence;
-                    if(r.humanStart&&!r.humanStart->played&&!r.humanStart->retry&&
+                    if(r.humanStart&&!r.humanStart->Blocked()&&!r.humanStart->retry&&
                        h.nativeStartIssued&&r.scriptCalled&&r.decided&&!evidence.scriptFault&&!evidence.scriptResult&&
                        !evidence.constructorReturned&&!attempt.action.instance&&!r.result.instance&&!h.returnedDodge.action.instance){
                         const auto after=freeze::Call(freeze::Op::Post,[&]{return inspect(Action{});});
                         if(!signed_stage::InWindow(h.arrival,clock()))return expired();
-                        if(!after.player.instance&&!after.enemy.instance&&HumanActionAbsent(move,after)&&
+                        const Waiting::Controllers before{s.rolesVerified,s.player,s.enemy};
+                        if(HumanActionAbsent(move,*r.humanStart,before,after)&&
+                           (!after.player.instance||signed_stage::SameMoveAndRoles(s.reads.copy,after.reads.copy))&&
+                           (!after.enemy.instance||signed_stage::SameMoveAndRoles(s.reads.enemy,after.reads.enemy))&&
                            (after.decision.branch==StageBranch::B||after.decision.branch==StageBranch::C)){
                             h.controllers={true,after.player,after.enemy};
                             save.declined=true;
@@ -717,6 +746,7 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
                 return terminal({h.submittedAs,r.refusal},"native-refused",Result::Refused);
             }
             h.submitted={attempt.action,r.acceptedAt,s.soloReach};
+            if(r.humanStart)r.humanStart->local=attempt.action;
         }
     }
     // Every case, including an adopted opening, re-reads the exact returned allocation.

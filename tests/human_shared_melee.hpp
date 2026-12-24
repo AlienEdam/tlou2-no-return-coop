@@ -19,6 +19,7 @@ enum class Read { Wait, Inventory, Returned, Issued, Declined, Physical, Playing
 enum class Relocation { Empty, Pair, Copy, Target, UnknownCopy, UnknownTarget, Other };
 // The original proof walks supplied a refusal without a post-call measurement.
 enum class After { Unknown, Selector, Constructor, CopyUnreadable, TargetUnreadable, CopyOnly, TargetOnly, Fault, Positive, Created, Transient };
+enum class Residue { Same, Clear, Strike, Unverified, Replaced, ChangedRole, MissingGeneration };
 struct Replay : r195_tests::Observer {
     unsigned sample;
     bool host;
@@ -28,6 +29,11 @@ struct Replay : r195_tests::Observer {
     Relocation relocation{};
     bool onRecheck{};
     unsigned relocationReads{};
+    pd::Action beforePlayer{},beforeEnemy{};
+    Residue residue{};
+    static pd::melee::Performer Track(const pd::Move& m,const pd::Action& a){
+        return {a.name,m.performers?m.performers->player.clip:0,a.generation,0};
+    }
     explicit Replay(unsigned n,bool onHost=true):sample(n),host(onHost){
         const auto a=Occurrence(n);
         pair.enemy.spawner=a.spawner;pair.enemy.occurrence=static_cast<std::uint16_t>(a.occurrence);
@@ -41,7 +47,8 @@ struct Replay : r195_tests::Observer {
             if(x.playerClip||!pd::melee::ValidPlayerMelee(m)){
                 const auto gen=x.generation?x.generation:1000+x.wire;
                 m.performers=pd::melee::NativePair{{m.name,x.playerClip?x.playerClip:61,gen,0},
-                                                    {m.name,x.targetClip?x.targetClip:62,gen,1}};
+                                                    {x.targetMove?x.targetMove:m.name,x.targetClip?x.targetClip:62,
+                                                     x.targetGeneration?x.targetGeneration:gen,1}};
             }
             Check(pd::melee::ValidPlayerMelee(m),"saved action is a valid signed player stage");
             return m;
@@ -68,7 +75,7 @@ struct Replay : r195_tests::Observer {
                     return pd::Action{0x51000,h.move.name,{},74};
                 if(relocation==Relocation::Other)return pd::Action{0x52000,h.move.name+1,{},75};
                 return pd::Action{};
-            },[](const pd::Action&){return true;});
+            },[](const pd::Action&){return true;},[&](const pd::Action& a){return Track(h.move,a);});
         });
     }
     Result Service(Waiting& h,Id now,Read state,pd::Action observed={}){
@@ -77,6 +84,7 @@ struct Replay : r195_tests::Observer {
         r.opensPlacement=h.opensPlacement;
         if(preview&&h.move.partnerRelative)r.placement=&h.trace.placement;
         const pd::Action action{0x50000+h.move.serial,h.move.name,{},177};
+        const auto track=[&](const pd::Action& a){return Track(h.move,a);};
         return pd::PlaySignedStage(played,h,r,[&](const pd::Action& expected){
             ++reads;
             pd::StageSample s{};
@@ -85,11 +93,21 @@ struct Replay : r195_tests::Observer {
             s.reads={30,pair.attacker.id,pair.defender.id,idle,idle,idle};
             const rule::Reading active{action.name,pair.attacker.id,pair.defender.id,true};
             const bool post=state==Read::Declined&&r.scriptCalled;
+            if(!expected.instance&&(!post||residue!=Residue::Clear)){
+                s.player=beforePlayer;s.enemy=beforeEnemy;
+                if(s.player.instance)s.reads.copy={s.player.name,pair.attacker.id,pair.defender.id,true};
+                if(s.enemy.instance)s.reads.enemy={s.enemy.name,pair.attacker.id,pair.defender.id,true};
+            }
             if(post){
                 ++postReads;
                 if(after==After::Unknown)s.rolesVerified=false;
                 if(after==After::CopyUnreadable)s.reads.copy.valid=false;
                 if(after==After::TargetUnreadable)s.reads.enemy.valid=false;
+                if(residue==Residue::Unverified)s.rolesVerified=false;
+                if(residue==Residue::Strike){s.player=action;s.reads.copy=active;}
+                if(residue==Residue::Replaced)++s.player.generation;
+                if(residue==Residue::ChangedRole)s.reads.copy.defender=0;
+                if(residue==Residue::MissingGeneration)s.player.generation=0;
             }
             if(state==Read::CopyOnly||(post&&after==After::CopyOnly)){s.player=action;s.reads.copy=active;}
             if(state==Read::TargetOnly||(post&&after==After::TargetOnly)){s.enemy=action;s.reads.enemy=active;}
@@ -99,8 +117,15 @@ struct Replay : r195_tests::Observer {
             else if(state==Read::Playing||(expected.instance&&state!=Read::Removed)){
                 s.player=s.playing=observed.instance?observed:action;s.decision={rule::Branch::A,"confirmed allocation"};
                 s.reads.copy=active;
-                if(h.move.performers){s.enemy=s.player;s.reads.enemy=active;}
-            }else s.decision=rule::Decide(s.reads,{s.rolesVerified,false,false,true,true});
+                if(h.move.performers){
+                    const auto& target=h.move.performers->infected;
+                    s.enemy=target.move==h.move.name?s.player:pd::Action{0x59000,target.move,{},71};
+                    s.reads.enemy={target.move,pair.attacker.id,pair.defender.id,true};
+                }
+            }else s.decision=rule::Decide(s.reads,{s.rolesVerified,false,false,true,true,
+                                                   bool(s.player.instance||s.enemy.instance)});
+            r.humanStart->Observe(h.move,true,s.player,track);
+            r.humanStart->Observe(h.move,false,s.enemy,track);
             if(r.placement)return pd::PreviewStage(r,played,s,now,[]{
                 standalone::paired_body::Plan plan{};
                 plan.kind=standalone::paired_body::Placement::InPlace;
@@ -116,7 +141,7 @@ struct Replay : r195_tests::Observer {
             Check(standalone::melee_strike_guard::ClaimStart(&h.nativeStartIssued),"one claim per signed start");
             ++calls;r.acceptedAt=now;
             if(state==Read::Declined){
-                if(after==After::Transient)r.humanStart->Observe(r.move,action);
+                if(after==After::Transient)r.humanStart->Observe(r.move,true,action,track);
                 r.scriptCalled=r.decided=true;
                 r.entered=r.startEvidence.constructorCalled=after==After::Constructor||after==After::Created;
                 r.startEvidence.constructorReturned=after==After::Created;
@@ -444,7 +469,9 @@ inline void RelocationWalk(Relocation seen,bool recheck,Id age,bool refused){
     const bool match=seen==Relocation::Pair||seen==Relocation::Copy||seen==Relocation::Target;
     const bool uncertain=seen==Relocation::UnknownCopy||seen==Relocation::UnknownTarget;
     const bool spent=match||(refused&&uncertain);
-    Check(x.received.action->start.played==spent,"P4 controller observation must survive removal");
+    Check(x.received.action->start.Blocked()==spent&&
+          x.received.action->start.played==(seen==Relocation::Pair||seen==Relocation::Copy),
+          "P4 observation survives removal, only the player role proves playback");
     x.relocation=Relocation::Empty;x.onRecheck=false;
     Waiting p5{phase(5),100+age};
     const auto result=x.Service(p5,100+age,Read::Ready);
@@ -485,6 +512,11 @@ inline void IndependentStarts(){
         Check(x.Service(repeat,118,Read::Ready)==Result::Ignore&&!x.calls&&x.received.move.serial==2,
               "a discarded first binding must not lose the independent strike");
         ++repeat.move.performers->player.generation;
+        Check(bool(x.received.observed),"the declined binding keeps its independent action");
+        x.beforePlayer=x.beforeEnemy=x.received.observed->start.local;
+        Check(x.beforePlayer.instance&&x.Service(repeat,119,Read::Inventory)==Result::Wait&&
+              !repeat.humanAction->start.Blocked(),"rejected binding's local allocation cannot count for the next generation");
+        x.beforePlayer=x.beforeEnemy={};
         Check(x.Service(repeat,120,Read::Ready)==Result::FreshPhase&&x.calls==1&&x.created==1,
               "the observation cannot spend a different signed player generation");
     }
@@ -493,7 +525,8 @@ inline void IndependentStarts(){
         Waiting p3{x.Move(3),100};
         const auto result=x.Service(p3,100,state);
         const bool adopted=state==Read::Playing;
-        Check(result==(adopted?Result::AlreadyPlaying:Result::Wait)&&!x.calls&&p3.humanAction->start.played,
+        Check(result==(adopted?Result::AlreadyPlaying:Result::Wait)&&!x.calls&&p3.humanAction->start.Blocked()&&
+              p3.humanAction->start.played==(state!=Read::TargetOnly),
               "an independent start spends the strike before any request");
         if(!adopted)Check(x.Service(p3,112,Read::Ready)==Result::Wait&&!x.calls,"same entry after the action ends");
         Waiting p4{x.Move(4),118},p5{x.Move(5),372};
@@ -501,6 +534,137 @@ inline void IndependentStarts(){
               !x.calls&&!x.created&&x.played.lastSignedPlayback==(adopted?3u:0u),"a late phase cannot replay an ended strike");
     }
     std::puts("PASS r798 B3 independent pair or either performer before any request, removal and late phases on both seats");
+}
+inline void Anchor(pd::Move& m){
+    m.partnerRelative=standalone::paired_body::Anchor{{{1,0,0,1},{0,0,0,1}},m.phase.index,47,29261,0};
+}
+inline void RetainedVictim(){
+    unsigned starts{};
+    for(unsigned sample:{435u,452u})for(bool anchor:{false,true})for(bool priorPlayer:{false,true}){
+        const unsigned wire=sample==435?2:302;
+        Replay x(sample);x.Seed(wire-1);x.preview=true;
+        Waiting prior{x.Move(wire),100},next{x.Move(wire+1),500};
+        if(anchor){Anchor(prior.move);Anchor(next.move);}
+        const auto& a=*prior.move.performers;
+        const auto& b=*next.move.performers;
+        Check(a.player.generation!=b.player.generation&&a.player.clip!=b.player.clip&&
+              a.player.move!=b.player.move&&a.infected==b.infected,"new swing keeps the recorded victim track");
+        Check(x.Service(prior,100,Read::Playing)==Result::AlreadyPlaying,"first pair active");
+        x.beforeEnemy=x.played.confirmedPairEnemy;
+        if(priorPlayer)x.beforePlayer=x.played.accepted;
+        Check(x.Service(next,500,Read::Ready)==Result::FreshPhase&&x.calls==1&&x.created==1&&
+              next.submittedAs==rule::Branch::B&&next.humanAction!=prior.humanAction&&next.humanAction->start.played&&
+              x.played.confirmedPairEnemy==x.beforeEnemy&&x.played.lastSignedPlayback==wire+1,
+              "the continuing victim cannot consume the second swing");
+        ++starts;
+        if(sample==435){
+            Waiting repeat{x.Move(4),762};repeat.move.partnerRelative=next.move.partnerRelative;
+            x.beforePlayer=x.beforeEnemy={};
+            x.Service(repeat,762,Read::Removed);
+            Check(repeat.humanAction==next.humanAction&&repeat.arrival==500&&x.calls==1&&x.created==1,
+                  "P4 at 262 ms cannot restart the released second swing");
+        }
+    }
+    Check(starts==8,"both recorded transitions, both copy states and both anchors");
+    std::puts("PASS r798 B4 r435 P2/P3 and r452 P302/P303 retained victim, 8/8 fresh starts, P4 cannot replay");
+}
+inline void PlayerTrack(){
+    Replay x(26);
+    const auto m=x.Move(3);
+    const auto& signedPlayer=m.performers->player;
+    std::array<unsigned char,0x1160> action{};
+    std::array<unsigned char,0x130> definition{};
+    std::array<unsigned char,0x60> owner{},track{};
+    const auto put=[](auto& buffer,unsigned offset,const auto& value){
+        std::memcpy(buffer.data()+offset,&value,sizeof(value));
+    };
+    const auto address=[](auto& buffer){return reinterpret_cast<std::uintptr_t>(buffer.data());};
+    const pd::Action live{address(action),m.name,{},74};
+    put(action,0x94,live.generation);put(action,0xd18,live.lineage);
+    put(action,0xe90,standalone::human_state::native::DefinitionCache{address(definition),address(owner),1,0,9});
+    put(owner,0x58,9u);put(definition,0,m.name);put(definition,0x68,address(track));put(track,0x20,signedPlayer.clip);
+    std::array<pd::mem::Handle,4> roles{x.pair.attacker.handle,x.pair.defender.handle};
+    put(action,0x1108,roles);
+    const auto read=[&](const pd::Action& a){return pd::HumanPlayerTrack(x.pair,a);};
+    for(unsigned i=0;i<5;++i){
+        put(action,0x94,live.generation+unsigned(i==1));
+        put(owner,0x58,i==2?10u:9u);
+        put(track,0x20,signedPlayer.clip+unsigned(i==3));
+        if(i==4){std::swap(roles[0],roles[1]);put(action,0x1108,roles);}
+        pd::HumanStageStart start{};start.player=signedPlayer;
+        start.Observe(m,true,live,read);
+        Check(start.played==(i==0)&&(!start.played||start.local==live),
+              "only a current player allocation with the signed clip and ordered handles can match");
+    }
+    std::puts("PASS r798 B4 local controller generation, cache revision, player clip and both role handles");
+}
+
+inline void StrikeIdentity(){
+    Replay x(26);x.Seed(2);
+    Waiting prior{x.Move(3),100};
+    Check(x.Service(prior,100,Read::Playing)==Result::AlreadyPlaying,"local generation bound to first strike");
+    const auto old=x.played.accepted;
+    auto m=x.Move(4);++m.performers->player.generation;
+    Waiting next{m,140};x.beforePlayer=x.beforeEnemy=old;
+    Check(x.Service(next,140,Read::Inventory)==Result::Wait&&!next.humanAction->start.Blocked()&&
+          next.humanAction!=prior.humanAction,"same name and clip on the previous generation are not a match");
+    const pd::Action fresh{old.instance,old.name,{},old.generation+1};
+    for(unsigned i=0;i<7;++i){
+        auto start=next.humanAction->start;
+        auto message=m;
+        auto local=Replay::Track(m,fresh);
+        if(i==0)++local.clip;
+        if(i==1)++local.role;
+        if(i==2)--local.generation;
+        if(i==3)--message.performers->player.generation;
+        if(i==4)++local.move;
+        if(i==5)start.local=old;
+        start.Observe(message,true,fresh,[&](const pd::Action&){return local;});
+        Check(start.played==(i==6),"only the exact player role, clip and both generation checks prove the strike");
+    }
+    x.beforeEnemy={};x.beforePlayer={};
+    Check(x.Service(next,150,Read::Playing,fresh)==Result::AlreadyPlaying&&!x.calls&&next.humanAction->start.played,
+          "a new local generation can independently play the new signed strike");
+    std::puts("PASS r798 B4 old allocation, reused address, wrong clip, role, move and player generations");
+}
+inline void PredecessorWalk(After cause,bool anchor,Residue residue,Id age,bool wait=false,bool move=false){
+    Replay x(421);x.after=cause;x.preview=true;x.residue=residue;
+    Waiting p63{x.Move(63),100},p64{x.Move(64),406},p65{x.Move(65),406+age};
+    if(anchor){Anchor(p64.move);p65.move.partnerRelative=p64.move.partnerRelative;}
+    Check(x.Service(p63,100,Read::Playing)==Result::AlreadyPlaying,"P63 is the confirmed approach");
+    x.beforePlayer=x.played.accepted;
+    Check(x.Service(p64,406,Read::Declined)==Result::Refused&&p64.submittedAs==rule::Branch::B&&
+          x.calls==1&&!x.created&&x.postReads==1,"P64 refused during the approach");
+    const bool retry=residue==Residue::Same||residue==Residue::Clear;
+    Check(p64.humanAction->start.CanRetry()==retry&&p64.humanAction->start.played==(residue==Residue::Strike),
+          "only clear or unchanged, verified earlier actions leave the retry");
+    if(wait){
+        p65.arrival=500;
+        Check(x.Service(p65,500,Read::Ready)==Result::Wait&&x.calls==1&&p65.humanAction->start.CanRetry(),
+              "the later message waits for P63 to clear without spending its retry");
+    }
+    x.beforePlayer={};
+    if(move)++x.pair.attackerBody;
+    const auto result=x.Service(p65,406+age,Read::Ready);
+    const bool ready=retry&&age<=500;
+    Check(p65.humanAction==p64.humanAction&&p65.arrival==406&&p65.copyRelocated==move&&
+          x.calls==1u+unsigned(ready)&&x.created==unsigned(ready)&&x.played.lastSignedPlayback==(ready?65u:63u)&&
+          result==(age>500?Result::Refused:ready?Result::FreshPhase:Result::Wait),
+          "P65 after release can play exactly once within P64's window");
+    Waiting p66{x.Move(66),406+age+1};p66.move.partnerRelative=p64.move.partnerRelative;
+    x.Service(p66,406+age+1,Read::Removed);
+    Check(x.calls==1u+unsigned(ready)&&x.created==unsigned(ready),"no third request on P66");
+}
+inline void Predecessor(){
+    for(auto cause:{After::Selector,After::Constructor})for(bool anchor:{false,true}){
+        for(auto residue:{Residue::Same,Residue::Clear,Residue::Strike,Residue::Unverified,
+                          Residue::Replaced,Residue::ChangedRole,Residue::MissingGeneration})
+            PredecessorWalk(cause,anchor,residue,173);
+        for(Id age:{500u,501u})PredecessorWalk(cause,anchor,Residue::Same,age);
+        PredecessorWalk(cause,anchor,Residue::Same,173,true);
+        PredecessorWalk(cause,anchor,Residue::Same,173,false,true);
+    }
+    std::puts("PASS r798 B5 r421 P63/P64/P65 4/4 retries at 173 ms, 12 controls, changed reads, wait, move, 500/501 ms");
 }
 inline void ActionHistory(){
     Replay x(2);x.Seed(128);
@@ -661,5 +825,5 @@ inline void Priority(){
     }
     std::puts("PASS r798 exact human comparison, phase continuation, tie, unknown order, action and actor turnover");
 }
-inline void Run(){Cases();Boundaries();LateProof();DeclinedStarts();RetryMessages();UncertainStarts();FailedRelocation();IndependentStarts();ActionHistory();ProofIdentity();Priority();}
+inline void Run(){Cases();Boundaries();LateProof();DeclinedStarts();RetryMessages();UncertainStarts();FailedRelocation();IndependentStarts();RetainedVictim();PlayerTrack();StrikeIdentity();Predecessor();ActionHistory();ProofIdentity();Priority();}
 }

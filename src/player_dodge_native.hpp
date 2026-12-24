@@ -71,19 +71,46 @@ struct ReturnedDodge {
     const char* firstRefusal{};
     bool usedContactFrames{};
 };
-// Only the signed human strike owns this decision. Seeing either performer
-// spends the start, even if the rest of that controller check fails.
+// The owner's generation identifies a signed player track. Local allocation
+// generations are independent, so bind that track to an exact local action.
 struct HumanStageStart {
-    bool played{},retry{};
-    bool CanRetry()const{return retry&&!played;}
-    void Observe(const Move& m,const Action& a){
-        if(a.instance&&(a.name==m.name||(m.performers&&a.name==m.performers->infected.move)))played=true;
+    bool played{},spent{},retry{},uncertain{};
+    melee::Performer player{};
+    Action local{},priorPlayer{},priorVictim{},priorObserved{};
+    bool Blocked()const{return played||spent;}
+    bool CanRetry()const{return retry&&!Blocked();}
+    bool Earlier(const Action& a)const{
+        return a.instance&&(a==priorPlayer||a==priorVictim||a==priorObserved);
     }
-    void Observe(const Move& m,const std::optional<Action>& a){
-        if(a)Observe(m,*a);
-        else if(retry)played=true;
+    void Uncertain(){
+        uncertain=true;
+        if(retry)spent=true;
+    }
+    template<class Track>
+    void Observe(const Move& m,bool copy,const std::optional<Action>& current,Track track){
+        if(played)return;
+        if(!current){Uncertain();return;}
+        const auto& a=*current;
+        if(!a.instance||a.name!=m.name||Earlier(a))return;
+        // A later proof can supply the first tracks during a relocation check.
+        const auto& expected=m.performers?m.performers->player:player;
+        if(!a.generation||!expected.generation||expected.role||expected.move!=m.name||
+           (player.generation&&player!=expected)){
+            Uncertain();return;
+        }
+        // A separate reaction may run across several player attacks. Only a
+        // shared action can provide evidence of the player on the target alone.
+        if(!copy&&m.performers&&m.performers->infected.generation!=expected.generation)return;
+        if(local.instance&&a!=local)return;
+        const auto live=track(a);
+        if(!live.generation||live.generation!=a.generation||!live.clip){Uncertain();return;}
+        if(live.role||live.move!=expected.move||live.clip!=expected.clip)return;
+        player=expected;local=a;
+        if(copy)played=true;
+        else spent=true; // Never reissue a shared action after one-sided removal.
     }
 };
+inline melee::Performer HumanPlayerTrack(const Pair& p,const Action& a);
 struct Replay {
     nr_enemy::Link link{};Id scope{};Move move{};Pair pair{};void* context{};
     Action previous{},result{};Id acceptedAt{};bool entered{},decided{};
@@ -217,7 +244,7 @@ inline std::optional<Action> Current(const Pair& p){
 }
 inline std::optional<Action> StageCopy(const Replay& r){
     const auto a=Current(r.pair);
-    if(r.humanStart)r.humanStart->Observe(r.move,a);
+    if(r.humanStart)r.humanStart->Observe(r.move,true,a,[&](const Action& live){return HumanPlayerTrack(r.pair,live);});
     return a;
 }
 // Jackson's infected pistol-whip also retains its two actors after a peer death.
@@ -1961,7 +1988,7 @@ inline void __fastcall Submit(void* raw){
     DWORD stockError{};
     if(!infected_melee_frame::StartCopy(frame,r.pair.attackerBody,r.pair.defenderBody,mem::Player(0),source,r.usedInfectedFrame,
         [&]{return Allowed(r);},[&]{
-            if((r.humanStart&&r.humanStart->played)||!melee_strike_guard::ClaimStart(r.nativeStartIssued)){
+            if((r.humanStart&&r.humanStart->Blocked())||!melee_strike_guard::ClaimStart(r.nativeStartIssued)){
                 r.refusal="waiting for the issued signed stage to appear on its controller";return;
             }
             r.searchArgs=args.data();
@@ -2381,8 +2408,9 @@ struct Waiting {
     struct Controllers {
         bool sampled{};
         Action player{},enemy{};
-        bool Matches(const Action& copy,const Action& target)const{
-            return !sampled||(copy==player&&target==enemy);
+        bool Matches(const Action& copy,const Action& target,bool allowClear=false)const{
+            return !sampled||((copy==player||(allowClear&&copy==Action{}))&&
+                              (target==enemy||(allowClear&&target==Action{})));
         }
     } controllers{};
     bool observeOnly{};

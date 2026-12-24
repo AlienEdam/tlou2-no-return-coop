@@ -1,8 +1,18 @@
 // On the serialized encounter callback, after native playback and resource helpers.
 using StageBranch=signed_stage::Branch;
+inline melee::Performer HumanPlayerTrack(const Pair& p,const Action& a){
+    const auto def=tw_player_dodge_root::CurrentDefinition(a);
+    Id clip{};
+    std::uint32_t generation{};
+    if(!def||!PairRoles(a,p)||!vr::HumanRoleClip(def,0,clip)||
+       !mem::Read(a.instance+0x94,generation)||generation!=a.generation||
+       tw_player_dodge_root::CurrentDefinition(a)!=def||!PairRoles(a,p))return {};
+    return {a.name,clip,generation,0};
+}
 inline std::optional<Action> StagePerformer(const Replay& r,const guest_combat::Actor& actor,std::uintptr_t body){
     const auto a=StageController(actor,body);
-    if(r.humanStart)r.humanStart->Observe(r.move,a);
+    if(r.humanStart)r.humanStart->Observe(r.move,body==r.pair.attackerBody,a,
+        [&](const Action& live){return HumanPlayerTrack(r.pair,live);});
     return a;
 }
 struct StageSample {
@@ -340,7 +350,9 @@ inline StageSample StageActors(Replay& r,const Action& returned){
         (*player==*enemy||(player->lineage.Valid()&&player->lineage==enemy->lineage))&&
         (InfectedFirst(m)?native.copy.defender==q.partner&&native.enemy.attacker==q.infected:
          native.copy.attacker==q.partner&&native.enemy.defender==q.infected);
-    const auto twoTrack=m.performers&&player->name==m.name&&pairedControllers;
+    const bool differentPlayer=r.humanStart&&(r.humanStart->Earlier(*player)||
+        (r.humanStart->local.instance&&r.humanStart->local!=*player));
+    const auto twoTrack=m.performers&&player->name==m.name&&pairedControllers&&!differentPlayer;
     if(returned.instance){
         if(!player->instance)s.readbackFailure="player controller empty";
         else if(player->name!=m.name)s.readbackFailure="live player move differs";
@@ -388,7 +400,7 @@ inline StageSample StageActors(Replay& r,const Action& returned){
         if(enemy->name==m.name&&*enemy!=played.lastVictimReaction&&flinch&&
            (pairedControllers||*enemy==returned||InChain(played.root,*enemy)||InChain(played.accepted,*enemy)))
             s.playing=*enemy;
-    }else if(player->name==m.name&&(twoTrack||native.copy.attacker==q.partner)&&(!m.performers||twoTrack)&&
+    }else if(!differentPlayer&&player->name==m.name&&(twoTrack||native.copy.attacker==q.partner)&&(!m.performers||twoTrack)&&
              (twoTrack||onPair||previousFlinch==FlinchStage::Playing||
               (melee::EnemyDirectedDodge(m.name)&&(SoleSelectedEvasion(p,*player)||
                (*player==returned&&!ReturnedDodgeTarget(p,*player).refusal)))||
@@ -636,7 +648,7 @@ inline StageSample InspectStage(Replay& r,const Action& returned={}){
 inline bool SignedSubmissionAllowed(Replay& r){
     const bool ownerFrame=r.placementPlan.ownerFrame;
     const auto s=InspectStage(r);
-    if(r.humanStart&&r.humanStart->played&&s.decision.branch!=StageBranch::Preserve){
+    if(r.humanStart&&r.humanStart->Blocked()&&s.decision.branch!=StageBranch::Preserve){
         r.changedAtSubmit=signed_stage::Decision{StageBranch::Wait,"human strike already observed"};
         return false;
     }
