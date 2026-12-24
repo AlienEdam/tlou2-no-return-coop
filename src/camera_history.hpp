@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "result_trace.hpp"
 #include "impact_feedback.hpp"
 #include <windows.h>
 #include <bit>
@@ -73,7 +74,7 @@ inline bool On(){return enabled&&impact::ring.enabled;}
 inline void (*beforePublish)(const Event&){};
 #endif
 inline void Publish(Event& e){
-    if(!On())return;
+    if(!On()||result_trace::Closing())return;
     const auto saved=GetLastError();
     if(!e.row.tick)e.row.tick=GetTickCount64();
     if(!e.row.thread)e.row.thread=GetCurrentThreadId();

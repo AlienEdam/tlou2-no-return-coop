@@ -20,15 +20,16 @@ class History {
     Id total_{};
     std::atomic<Id> missed_{};
 public:
-    void Observe(Id now,const State& state,const Detail& detail){
-        if(!enabled.load(std::memory_order_relaxed))return;
+    bool Observe(Id now,const State& state,const Detail& detail){
+        if(!enabled.load(std::memory_order_relaxed))return false;
         std::unique_lock lock(mutex_,std::try_to_lock);
-        if(!lock){missed_.fetch_add(1,std::memory_order_relaxed);return;}
+        if(!lock){missed_.fetch_add(1,std::memory_order_relaxed);return false;}
         if(total_){
             auto& prev=rows_[(total_-1)%Capacity];
-            if(now>=prev.last&&prev.state==state){prev.last=now;return;}
+            if(now>=prev.last&&prev.state==state){prev.last=now;return false;}
         }
         rows_[total_++%Capacity]={now,now,state,detail};
+        return true;
     }
     template<class Fields> void Write(std::ostream& out,Fields fields){
         decltype(rows_) copy;

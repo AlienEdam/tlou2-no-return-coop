@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "result_trace.hpp"
 #include "tw_player_trace.hpp"
 #include "player_traversal_policy.hpp"
 #include <deque>
@@ -147,9 +148,11 @@ public:
         ++revision_;
     }
     void Frame(Id frame){
+        if(result_trace::Closing())return;
         std::lock_guard g(mutex_);Finish(0);Finish(1);frame_=frame;
     }
     void Open(const Subject& subject,Point p,Values v,Action action=Action::Other){
+        if(result_trace::Closing())return;
         std::lock_guard g(mutex_);
         if(!subject.scope||!subject.lease||!subject.generation||subject.scope.hostBoot!=host_||
            subject.scope.guestBoot!=guest_||p.frame!=frame_||!p.us)return;
@@ -171,6 +174,7 @@ public:
         previousAction_=action;
     }
     void NativeEntry(Id lease,unsigned generation,Id us){
+        if(result_trace::Closing())return;
         std::lock_guard g(mutex_);
         const auto index=current_[0];
         if(index>=subjects_.size()||subjects_[index].lease!=lease||subjects_[index].generation!=generation){++missedEntries_;return;}
@@ -184,6 +188,7 @@ public:
         }
     }
     void StockEvent(Id lease,unsigned generation,Id entryUs,Action action){
+        if(result_trace::Closing())return;
         if(action!=Action::Vault&&action!=Action::Clamber)return;
         std::lock_guard g(mutex_);
         if(active_>=episodes_.size()||lastNativeUs_!=entryUs){++missedEntries_;return;}
@@ -203,6 +208,7 @@ public:
         return Traversing(sampled)?sampled:e.action;
     }
     void SetResult(Id frame,bool placed,bool admitted,float target){
+        if(result_trace::Closing())return;
         std::lock_guard g(mutex_);auto& p=pending_[1];
         if(p.point.frame==frame){
             p.values.placed=placed;p.values.admitted=admitted;p.values.target=target;
@@ -217,6 +223,7 @@ public:
         return {p.point.frame,lease,subjects_[p.subject].scope.look,seat};
     }
     void GroundWrite(Token token,Id us,Ground observed){
+        if(result_trace::Closing())return;
         std::unique_lock g(mutex_,std::try_to_lock);
         if(!g){LostCallback(us);return;}
         auto& p=pending_[1];
@@ -224,6 +231,7 @@ public:
            us>=p.point.us&&us>=p.groundUs){p.ground=observed;p.groundUs=us;}
     }
     void Post(Token token,Id us,float body,float rig){
+        if(result_trace::Closing())return;
         std::unique_lock g(mutex_,std::try_to_lock);
         if(!g){LostCallback(us);return;}
         auto& p=pending_[token.seat];

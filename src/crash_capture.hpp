@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "result_trace.hpp"
 #include <windows.h>
 #include "exit_observations.hpp"
 #include "lib/join-run/network_activity.hpp"
@@ -28,6 +29,7 @@ struct Capture {
     // menu and join service observations are fresh. Closure is final this launch.
     std::atomic<ULONGLONG> uploadWindow{};
     exit_observations::State localExit;
+    result_trace::Book results;
     static constexpr ULONGLONG Closed=UINT64_MAX,FreshMs=250;
     void CloseWindow(){uploadWindow.store(Closed);}
     void PublishWindow(ULONGLONG menu,const native_join::NetworkActivity& activity,ULONGLONG now){
@@ -115,6 +117,7 @@ inline bool StartCapture(std::uint64_t birth,std::string_view game,std::string_v
         UnmapViewOfFile(view);CloseHandle(mapping);mappingLifetime=nullptr;
         return false;
     }
+    result_trace::current.store(&state->results);
     exit_observations::live.store(&state->localExit);
     capture.store(state,std::memory_order_release);
     state->ready.store(1,std::memory_order_release);

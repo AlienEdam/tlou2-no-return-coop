@@ -227,7 +227,7 @@ struct Board {
         re::SceneChanged(Scene::Menu,re::ResultsTicket(flow),0,eo::journal.Active());
         return r.postRun&&!flow.Paired()&&!re::observing.load();
     }
-    void Run(const Timeline& t,bool guest,bool setup,Trial mode){
+    void Run(const Timeline& t,bool guest,bool setup,Trial mode,unsigned transition=0){
         live=this;trial=mode;
         flow=won_return_tests::Joined(guest,setup);
         ticket=flow.Attempt();
@@ -235,14 +235,27 @@ struct Board {
         seat=oldLocal.Bind(t.oldLocal);copy=partner.Bind(t.partner,1);hud=oldHud.Bind(75);
         eo::journal.Begin(ticket,6,++serial,{t.score-100,6},guest);
         token=eo::journal.Active();
+        if(transition)re::Event(E::Score,token,ticket,6);
         Notice(E::Score,t.score);
         if(mode==Trial::MidRun){Notice(E::Statistics,t.score+50);Notice(E::PostFlow,t.score+100);}
         Check(trace::DestroyPlayer(oldLocal.Body())==oldLocal.Body()&&forwarded==1&&!hud.slot&&GetLastError()==117,
             "unloading the old local player lost stock cleanup");
+        if(transition){
+            re::SceneChanged(Scene::Menu,ticket,6,token,Scene::Loading);
+            Check(re::scored==token,"published loading lost the score");
+            if(transition==2)re::scored=0;
+        }
         seat=local.Bind(t.local);hud=newHud.Bind(76);hub=true;
         flow.Observe(Scene::Hub,true,mode!=Trial::Quiet);
         Notice(E::Hideout,t.hub);
-        const auto key=re::FirstRelease(true,false,ticket,6,{token,ticket,6},copy,seat,eo::journal);
+        if(transition){
+            re::FirstHub(t.hub,ticket,6,token,copy,seat);
+            re::SceneChanged(Scene::Hub,ticket,6,token);
+        }
+        const auto key=transition?re::Release(true,false,ticket,6,{token,ticket,6},copy,seat,eo::journal):
+            re::FirstRelease(true,false,ticket,6,{token,ticket,6},copy,seat,eo::journal);
+        if(transition)Check(re::scored==token&&!re::Release(true,false,ticket,6,{token,ticket,6},copy,seat,eo::journal).token,
+            "lost result or second release");
         Check((mode==Trial::MidRun)==!key.token,"wrong scored return admission");
         if(mode!=Trial::Baseline&&key.token)re::Arm({key,partner.Body(),copy,seat},View());
         Check(!menu.slot&&!fb::lifetime.Active(),"fixture already showed a failed score page");
@@ -323,6 +336,9 @@ inline void Run(){
         std::make_unique<Board>()->Run(won_return_tests::cases[i],guest,setup,Trial::Cleared);
         standalone::interaction_history::enabled=true;
     }
+    for(bool guest:{false,true})for(bool setup:{false,true})for(unsigned path:{1u,2u})
+        std::make_unique<Board>()->Run(won_return_tests::play[guest?0:1].timeline,guest,setup,Trial::Normal,path);
+    std::puts("PASS r810 both play6 lives keep seat zero cleanup and one seat one protection with carried or recovered score");
     std::make_unique<Board>()->Run(won_return_tests::cases[0],true,false,Trial::Normal);
     std::ostringstream report;
     re::Write(report);

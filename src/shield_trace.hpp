@@ -1,4 +1,5 @@
 #pragma once
+#include "result_trace.hpp"
 #include <windows.h>
 #include <array>
 #include <atomic>
@@ -63,6 +64,7 @@ inline bool Thin(const Row& r,U until){
     return Detail(r)&&r.tick>until&&(r.a*11400714819323198485ULL>>61);
 }
 inline void Put(Row& r,Kind kind,const char* label=nullptr,const char* reason=nullptr){
+    if(result_trace::Closing())return;
     ++producers;
     struct Exit {~Exit(){--producers;}} exit;
     if(!enabled)return;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "recent_file.hpp"
 #include "player_traversal.hpp"
 #include <filesystem>
 #include <windows.h>
@@ -7,31 +8,16 @@
 namespace standalone::player_traversal {
 // A process can play multiple encounters, disconnect, and pair with another peer in the same file.
 class File {
-    HANDLE file_=INVALID_HANDLE_VALUE;
-    LARGE_INTEGER committed_{};
+    recent_file::Window window_{recent_file::Traversal,result_trace::Stats(result_trace::Traversal)};
 public:
-    File()=default;
-    File(const File&)=delete;
-    File& operator=(const File&)=delete;
-    ~File(){if(file_!=INVALID_HANDLE_VALUE)CloseHandle(file_);}
     bool Append(const std::filesystem::path& folder,DWORD pid,Id birth,Id batch,const Journal::Snapshot& snapshot){
         if(!pid||!birth)return false;
-        if(file_==INVALID_HANDLE_VALUE){
-            const auto name=L"NoReturnCoop.player-traversal."+std::to_wstring(pid)+L"."+std::to_wstring(birth)+L".jsonl";
-            file_=CreateFileW((folder/name).c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-            if(file_==INVALID_HANDLE_VALUE)return false;
-        }
+        const auto name=L"NoReturnCoop.player-traversal."+std::to_wstring(pid)+L"."+std::to_wstring(birth)+L".jsonl";
         std::ostringstream out;out.imbue(std::locale::classic());
         out<<"{\"v\":1,\"batch\":"<<batch<<",\"processId\":"<<pid<<",\"birth\":\""<<birth<<"\",\"journal\":";
         Write(out,snapshot,true);out<<"}\n";
         const auto bytes=std::move(out).str();
-        if(bytes.size()>MAXDWORD||!SetFilePointerEx(file_,committed_,nullptr,FILE_BEGIN))return false;
-        DWORD written{};
-        if(!WriteFile(file_,bytes.data(),static_cast<DWORD>(bytes.size()),&written,nullptr)||written!=bytes.size()){
-            if(SetFilePointerEx(file_,committed_,nullptr,FILE_BEGIN))SetEndOfFile(file_);
-            return false;
-        }
-        committed_.QuadPart+=written;return true;
+        return window_.Append(folder/name,bytes);
     }
 };
 inline void Flush(const std::filesystem::path& folder){

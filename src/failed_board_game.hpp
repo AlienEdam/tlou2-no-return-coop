@@ -240,7 +240,12 @@ inline void ObserveRunEnd(void* vm,Id now){
     const auto stack=mem::Resolve(p.hud.stack);
     const auto o=hud.Observe(token,stack);
     if(o.readPost)p.state=o.post;
-    if(o.readTop)p.page=o.top;
+    if(o.readTop){p.page=o.top;p.pageRead=1;}
+    if(o.readFocus){p.focus=o.focusOwner;p.focusRead=1;}
+    bool primary{},alternate{};
+    if(hud.Bool(retail::CommandActive,{Sid("continue-button"),6},primary)&&
+       (primary||hud.Bool(retail::CommandActive,{Sid("continue-button"),0},alternate)))
+        p.command=primary||alternate;
     if(o.readPending)p.pending=o.pending;
     auto flag=[&](Id name){
         bool value{};
@@ -251,7 +256,7 @@ inline void ObserveRunEnd(void* vm,Id now){
     p.info=flag(Sid("waiting-for-score-info?"));
     p.allow=flag(Sid("allow-continue"));
     p.run=flag(Sid("run-total-focused"));
-    if(end::observing.load()==token)end::posts.Observe(now,p,0);
+    end::Post(now,p);
     SetLastError(saved);
 }
 

@@ -82,21 +82,34 @@ public:
     // A quiet peer can suspend the producer between removal and destruction.
     // Only the latest local record is eligible. The caller also checks that
     // the live flow still owns this attempt (including its offline results).
-    bool ScoredReturn(ReturnKey key,Id partner,unsigned generation,Id local,unsigned localGeneration)const{
-        if(!key.token||!key.ticket||!key.start||!partner||!generation||!local||!localGeneration||local==partner)return false;
+    const char* ReturnRefusal(ReturnKey key,Id partner,unsigned generation,Id local,unsigned localGeneration)const{
+        if(!key.token||!key.ticket||!key.start)return "missing result identity";
+        if(!partner||!generation||!local||!localGeneration||local==partner)return "unverified seats";
         std::unique_lock guard(mutex_,std::try_to_lock);
-        if(!guard||key.token!=count_)return false;
+        if(!guard)return "outcome journal busy";
+        if(key.token!=count_)return "newer encounter";
         const auto& e=records_[(count_-1)%records_.size()];
-        if(e.ticket!=key.ticket||e.sequence!=key.start||e.postFinished)return false;
+        if(e.ticket!=key.ticket)return "journal ticket changed";
+        if(e.sequence!=key.start)return "journal sequence changed";
         auto point=[&](Event kind)->const Point&{return e.points[static_cast<unsigned>(kind)];};
-        for(auto kind:{Event::RunFailed,Event::ObjectiveFailed,Event::FailedBanner,Event::Abandoned,Event::PostFlow})
-            if(point(kind).count)return false;
+        for(auto kind:{Event::RunFailed,Event::ObjectiveFailed,Event::FailedBanner,Event::Abandoned,Event::PostFlow,
+                       Event::Complete,Event::Credited,Event::CompleteBanner})
+            if(point(kind).count)return Names[static_cast<unsigned>(kind)];
+        if(e.postFinished)return "post complete";
         const auto& score=point(Event::Score).last;
         const auto& hub=point(Event::Hideout).first;
+        if(!score.tick)return "no score";
+        if(!hub.tick||score.tick>=hub.tick)return "no later first hub";
+        if(score.liveSequence!=key.start||(hub.liveSequence&&hub.liveSequence!=key.start))return "score sequence changed";
         auto carried=[&](const Seat& s){return s.handle==partner&&s.generation==generation;};
-        return score.tick&&score.tick<hub.tick&&score.liveSequence==key.start&&
-            (!hub.liveSequence||hub.liveSequence==key.start)&&carried(score.partner)&&carried(hub.partner)&&
-            hub.player.handle==local&&hub.player.generation==localGeneration;
+        if(!carried(score.partner)||!carried(hub.partner))return "carried partner changed";
+        if(!score.player.handle||!score.player.generation||score.player.handle==partner||
+           (score.player.handle==local&&score.player.generation==localGeneration))return "no new local life";
+        if(hub.player.handle!=local||hub.player.generation!=localGeneration)return "hub player changed";
+        return nullptr;
+    }
+    bool ScoredReturn(ReturnKey key,Id partner,unsigned generation,Id local,unsigned localGeneration)const{
+        return !ReturnRefusal(key,partner,generation,local,localGeneration);
     }
     Id ScoreToken(Id sequence)const{
         std::lock_guard guard(mutex_);

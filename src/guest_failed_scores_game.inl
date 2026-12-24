@@ -9,6 +9,15 @@ inline bool Signal(Id event){
            event==Sid("done-animating-post-scores")||event==Sid("started-score-info")||event==Sid("done-score-info");
 }
 inline void Signal(Id event,Id now){
+    namespace end=retirement::run_end;
+    // Record the stock controller's acknowledgement separately from a
+    // sampled button. Merely pressing Continue is not proof it was accepted.
+    if(const auto watch=end::observing.load()){
+        if(event==Sid("jump-focus-to-run-tab"))end::Record(watch,"accepted Next to Run");
+        if(event==Sid("started-score-info"))end::Record(watch,"accepted Inspect");
+        if(event==Sid("done-score-info"))end::Record(watch,"Info closed");
+        if(event==Sid("done-animating-post-scores"))end::Record(watch,"Statistics animation done");
+    }
     if(event==Sid("started-animating-post-scores"))
         retirement::run_end::Event(encounter_outcome::Event::Statistics,encounter_outcome::journal.Active());
     const auto token=lifetime.Active();

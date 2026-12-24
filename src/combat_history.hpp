@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "result_trace.hpp"
 #include "trace_options.hpp"
 #include "enemy_wound_fiber.hpp"
 #include <array>
@@ -50,11 +51,11 @@ inline std::atomic<Id> closeDeadline{};
 inline std::atomic<unsigned> active{};
 inline bool On(){
     return enabled.load(std::memory_order_relaxed)&&archive.load(std::memory_order_relaxed)&&
-           !failedBatch.load()&&(!closeDeadline.load()||pending.Get());
+           !result_trace::Closing()&&!failedBatch.load()&&(!closeDeadline.load()||pending.Get());
 }
 inline bool Enter(){
     ++active;
-    if(!closeDeadline.load())return true;
+    if(!closeDeadline.load()&&!result_trace::Closing())return true;
     --active;
     return false;
 }

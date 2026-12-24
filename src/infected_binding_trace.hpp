@@ -1,4 +1,5 @@
 #pragma once
+#include "result_trace.hpp"
 #include "ordinary_frame.hpp"
 #include "infected_continuity.hpp"
 #include <windows.h>
@@ -182,6 +183,7 @@ public:
     }
     Life& At(unsigned i){return lives_[i];}
     void Record(const Event& e,Kind kind){
+        if(result_trace::Closing())return;
         auto& l=At(e.life);const auto& k=l.key;
         Fact row{e.serial?e.serial:Claim(),e.frame,e.tick,k.scope,k.spawner,k.id,e.life,k.occurrence,
             k.generation,e.sequence,e.sender,e.visible,kind};

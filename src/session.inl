@@ -165,6 +165,8 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"woundDecisions\":"<<wound_decisions::Json()
        <<",\"combatHistory\":";
     combat_history::Status(out);
+    out<<",\"recorderWindows\":";
+    result_trace::WriteCounters(out,*result_trace::current.load());
     out
        <<",\"limbLoss\":"<<limb_record::Json()
         <<",\"absorbedExceptionSites\":"<<freeze::SiteTotalsJson()
@@ -283,7 +285,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     Role role=Role::Host;
     bool traceWasPresent=false;
     std::jthread diagnosticWorker;
-    std::atomic<bool> hostBoard{},canHost{true};
+    struct GatewayState {std::atomic<bool> board{},canHost{true};};
+    auto gatewayState=std::make_shared<GatewayState>();
     struct WindowThread {
         HANDLE handle{};
         ~WindowThread(){if(handle)CloseHandle(handle);}
@@ -293,7 +296,10 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 if(thread&&owner==GetCurrentProcessId())handle=OpenThread(SYNCHRONIZE,FALSE,thread);
             }
             const bool ended=handle&&WaitForSingleObject(handle,0)==WAIT_OBJECT_0;
-            if(ended)if(auto* r=exit_receipt::current.load())r->windowEnded=GetTickCount64();
+            if(ended){
+                status_quit::Request();
+                if(auto* r=exit_receipt::current.load())r->windowEnded=GetTickCount64();
+            }
             return ended;
         }
     } windowThread;
@@ -305,17 +311,23 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     } catch(const std::system_error& error) {
         host_hang::watchdog.WorkerError(static_cast<DWORD>(error.code().value()));
     }
-    std::atomic<bool> flushMovement{};
-    std::uint64_t heightRevision{},heightSavedAt{};
+    // A timed-out file call may return after the network loop has ended.
+    // Keep every writer-owned field alive with its callbacks.
+    struct Recorder {
+        std::atomic<bool> finishing{},flushMovement{};
+        std::uint64_t heightRevision{},heightSavedAt{};
+        bool savedLastReport{};
+        status_writer::Publication publication;
+    };
+    auto recorder=std::make_shared<Recorder>();
     status_writer::Requests<LiveStatusSample> reports;
     const auto folder=statusPath.parent_path();
-    bool savedLastReport{};
-    status_writer::Publication publication;
     const snapshots::Owner snapshotOwner{GetCurrentProcessId(),freeze::Birth(GetCurrentProcess())};
     const auto writerPath=snapshots::Named(folder,"NoReturnCoop.writer",snapshotOwner);
-    publication.recovery=snapshots::Named(folder,"NoReturnCoop.recovery",snapshotOwner);
-    auto buildReport=[&](const LiveStatusSample& sample){
-        savedLastReport=false;
+    recorder->publication.recovery=snapshots::Named(folder,"NoReturnCoop.recovery",snapshotOwner);
+    auto buildReport=[folder,recorder,statusEnabled](const LiveStatusSample& sample){
+        if(result_trace::Expired()||(result_trace::Closing()&&statusEnabled))return;
+        recorder->savedLastReport=false;
         freeze::Thread(freeze::Role::Status);
         const auto begin=status_writer::Micros();
         host_hang::journal.statusBegin.store(GetTickCount64(),std::memory_order_relaxed);
@@ -331,16 +343,30 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         status_writer::Note(status_writer::stats.buildUs,status_writer::stats.buildPeakUs,status_writer::Micros()-begin);
         host_hang::journal.statusEnd.store(GetTickCount64(),std::memory_order_relaxed);
         ++status_writer::stats.refreshes;
-        savedLastReport=publication.Save(launchStatusPath,statusPath,text,sample.now);
+        if(result_trace::Expired())return;
+        recorder->savedLastReport=recorder->publication.Save(launchStatusPath,statusPath,text,sample.now);
     };
-    std::atomic<bool> finishing{};
-    auto flushFiles=[folder,&finishing,&flushMovement,&heightRevision,&heightSavedAt,&publication,writerPath,statusEnabled]{
+    auto flushFiles=[folder,recorder,writerPath,statusEnabled]{
+        if(result_trace::Expired())return;
+        if(result_trace::Closing()){
+            // The helper owns the exit receipt. Never start another large
+            // status snapshot or synchronous disk flush during shutdown.
+            result_trace::Exit("flush start");
+            combat_history::Flush(folder,true);
+            if(!result_trace::Expired())camera_history::Flush(folder,true);
+            if(!result_trace::Expired())enemy_motion::Flush(folder);
+            if(!result_trace::Expired())infected_binding::Flush(folder);
+            if(!result_trace::Expired())player_traversal::Flush(folder);
+            if(!result_trace::Expired())rescue_alignment::Flush(folder);
+            result_trace::Exit(result_trace::Expired()?"flush deadline":"flush returned");
+            return;
+        }
         const auto now=GetTickCount64();
-        if(!finishing)rescue_alignment::Flush(folder);
-        const bool leaving=flushMovement.exchange(false);
+        if(!recorder->finishing)rescue_alignment::Flush(folder);
+        const bool leaving=recorder->flushMovement.exchange(false);
         std::string trace;
         bool host{};
-        const bool due=player_traversal::journal.Revision()!=heightRevision&&(leaving||now-heightSavedAt>=4000);
+        const bool due=player_traversal::journal.Revision()!=recorder->heightRevision&&(leaving||now-recorder->heightSavedAt>=4000);
         if(tw_trace::tape.TakeJson(trace,now,leaving,&host)||due){
             if(trace.empty())trace=tw_trace::tape.Json(&host);
             const auto heights=player_traversal::journal.Read(false);
@@ -348,7 +374,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             document<<"{\"build\":\"" NR_STANDALONE_BUILD "\",\"role\":\""<<(host?"host":"guest")
                     <<"\",\"playerMovementTrace\":"<<trace<<",\"playerTraversal\":";
             player_traversal::Write(document,heights,false);document<<'}';
-            if(SaveFile(movementPath,StampSnapshot(document.str()))){heightRevision=heights.revision;heightSavedAt=now;}
+            if(SaveFile(movementPath,StampSnapshot(document.str()))){recorder->heightRevision=heights.revision;recorder->heightSavedAt=now;}
             else tw_trace::tape.RetrySave();
         }
 
@@ -362,19 +388,21 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 else ++speech::saveErrors;
             }
         }
+        if(result_trace::Expired())return;
         runner_trace::Flush(GetTickCount64());
         enemy_motion::Flush(folder);
         infected_binding::Flush(folder);
-        if(!finishing.load())camera_history::WatchMouse(GetTickCount64());
-        camera_history::Flush(folder,finishing.load());
-        combat_history::Flush(folder,finishing.load());
+        if(!recorder->finishing.load())camera_history::WatchMouse(GetTickCount64());
+        camera_history::Flush(folder,recorder->finishing.load());
+        combat_history::Flush(folder,recorder->finishing.load());
         wave_trace::Flush(folder);
         player_traversal::Flush(folder);
-        melee_trace::checkpoint.Save(melee_trace::mappedPath,melee_trace::memory.load(),now,finishing.load());
+        if(result_trace::Expired())return;
+        melee_trace::checkpoint.Save(melee_trace::mappedPath,melee_trace::memory.load(),now,recorder->finishing.load());
         std::ostringstream health;
-        health<<"{\"tick\":"<<now<<",\"periodic\":"<<statusEnabled<<",\"ending\":"<<finishing.load()
+        health<<"{\"tick\":"<<now<<",\"periodic\":"<<statusEnabled<<",\"ending\":"<<recorder->finishing.load()
               <<",\"writer\":"<<status_writer::Json()<<",\"status\":";
-        publication.Describe(health);
+        recorder->publication.Describe(health);
         health<<",\"melee\":";melee_trace::checkpoint.Write(health);health<<'}';
         status_writer::Write(writerPath,StampSnapshot(health.str()));
     };
@@ -401,13 +429,35 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     status_quit::waitGateway=nj::setup::enabled&&internetEnabled?&nj::internet::hosted:nullptr;
     status_quit::Workers workers;
     auto finishStatus=[&]{
-        if(finishing.exchange(true))return;
+        if(recorder->finishing.exchange(true))return;
         camera_history::Close();
         camera_history::StopMouse();
         combat_history::CloseAdmission();
         shieldWriter.request_stop();
         infected_history::Stop();
-        flushMovement.store(true);
+        recorder->flushMovement.store(true);
+        if(result_trace::Closing()){
+            result_trace::Exit("network stop");
+            workers.lobby.request_stop();workers.resolver.request_stop();workers.gateway.request_stop();
+            diagnosticWorker.request_stop();
+            rescue_alignment::journal.Stop();
+            // Quiet mode still gets a best-effort terminal request. The
+            // periodic writer already has a snapshot. No synchronous retry.
+            if(!statusEnabled&&writerStarted&&schedule.NeedsFinal()&&!result_trace::Expired()){
+                std::unique_lock lock(nj::shared.mutex,std::try_to_lock);
+                if(lock){
+                    reports.Next().join=nj::network.CaptureStatusLocked();
+                    lock.unlock();
+                    requestReport(GetTickCount64(),lastRunLive,false,0);
+                }
+            }
+            const bool saved=reports.Stop(true);
+            status_writer::running=false;
+            if(saved)status_quit::Completion::Reported();
+            result_trace::Finish(shieldWriter,"shield writer");
+            result_trace::Finish(diagnosticWorker,"watchdog");
+            return;
+        }
         if(schedule.NeedsFinal()){
             // Transport has ended. Drain one final collector report even in A/B mode.
             {std::lock_guard lock(nj::shared.mutex);reports.Next().join=nj::network.CaptureStatusLocked();}
@@ -417,7 +467,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         reports.Stop();
         // Publication is only a request. Retry a failed terminal write after the
         // consumer joins, when no other status formatter can duplicate the write.
-        if(!savedLastReport){
+        if(!recorder->savedLastReport){
             auto& sample=reports.Next();
             {std::lock_guard lock(nj::shared.mutex);sample.join=nj::network.CaptureStatusLocked();}
             if(transport)sample.runSocket=transport->trace;
@@ -429,7 +479,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         status_quit::Completion::Reported();
         rescue_alignment::journal.Stop();
         rescue_alignment::Flush(folder);
-        if(shieldWriter.joinable())shieldWriter.join();
+        result_trace::Finish(shieldWriter,"shield writer");
     };
     if(!status_quit::Arm(reinterpret_cast<void**>(gameBase+retail::ExitProcessImport),
                                          reinterpret_cast<void**>(gameBase+retail::TerminateProcessImport),
@@ -483,7 +533,9 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         });
     } catch(const std::system_error&){nj::direct::service.dns.unavailable=true;}
     try {
-        workers.gateway=std::jthread([&](std::stop_token stop){nj::internet::Serve(stop,basePort,internetEnabled,hostBoard,canHost);});
+        workers.gateway=std::jthread([gatewayState,basePort,internetEnabled](std::stop_token stop){
+            nj::internet::Serve(stop,basePort,internetEnabled,gatewayState->board,gatewayState->canHost);
+        });
     } catch(const std::system_error&) {
         if(nj::setup::enabled)nj::setup::gatewayFailed=true;
         auto result=std::make_shared<nj::internet::Snapshot>();result->state=nj::internet::State::Unavailable;
@@ -502,8 +554,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         udp.DirectFilterForSocket(directSocket?nj::FilterDirect:nullptr);
         join_flow::PairingView view;
         const auto nextRole=nj::network.Client()?Role::Join:Role::Host;
-        canHost=nextRole==Role::Host;
-        hostBoard=canHost.load()&&nj::network.HostingBoardOpen();
+        gatewayState->canHost=nextRole==Role::Host;
+        gatewayState->board=gatewayState->canHost.load()&&nj::network.HostingBoardOpen();
         const bool readPairing=join_flow::ReadPairing(&NoReturnJoinPairing,view);
         if(!readPairing||!view.paired)r21_combat_coordinator::admission.Clear();
         if(readPairing&&view.valid&&(!session||view.epoch!=epoch||role!=nextRole)) {
@@ -730,7 +782,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             cache.Now().known,cache.Now().digest,present,cache.Now().known&&reader->digest==cache.Now().digest?reader->canonical:std::string_view{});
         const bool leaving=traceWasPresent&&!tracePresent;
         const bool dueReport=now-lastReport>=1000||reportedStart!=startRevision.load()||leaving;
-        if(leaving)flushMovement.store(true);
+        if(leaving)recorder->flushMovement.store(true);
         const bool publish=writerStarted&&schedule.Due(dueReport,leaving);
         std::uint64_t captureUs{};
         entry_wait::Service(entryBarrier,now,epoch,*session,bool(signer),[&]{

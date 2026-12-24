@@ -1,4 +1,5 @@
 #pragma once
+#include "result_trace.hpp"
 #include "encounter_outcome.hpp"
 #include "failed_board.hpp"
 #include "interaction_history.hpp"
@@ -29,11 +30,20 @@ inline Id ResultsTicket(const native_join::Flow& flow) {
     return flow.Paired() && flow.State() == native_join::Stage::Joined ?
         flow.Attempt() : flow.OfflineResultsAttempt();
 }
+inline const char* ReleaseRefusal(bool firstHub, bool retiring, Id ticket, Id sequence, ReturnKey owned,
+                                  Handle partner, Handle local, const encounter_outcome::Journal& journal) {
+    if (!firstHub) return "not first carried release";
+    if (retiring) return "already retiring";
+    if (!ticket || ticket != owned.ticket) return "release ticket changed";
+    if (sequence && sequence != owned.start) return "release sequence changed";
+    return journal.ReturnRefusal(owned, partner.slot, partner.generation, local.slot, local.generation);
+}
 inline ReturnKey FirstRelease(bool firstHub, bool retiring, Id ticket, Id sequence, ReturnKey owned,
-                              Handle partner, Handle local, const encounter_outcome::Journal& journal) {
-    if (!firstHub || retiring || ticket != owned.ticket || (sequence && sequence != owned.start) ||
-        !journal.ScoredReturn(owned, partner.slot, partner.generation, local.slot, local.generation)) return {};
-    return owned;
+                              Handle partner, Handle local, const encounter_outcome::Journal& journal,
+                              const char** refusal = nullptr) {
+    const auto reason = ReleaseRefusal(firstHub, retiring, ticket, sequence, owned, partner, local, journal);
+    if (refusal) *refusal = reason;
+    return reason ? ReturnKey{} : owned;
 }
 
 struct Witness {
@@ -158,7 +168,8 @@ struct Decision {
     bool operator==(const Decision&) const = default;
 };
 struct PostState {
-    Id token{}, state{}, page{};
+    Id token{}, state{}, page{}, focus{};
+    int command{-1}, focusRead{}, pageRead{};
     HudLife hud{};
     int pending{-1}, card{-1}, animation{-1}, info{-1}, allow{-1}, run{-1};
     bool operator==(const PostState&) const = default;
@@ -166,6 +177,16 @@ struct PostState {
 inline interaction_history::History<Decision, int> decisions;
 inline interaction_history::History<PostState, int> posts;
 inline std::atomic<Id> scored{}, observing{}, attempt{}, start{}, firstStatistics{};
+// Observation is independent of the single-use cleanup permission. Retain
+// the score identity even if the short-lived destructor marker was lost.
+inline std::atomic<Id> tracked{}, scoreAt{}, firstHubAt{}, closedThrough{}, refused{}, released{};
+inline std::atomic<const char*> firstRefusal{""};
+struct Transition {
+    Id token{}, ticket{}, sequence{}, active{}, marker{};
+    Scene raw{}, published{};
+    bool operator==(const Transition&) const = default;
+};
+inline interaction_history::History<Transition, int> scenes;
 inline bool (*readStack)(Handle&){};
 inline HudLife Snapshot() {
     HudLife h{Root()};
@@ -174,47 +195,146 @@ inline HudLife Snapshot() {
 }
 inline void Record(Id token, const char* action, int seat = -1, Id caller = 0,
                    HudLife before = {}, HudLife after = {}) {
+    if (token) result_trace::Result(action, {token, Id(seat), caller, before.root.generation, after.root.generation,
+                                             before.stack.generation, after.stack.generation});
     if (token) decisions.Observe(GetTickCount64(), {token, caller, action, seat, before, after}, 0);
 }
-inline void End() {
+inline void Refuse(Id token, const char* reason) {
+    Id none{};
+    if (!token || token != tracked.load() || !refused.compare_exchange_strong(none, token)) return;
+    firstRefusal = reason;
+    result_trace::Decision(reason, {token, attempt.load(), start.load(), scoreAt.load(), firstHubAt.load()});
+    Record(token, reason);
+}
+inline void End(const char* why = "ended") {
     guard.Cancel();
+    const auto token = tracked.exchange(0);
+    if (token) {
+        closedThrough = token;
+        result_trace::Decision(why, {token, scoreAt.load(), firstHubAt.load(), scored.load()});
+    }
     observing = 0;
     scored = 0;
 }
-inline void Event(encounter_outcome::Event event, Id token) {
+inline void Event(encounter_outcome::Event event, Id token, Id ticket = 0, Id sequence = 0) {
     using E = encounter_outcome::Event;
-    if (event == E::Score && token && scored.load() != token) {
-        End();
+    if (event == E::Score && token && token > closedThrough.load() && token != tracked.load()) {
+        End("new score");
+        refused = released = firstHubAt = 0;
+        firstRefusal = "";
+        attempt = ticket;
+        start = sequence;
+        scoreAt = GetTickCount64();
         scored = token;
+        tracked = token;
+        result_trace::Decision("score", {token, ticket, sequence, scoreAt.load()});
     }
-    const auto current = scored.load();
+    const auto current = tracked.load();
     if (!current || (token && token != current)) return;
     if (event == E::Statistics && firstStatistics.exchange(current) != current)
         Record(current, "first Statistics");
     if (event == E::PostFlow || event == E::RunFailed || event == E::ObjectiveFailed ||
         event == E::FailedBanner || event == E::Abandoned) {
         Record(current, event == E::PostFlow ? "post complete" : "failed or abandoned");
-        End();
+        const auto reason = encounter_outcome::Names[static_cast<unsigned>(event)];
+        if (released.load() != current) Refuse(current, reason);
+        End(reason);
+    }
+}
+inline void SceneChanged(Scene raw, Id ticket, Id sequence, Id token, Scene published, bool confirmed = true) {
+    const auto current = tracked.load();
+    if (!current) return;
+    const auto now = GetTickCount64();
+    const Transition next{current, ticket, sequence, token, scored.load(), raw, published};
+    if (scenes.Observe(now, next, 0))
+        result_trace::Result("scene", {current, ticket, sequence, token, next.marker, Id(raw), Id(published)});
+    if (!confirmed) return;
+    const char* why = nullptr;
+    if (raw == Scene::Menu && published != Scene::Loading) why = "menu exit";
+    else if (token && token != current) why = "encounter replaced";
+    else if (attempt.load() && ticket != attempt.load()) why = "ticket changed";
+    else if (sequence && start.load() && sequence != start.load()) why = "sequence changed";
+    else if (observing.load() && raw != Scene::Hub) why = "left results hub";
+    if (why) {
+        Refuse(current, why);
+        End(why);
     }
 }
 inline void SceneChanged(Scene scene, Id ticket, Id sequence, Id token) {
-    if (!scored.load()) return;
-    const auto active = observing.load();
-    if (scene == Scene::Menu || (token && token != scored.load()) ||
-        (active && (scene != Scene::Hub || ticket != attempt.load() || (sequence && sequence != start.load()))))
-        End();
+    SceneChanged(scene, ticket, sequence, token, scene);
+}
+inline void FirstHub(Id now, Id ticket, Id sequence, Id token, Handle copy, Handle local) {
+    const auto current = tracked.load();
+    Id none{};
+    if (!current || !firstHubAt.compare_exchange_strong(none, now)) return;
+    observing = current;
+    result_trace::Decision("first hub", {current, ticket, sequence, token, scored.load(), copy.generation,
+                                         local.generation, scoreAt.load(), now});
+}
+// This is the only recovery point. Even a missing marker cannot substitute
+// for an exact, still-open score, the first recorded hub and two live seats.
+inline ReturnKey Release(bool carried, bool retiring, Id ticket, Id sequence, ReturnKey owned,
+                         Handle partner, Handle local, const encounter_outcome::Journal& journal) {
+    const auto current = tracked.load();
+    Id none{};
+    if (!current || refused.load() == current || !released.compare_exchange_strong(none, current)) return {};
+    // A suspended producer may no longer expose Active(). This is only a
+    // candidate key. The journal must still prove the exact latest return.
+    if (!owned.token && ticket && ticket == attempt.load() && sequence && sequence == start.load())
+        owned.token = current;
+    const char* why{};
+    const auto key = FirstRelease(carried, retiring, ticket, sequence, owned, partner, local, journal, &why);
+    if (!why && ((attempt.load() && attempt.load() != ticket) || (start.load() && start.load() != owned.start)))
+        why = "score identity changed";
+    if (!why && current != key.token) why = "different tracked score";
+    if (!why && (observing.load() != current || !firstHubAt.load())) why = "missing first hub";
+    auto marker = scored.load();
+    if (!why && marker && marker != current) why = "different score marker";
+    if (!why && !marker) {
+        if (ticket != attempt.load() || !sequence || sequence != start.load() ||
+            !scored.compare_exchange_strong(marker, current)) why = "unverified recovery";
+        else result_trace::Decision("score recovered", {current, ticket, sequence, partner.generation, local.generation});
+    }
+    if (why) { Refuse(current, why); return {}; }
+    if (tracked.load() != current || closedThrough.load() >= current) {
+        auto expected = current;
+        scored.compare_exchange_strong(expected, 0);
+        return {};
+    }
+    return key;
 }
 inline void Arm(Witness w, const View& v) {
-    if (!w.key.token || scored.load() != w.key.token) return;
+    if (!w.key.token || scored.load() != w.key.token || tracked.load() != w.key.token) {
+        Refuse(w.key.token, "lost score before arm"); return;
+    }
     attempt = w.key.ticket;
     start = w.key.start;
     observing = w.key.token;
     const bool armed = guard.Arm(w, v, encounter_outcome::journal);
-    if (scored.load() != w.key.token) End();
+    if (scored.load() != w.key.token || tracked.load() != w.key.token) guard.Cancel();
+    if (!armed) Refuse(w.key.token, !v.hub ? "hub view unavailable" :
+        v.ticket != w.key.ticket ? "arm ticket changed" : v.second != w.partner ? "arm partner changed" :
+        v.local != w.local ? "arm local changed" : "guard refused removal");
     Record(w.key.token, armed ? "removal armed" : "removal unverified", 1, 0, Snapshot());
+}
+inline void Post(Id now, const PostState& p) {
+    if (observing.load() == p.token && posts.Observe(now, p, 0))
+        result_trace::Result("page", {p.token, p.state, p.page, p.focus, Id(p.command+1), Id(p.run+1),
+            Id(p.allow+1), Id(p.card+1), Id(p.animation+1), Id(p.info+1), Id(p.pending+1),
+            Id(p.focusRead + 2*p.pageRead)});
 }
 
 inline void Write(std::ostream& out) {
+    out << ",\"runEndReturn\":{\"token\":" << tracked.load() << ",\"scoreAt\":" << scoreAt.load()
+        << ",\"firstHub\":" << firstHubAt.load() << ",\"ticket\":" << attempt.load() << ",\"sequence\":" << start.load()
+        << ",\"refusedToken\":" << refused.load() << ",\"firstRefusal\":\"" << firstRefusal.load()
+        << "\",\"scenes\":";
+    scenes.Write(out, [](auto& o, const Transition& s, int) {
+        o << ",\"token\":" << s.token << ",\"ticket\":" << s.ticket << ",\"sequence\":" << s.sequence
+          << ",\"active\":" << s.active << ",\"marker\":" << s.marker << ",\"raw\":" << unsigned(s.raw)
+          << ",\"published\":" << unsigned(s.published);
+    });
+    out << '}';
     out << ",\"runEndWatchMisses\":" << guard.missed.load() << ",\"runEndHud\":";
     decisions.Write(out, [](auto& o, const Decision& d, int) {
         o << ",\"token\":" << d.token << ",\"decision\":\"" << d.action << "\",\"caller\":" << d.caller
@@ -226,6 +346,8 @@ inline void Write(std::ostream& out) {
     posts.Write(out, [](auto& o, const PostState& p, int) {
         o << ",\"token\":" << p.token << ",\"root\":" << p.hud.root.generation
           << ",\"stack\":" << p.hud.stack.generation << ",\"post\":" << p.state << ",\"page\":" << p.page
+          << ",\"pageRead\":" << p.pageRead << ",\"focusRead\":" << p.focusRead
+          << ",\"focus\":" << p.focus << ",\"continueActive\":" << p.command
           << ",\"pending\":" << p.pending << ",\"waitingCard\":" << p.card << ",\"waitingAnimation\":" << p.animation
           << ",\"waitingInfo\":" << p.info << ",\"allowContinue\":" << p.allow << ",\"runFocused\":" << p.run;
     });

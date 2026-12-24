@@ -1,4 +1,5 @@
 #pragma once
+#include "recent_file.hpp"
 #include "infected_binding_trace.hpp"
 #include <windows.h>
 #include <filesystem>
@@ -7,7 +8,7 @@
 
 namespace standalone::infected_binding {
 namespace recordings {
-inline constexpr Id MaxBytes=256ull*1024*1024;
+inline constexpr Id MaxBytes=recent_file::Binding;
 inline constexpr Id BudgetBytes=512ull*1024*1024;
 inline constexpr unsigned MaxEntries=4096;
 inline constexpr wchar_t Prefix[]=L"NoReturnCoop.infected-binding.v1.";
@@ -61,46 +62,36 @@ inline Storage CheckStorage(const std::filesystem::path& folder){
     return GetLastError()==ERROR_NO_MORE_FILES?Storage::Ready:Storage::Unavailable;
 }
 }
-// The background status writer is the sole file owner. A short/failed write retries
-// at the same committed offset. A crash can leave an incomplete final row, rejected offline.
+// Retain whole sealed rows and original serials. Preserve the first
+// refusal or bad read of each enrolled life outside the rotating stream.
 class File {
-    HANDLE file_=INVALID_HANDLE_VALUE;
-    LARGE_INTEGER end_{};
-    Id firstMissing_{};
     Storage storage_=Storage::Unchecked;
-    bool Write(const Fact* data,size_t count){
-        const auto bytes=static_cast<DWORD>(count*sizeof(Fact));
-        DWORD written{};
-        return !bytes||(WriteFile(file_,data,bytes,&written,nullptr)&&written==bytes);
-    }
+    recent_file::Window window_{recordings::MaxBytes,result_trace::Stats(result_trace::Binding)};
+    recent_file::Events events_;
+    std::array<bool,Journal::MaxLives+1> failed_{};
 public:
-    ~File(){if(file_!=INVALID_HANDLE_VALUE)CloseHandle(file_);}
-    Id FirstMissing()const{return firstMissing_;}
     bool Append(const std::filesystem::path& folder,const std::vector<Fact>& rows){
-        if(firstMissing_||rows.empty())return true;
+        if(rows.empty())return true;
         if(storage_==Storage::Unchecked){
             try{storage_=recordings::CheckStorage(folder);}
             catch(const std::exception&){storage_=Storage::Unavailable;}
         }
         if(storage_!=Storage::Ready)return false;
-        if(file_==INVALID_HANDLE_VALUE){
-            FILETIME birth{},exit{},kernel{},user{};
-            if(!GetProcessTimes(GetCurrentProcess(),&birth,&exit,&kernel,&user))return false;
-            const Id stamp=(Id(birth.dwHighDateTime)<<32)|birth.dwLowDateTime;
-            const auto name=recordings::Name(GetCurrentProcessId(),stamp);
-            file_=CreateFileW((folder/name).c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-            if(file_==INVALID_HANDLE_VALUE)return false;
+        FILETIME birth{},exit{},kernel{},user{};
+        if(!GetProcessTimes(GetCurrentProcess(),&birth,&exit,&kernel,&user))return false;
+        const Id stamp=(Id(birth.dwHighDateTime)<<32)|birth.dwLowDateTime;
+        auto path=folder/recordings::Name(GetCurrentProcessId(),stamp);
+        if(!window_.Append(path,{reinterpret_cast<const char*>(rows.data()),rows.size()*sizeof(Fact)},rows.size()))return false;
+        std::vector<Fact> first;
+        for(const auto& row:rows)if(row.life<failed_.size()&&!failed_[row.life]&&
+            (row.kind==Refused||row.check||(row.flags&SampleError))){
+            first.push_back(row);failed_[row.life]=true;
         }
-        // Reserve the final whole row for an explicit end-of-coverage marker.
-        const auto left=(recordings::MaxBytes-static_cast<Id>(end_.QuadPart))/sizeof(Fact);
-        const auto count=(std::min)(rows.size(),static_cast<size_t>(left-1));
-        if(!SetFilePointerEx(file_,end_,nullptr,FILE_BEGIN)||!Write(rows.data(),count))return false;
-        if(count<rows.size()){
-            Fact stop{};stop.kind=Limit;stop.serial=rows[count].serial;stop.seal=Seal(stop);
-            if(!Write(&stop,1))return false;
-            firstMissing_=stop.serial;
+        if(!first.empty()){
+            path.replace_extension(L".events.bin");
+            events_.Append(path,{reinterpret_cast<const char*>(first.data()),first.size()*sizeof(Fact)},
+                recent_file::BindingEvents,result_trace::Stats(result_trace::Binding),first.size());
         }
-        end_.QuadPart+=static_cast<LONGLONG>(count*sizeof(Fact));
         return true;
     }
     void Drain(Journal& source,const std::filesystem::path& folder){
@@ -109,7 +100,6 @@ public:
                 if(storage_!=Storage::Ready)source.StopStorage(storage_);
                 return false;
             }
-            if(firstMissing_)source.Capped(firstMissing_);
             return true;
         });
     }

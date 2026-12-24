@@ -1,4 +1,5 @@
 #pragma once
+#include "recent_file.hpp"
 #include "enemy_motion_journal.hpp"
 #include "human_playback_file.hpp"
 #include "infected_continuity.hpp"
@@ -47,7 +48,7 @@ struct ContinuityFile {
         unsigned short seal;
     };
     static_assert(sizeof(Row)==48);
-    static constexpr Id cap=64000000;
+    static constexpr Id cap=3*recent_file::MiB;
     Id bytes{};
     bool failed{};
     template<class Sink> void Save(Id batch,std::span<const Draw> draws,Sink sink){
@@ -74,7 +75,10 @@ struct ContinuityFile {
     }
 };
 inline void Flush(const std::filesystem::path& folder){
-    static File file;
+    static std::filesystem::path path;
+    auto& stats=result_trace::Stats(result_trace::Motion);
+    static recent_file::Window window(recent_file::Motion,stats);
+    static recent_file::Events events;
     static File extension;
     static ContinuityFile history;
     static File playback;
@@ -82,13 +86,52 @@ inline void Flush(const std::filesystem::path& folder){
     static File infected;
     static infected_history::Writer recorder;
     recorder.Drain([&](auto bytes){return infected.Append(folder,bytes,L"NoReturnCoop.infected-continuity.v2.",L".bin");});
-    journal.Drain([&](const auto& bytes){return file.Append(folder,bytes);},[&](Id batch,const auto& draws){
+    journal.Drain([&](const auto& bytes){
+        if(path.empty()){
+            FILETIME birth{},exit{},kernel{},user{};
+            if(!GetProcessTimes(GetCurrentProcess(),&birth,&exit,&kernel,&user))return false;
+            const Id stamp=(Id(birth.dwHighDateTime)<<32)|birth.dwLowDateTime;
+            path=folder/(L"NoReturnCoop.enemy-motion."+std::to_wstring(GetCurrentProcessId())+
+                         L"."+std::to_wstring(stamp)+L".jsonl");
+        }
+        return window.Append(path,bytes);
+    },[&](Id batch,const auto& draws){
         history.Save(batch,draws,[&](auto bytes){
             return extension.Append(folder,bytes,L"NoReturnCoop.human-continuity.v1.",L".bin");
         });
         windows.Save(batch,draws,[&](auto bytes){
             return playback.Append(folder,bytes,L"NoReturnCoop.human-continuity.v2.",L".bin");
         });
+    },[&](Id batch,const Batch& data){
+        // Keep identities and failures even when their draw batches age out.
+        enemy_command_trace::Batch failures;
+        failures.drops=data.commands.drops;
+        for(const auto& r:data.commands.rows)
+            if(r.stage==enemy_command_trace::Stage::SendFailed||r.stage==enemy_command_trace::Stage::Retired)
+                failures.rows.push_back(r);
+        if(data.boundaries.empty()&&data.pairMotion.empty()&&data.kills.Empty()&&failures.Empty()&&
+           data.humanTrace.losses.empty())return;
+        std::ostringstream out;out.imbue(std::locale::classic());
+        out<<"{\"batch\":"<<batch<<",\"rooms\":[";
+        bool comma=false;
+        for(const auto& e:data.boundaries){
+            if(comma)out<<',';comma=true;
+            out<<'[';WriteRoom(out,e.room);
+            out<<','<<e.opened<<','<<e.draws<<','<<e.drops<<','<<e.segment<<']';
+        }
+        out<<"],\"pairMotion\":[";comma=false;
+        for(const auto& e:data.pairMotion){
+            if(comma)out<<',';comma=true;
+            out<<'['<<e.order<<','<<std::quoted(e.event)<<','<<e.frame<<','<<e.us<<','<<e.actor.segment<<','
+               <<e.actor.spawner<<','<<e.actor.occurrence<<','<<e.actor.hostId<<','<<e.actor.guestId<<','
+               <<e.actor.generation<<','<<e.action<<','<<e.move<<']';
+        }
+        out<<']';failures.Write(out);
+        if(!data.kills.Empty())data.kills.Write(out);
+        if(!data.humanTrace.losses.empty())data.humanTrace.WriteTo(out);
+        out<<"}\n";
+        auto extra=path;extra.replace_extension(L".events.jsonl");
+        events.Append(extra,out.str(),recent_file::MotionEvents,stats,1);
     });
 }
 }

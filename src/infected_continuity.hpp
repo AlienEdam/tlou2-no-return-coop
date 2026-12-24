@@ -1,4 +1,5 @@
 #pragma once
+#include "result_trace.hpp"
 #include "human_continuity.hpp"
 #include <windows.h>
 #include <bit>
@@ -19,11 +20,11 @@ struct Row {
 struct alignas(64) Cell {std::atomic_flag busy{};Row row{};unsigned reserved{};};
 static_assert(sizeof(Cell)==64&&sizeof(Row)==56);
 inline std::array<Cell,4096> ring{};
-inline constexpr unsigned maxRows=32000000/sizeof(Row);
+inline constexpr unsigned maxRows=6*1024*1024/sizeof(Row);
 inline constexpr unsigned moved=1u<<31;
 inline std::atomic<bool> enabled{true},ending{};
 inline std::atomic<unsigned> issued{},drops{};
-inline bool Active(){return enabled.load(std::memory_order_relaxed)&&!ending.load(std::memory_order_relaxed);}
+inline bool Active(){return !result_trace::Closing()&&enabled.load(std::memory_order_relaxed)&&!ending.load(std::memory_order_relaxed);}
 inline void Put(Row row){
     if(!enabled)return;
     row.serial=++issued;

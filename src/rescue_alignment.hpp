@@ -1,4 +1,5 @@
 #pragma once
+#include "result_trace.hpp"
 #include "ordinary_frame.hpp"
 #include <windows.h>
 #include <atomic>
@@ -122,7 +123,7 @@ struct Journal {
     std::atomic<U> thinned{},busy{},full{},expired{},failed{},written{},overrun{},missedBindings{},edgeLoss{},entityBusy{},lateEdges{};
     std::atomic<bool> capped{},stopping{};
     U Lost()const{return busy+full+expired+failed+overrun+edgeLoss+entityBusy+lateEdges;}
-    bool Open()const{return enabled&&!capped&&!stopping;}
+    bool Open()const{return enabled&&!capped&&!stopping&&!result_trace::Closing();}
     Ticket Stamp()const{return {epoch.load(),binding.load(),active.load()};}
     bool Entity(U value){
         ErrorGuard error;
@@ -143,7 +144,7 @@ struct Journal {
     std::atomic<unsigned> queued{},cursor{},producers{};
     void Stop(){
         stopping=true;
-        while(producers.load())Sleep(1);
+        while(producers.load()&&!result_trace::Expired())Sleep(1);
     }
     Entry pending[48]{};
     unsigned pendingCount{};

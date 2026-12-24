@@ -1,5 +1,6 @@
 // Out-of-process diagnostics for the game which started this helper. It never sets a
 // thread context. Suspend only long enough to copy that thread's registers and stack.
+#include "result_trace_file.hpp"
 #include "../src/freeze_client.hpp"
 #include "../src/crash_freeze.hpp"
 #include "../src/freeze_worker.hpp"
@@ -266,6 +267,8 @@ int wmain(int argc,wchar_t** argv){
     while((wait=WaitForSingleObject(process.h,40))==WAIT_TIMEOUT){
         const Word encounter=s->encounter.load(),beat=s->frame.load(),since=s->since.load(),now=GetTickCount64();
         if(now-receipt.heartbeat>=250)evidence::Heartbeat(receipt,process.h,now);
+        // Do not start a freeze dump during a confirmed process exit.
+        if(local&&channel->results.closing.load())continue;
         if(!encounter||!beat||beat<since){armed=0;continue;}
         if(encounter!=armed){
             auto current=Modules(process.h,pid);
@@ -341,6 +344,9 @@ int wmain(int argc,wchar_t** argv){
         if(receipt.hintTick&&at>=receipt.hintTick)receipt.age=at-receipt.hintTick;
         receipt.recent=exited&&reports::Recent(*channel,code,at);
     }
+    if(local&&receipt.secondWait==WAIT_OBJECT_0)try {
+        standalone::result_trace::Save(stem+L".results.jsonl",channel->results,pid,birth,receipt.exitTime,receipt.observedTick);
+    }catch(...){ /* The normal exit receipt is independent of this private stream. */ }
     const auto exitCode=exited?std::optional<DWORD>(code):std::nullopt;
     reports::fault::Marker marker;
     if(receipt.secondWait==WAIT_OBJECT_0&&reports::fault::NeedsLookup(exitCode,channel,birth)){

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "result_trace.hpp"
 #include <windows.h>
 #include <atomic>
 #include <cstdint>
@@ -71,7 +72,9 @@ struct State {
 // StartCapture pins both this image and the single view until process exit.
 inline std::atomic<State*> live{};
 inline void Message(UINT id) noexcept {
-    if(id==WM_CLOSE||id==WM_QUIT||id==SC_CLOSE)
+    if(id==WM_CLOSE||id==WM_QUIT||id==SC_CLOSE){
         if(auto* state=live.load())state->message=(GetTickCount64()<<16)|id;
+        result_trace::Exit("window message",{id});
+    }
 }
 }

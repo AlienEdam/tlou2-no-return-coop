@@ -108,7 +108,7 @@ struct File {
                Write(&footer,at+sizeof(Row)+payload.size(),sizeof(Row))){
                 at+=payload.size()+markers;rows+=n;j.written+=n;
                 closed=final;
-                if(final&&!FlushFileBuffers(file))++headerErrors;
+                if(final&&!result_trace::Closing()&&!FlushFileBuffers(file))++headerErrors;
                 return;
             }
         }catch(...){if(!countedTail)n=total;}
