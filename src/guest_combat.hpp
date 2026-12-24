@@ -777,6 +777,18 @@ template<unsigned M> inline std::uintptr_t __fastcall WriterHook(void* component
     }
     SetLastError(left);return result;
 }
+inline bool HealthWritersUntouched(std::uintptr_t base){
+    namespace hw=health_writes;
+    for(unsigned i=0;i<hw::MethodCount;++i){
+        const auto& e=hw::Entries[i];
+        if(!pin_match::Untouched(base,{hw::Names[i],e.rva,e.bytes,e.hash}))return false;
+    }
+    return true;
+}
+inline void DropHealthWriters(std::uintptr_t base,unsigned count){
+    health_writes::journal.hooked=false;
+    while(count){--count;MH_RemoveHook(reinterpret_cast<void*>(base+health_writes::Entries[count].rva));stockWriters[count]=nullptr;}
+}
 // A recorder never stops the mod from starting. A mismatch leaves it off.
 inline void WatchHealthWriters(std::uintptr_t base){
     namespace hw=health_writes;
@@ -787,17 +799,17 @@ inline void WatchHealthWriters(std::uintptr_t base){
         }
         return true;
     });
-    if(!slots)return;
-    for(unsigned i=0;i<hw::MethodCount;++i){
-        const auto& e=hw::Entries[i];
-        if(!enemies::Matches(base,encounter_start_pin::Target{hw::Names[i],e.rva,static_cast<std::uint32_t>(e.bytes),e.hash}))return;
-    }
+    if(!slots||!HealthWritersUntouched(base))return;
     const std::array<HealthWriter,hw::MethodCount> hooks{&WriterHook<0>,&WriterHook<1>,&WriterHook<2>,&WriterHook<3>};
-    bool all=true;
     for(unsigned i=0;i<hw::MethodCount;++i)
-        all&=MH_CreateHook(reinterpret_cast<void*>(base+hw::Entries[i].rva),reinterpret_cast<void*>(hooks[i]),
-                           reinterpret_cast<void**>(&stockWriters[i]))==MH_OK;
-    hw::journal.hooked=all;
+        if(MH_CreateHook(reinterpret_cast<void*>(base+hw::Entries[i].rva),reinterpret_cast<void*>(hooks[i]),
+                         reinterpret_cast<void**>(&stockWriters[i]))!=MH_OK){DropHealthWriters(base,i);return;}
+    hw::journal.hooked=true;
+}
+// Startup takes a while. Called right before the hooks go live, so another mod
+// that arrived since then costs only this recorder.
+inline void RecheckHealthWriters(std::uintptr_t base){
+    if(health_writes::journal.hooked&&!HealthWritersUntouched(base))DropHealthWriters(base,health_writes::MethodCount);
 }
 inline bool HealthMethodsMatch(std::uintptr_t base){
     return tw_player_locator::MatchImagePointers(base,[base](std::uintptr_t code){

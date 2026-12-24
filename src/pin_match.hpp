@@ -23,6 +23,13 @@ inline bool Strict(std::uintptr_t address, std::size_t size, std::uint64_t expec
     __try { return Hash({reinterpret_cast<const std::uint8_t*>(address), size}) == expected; }
     __except (1) { return false; }
 }
+// For optional recorders: exact bytes or nothing. A mismatch is never recorded
+// as a startup failure and leaves no pin behind.
+inline thread_local Matcher optional{};
+inline bool Untouched(std::uintptr_t base, Pin pin) {
+    if (optional) return optional(base, pin);
+    return base && pin.size && Strict(base+pin.rva, pin.size, pin.expected);
+}
 inline bool Matches(std::uintptr_t base, Pin pin) {
     if (startup) return startup(base, pin);
     if (base && pin.size && pin.rva <= UINTPTR_MAX-base && pin.size-1 <= UINTPTR_MAX-base-pin.rva &&

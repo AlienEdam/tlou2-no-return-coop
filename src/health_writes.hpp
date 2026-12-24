@@ -58,15 +58,18 @@ struct Journal {
     // Keeps the first sight of each dead body, whatever killed it.
     template<class Read> bool Dead(Id tick,Id id,Id peer,Id generation,Address actor,Read read){
         if(!id||!generation||!actor)return false;
-        {
-            std::lock_guard guard(lock);
+        const auto known=[&]{
             for(Id i=deathCount>Limit?deathCount-Limit:0;i<deathCount;++i){
-                const auto& d=deaths[i%Limit];if(d.id==id&&d.generation==generation)return false;
+                const auto& d=deaths[i%Limit];if(d.id==id&&d.generation==generation)return true;
             }
-        }
+            return false;
+        };
+        {std::lock_guard guard(lock);if(known())return false;}
         Death d{tick,id,peer,generation};
         d.read=read(actor+0x610,d.component)&&d.component&&read(d.component,d.words);
-        std::lock_guard guard(lock);deaths[deathCount++%Limit]=d;return true;
+        // Another thread may have kept the same body during the read.
+        std::lock_guard guard(lock);if(known())return false;
+        deaths[deathCount++%Limit]=d;return true;
     }
     void Json(std::ostream& out,Address image){
         struct Copy {decltype(writes) w;decltype(deaths) d;Id wn,dn;};

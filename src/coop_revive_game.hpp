@@ -70,8 +70,9 @@ inline void WatchDown(void* vm,const coop_revive_play::Seats& s,const coop_reviv
     r.limits=dw::ReadLimits(mem::game,camera,move,read);
     if(s.Current(0)){
         std::copy_n(s.root[0].v.begin(),3,r.body.begin());
-        if(const auto stance=play::Stance(vm))r.posture=int(*stance);
         play::OnOwner(s,[&]{
+            // Inside the owner context: this callback can belong to the partner.
+            if(const auto stance=play::Stance(vm))r.posture=int(*stance);
             std::uint64_t out{};
             if(play::input::Invoke(play::input::Command,vm,&camera,out))r.camera=out!=0;
             if(play::input::Invoke(play::input::Command,vm,&move,out))r.move=out!=0;

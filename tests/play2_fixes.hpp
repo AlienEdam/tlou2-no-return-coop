@@ -77,6 +77,11 @@ inline void HealthWrites(){
     Check(j->Dead(10,7,8,2,0x5000,read)&&!j->Dead(11,7,8,2,0x5000,read),"each dead body is kept once");
     Check(j->deaths[0].read&&j->deaths[0].words[16]==430,"a dead body keeps its health words");
     readable=false;Check(j->Dead(12,7,8,3,0x5000,read)&&!j->deaths[1].read,"a reused ID is a new body and an unread one says so");
+    const auto racing=[&](std::uintptr_t at,auto& out){
+        if constexpr(sizeof out==8)j->Dead(13,70,8,4,0x5000,read);
+        return read(at,out);
+    };
+    Check(!j->Dead(13,70,8,4,0x5000,racing)&&j->deathCount==3,"two first sights of one body keep one record");
     std::ostringstream text;j->Json(text,0x140000000);
     Check(text.str().find("\"method\":\"raw current\"")!=std::string::npos&&text.str().find("\"callers\":[4660,0")!=std::string::npos,
         "the writer and its caller are written as an offset");
