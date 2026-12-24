@@ -66,7 +66,7 @@ struct HostWorld : World {
         Store(reinterpret_cast<Ptr>(args.data())+0x50,p2.Target());
         anim::Binding b{};b.local=p1.Seat();b.partner=p2.Seat();b.place.start=RunId;b.ticket=9;b.look=45;b.displayedLook=47;
         lease=std::make_shared<const anim::Lease>(b);anim::PublishJobBinding(lease);
-        host_hit_fixture::Roster scene;scene.now=GetTickCount64();
+        host_hit_fixture::Roster scene;
         auto& book=en::book;
         book.Link(0,false);book.Configure(ej::Role::Host,true,ej::EnemyFollow::Off);
         book.HostAuthority(true);book.Link(RunId,true);book.EnterStandaloneEncounter();
@@ -75,7 +75,12 @@ struct HostWorld : World {
         page.seq=RunId;page.epoch=1;page.serial=1;page.count=1;page.total=1;
         page.entries[0]={81,19,73,0,ej::EnemyAlive};page.entries[0].health=70;
         book.Receive(page,scene.now);scene.now+=ej::EnemyPollMs+1;
-        book.AfterStandaloneFrame(scene,ej::VmCallSite,1);view=book.Local(npc.id);
+        // Link resets encounters but leaves the last poll clock shared across
+        // fixtures. Give this single simulated frame its own clock.
+        const auto previousPoll=ej::CameraReadFixture::ExchangePollTime(book,0);
+        book.AfterStandaloneFrame(scene,ej::VmCallSite,1);
+        ej::CameraReadFixture::ExchangePollTime(book,previousPoll);
+        view=book.Local(npc.id);
         Check(view.alive&&view.paired&&view.peerAlive,"fire fixture has a live peer");
         sample.subject={41,82,npc.id,73,RunId,view.key.encounter,view.key.book,view.key.occurrence,true,81};
         sample.generation=npc.gen;sample.state.target=2;sample.state.targetId=p2.id;

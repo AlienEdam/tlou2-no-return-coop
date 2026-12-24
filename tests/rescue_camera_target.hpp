@@ -18,6 +18,10 @@ struct CameraReadFixture {
         mine.seen=mine.alive=mine.factionRead=true;peer.flags=EnemyAlive;
     }
     static auto& Lock(EnemyBook& book){return book.lock_;}
+    static auto ExchangePollTime(EnemyBook& book,std::uint64_t tick){
+        std::lock_guard guard(book.lock_);
+        return std::exchange(book.polledAt_,tick);
+    }
 };
 }
 namespace nr_enemy {

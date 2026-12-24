@@ -1,6 +1,7 @@
 #pragma once
 #include "../src/human_fire_native.hpp"
 #include "host_hits.hpp"
+#include "rescue_camera_target.hpp"
 
 namespace human_fire_fixture {
 using namespace standalone::human_fire;
