@@ -78,19 +78,12 @@ inline Snapshot Current() {
     auto value = published.load();
     return value ? *value : Snapshot{};
 }
-inline constexpr unsigned LeaseSeconds = 3600;
-inline constexpr std::uint64_t RetryMs = 60000, RenewMs = 1800000;
+// HOST renews halfway through a ten-minute lease. Keep the original
+// COPY lifetime for the legacy flow.
+inline constexpr unsigned LeaseSeconds = 600, CopyLeaseSeconds = 3600;
+inline constexpr std::uint64_t RetryMs = 60000, RenewMs = LeaseSeconds * 500ULL;
 enum class AddResult { Ok, Conflict, Refused, Uncertain };
 
-template<class Router> bool ClearPorts(Router& router,unsigned base,bool verify){
-    bool control{},game{};
-    for(unsigned i=0;i<(verify?3u:1u);++i){
-        if(!control)control=router.Remove(base+2);
-        if(!game)game=router.Remove(base+1);
-        if(!verify||(control&&game))return true;
-    }
-    return false;
-}
 // JOIN RUN takes a base port. Both actual listeners must forward before a guest can use the code.
 // Keep the previous lease on a transient renewal failure and retry before its expiration.
 template<class Router> class Mapping {
@@ -102,13 +95,18 @@ template<class Router> class Mapping {
     std::uint64_t next_{}, expires_{};
     std::uint32_t lan_{};
     Snapshot result_{};
+    unsigned Lifetime() const {return verify_?LeaseSeconds:CopyLeaseSeconds;}
     bool RemovePair(){
-        if(!ClearPorts(router_,mapped_,verify_))return false;
+        if(!router_.ClearPorts(mapped_,verify_)){
+            // A stopping worker cannot schedule a second cleanup on destruction.
+            if(router_.Stopping())mapped_=0;
+            return false;
+        }
         mapped_=0;return true;
     }
     void Show(State state, std::uint32_t wan = 0) {
         result_ = {state, static_cast<std::uint16_t>(state == State::Ready ? mapped_ : 0), refused_,
-                   state == State::Ready ? LeaseSeconds : 0,
+                   state == State::Ready ? Lifetime() : 0,
                    state == State::Ready ? Code(wan, mapped_) :
                    state == State::Refused || state == State::Unavailable ? Code(lan_, local_) : std::string{}, wan};
     }
@@ -130,12 +128,12 @@ template<class Router> class Mapping {
         // A contiguous pair is required. A conflicting reservation is rolled back before trying the successor.
         for (unsigned base = first; base <= 65533 && base < first + 16; ++base) {
             if(verify_)mapped_=static_cast<std::uint16_t>(base); // Roll back any successful half of the pair.
-            const auto game = router_.Add(base + 1, local_ + 1, LeaseSeconds);
+            const auto game = router_.Add(base + 1, local_ + 1, Lifetime());
             auto control = AddResult::Refused;
-            if (game == AddResult::Ok) control = router_.Add(base + 2, local_ + 2, LeaseSeconds);
+            if (game == AddResult::Ok) control = router_.Add(base + 2, local_ + 2, Lifetime());
             if (game == AddResult::Ok && control == AddResult::Ok) {
                 mapped_ = static_cast<std::uint16_t>(base); owned_ = true; nextCandidate_ = local_;
-                expires_ = now + LeaseSeconds * 1000ULL; next_ = now + RenewMs;
+                expires_ = now + Lifetime() * 1000ULL; next_ = now + (verify_ ? RenewMs : CopyLeaseSeconds * 500ULL);
                 Show(State::Ready, wan); return;
             }
             refused_ = static_cast<std::uint16_t>(base + (game == AddResult::Ok ? 2 : 1));

@@ -21,18 +21,23 @@ struct Router {
     std::map<unsigned,unsigned> ports;
     unsigned discoveries{},externalReads{},adds{},deletes{};
     bool discover=true,refuse=false;
+    unsigned lifetime=3600;
     std::uint32_t Lan(){return 0xc0a80107;}
     bool Discover(std::uint32_t){++discoveries;return discover;}
     std::uint32_t External(){++externalReads;return wan;}
     bool Stopping()const{return false;}
     ij::AddResult Add(unsigned ext,unsigned internal,unsigned lease){
         ++adds;
-        Require(lease==3600,"one hour lease");
+        Require(lease==lifetime,"unexpected router lease length");
         if(refuse)return ij::AddResult::Refused;
         if(ports.contains(ext)&&ports[ext]!=internal)return ij::AddResult::Conflict;
         ports[ext]=internal;return ij::AddResult::Ok;
     }
     bool Remove(unsigned ext){Require(ports.at(ext)!=1,"foreign port removed");ports.erase(ext);++deletes;return true;}
+    bool ClearPorts(unsigned base,bool){
+        for(auto p:{base+1,base+2})Remove(p);
+        return true;
+    }
     void Close(){}
 };
 inline void States(){
@@ -77,6 +82,18 @@ inline void States(){
         Require(!map.Tick(1800000,false)&&map.Tick(1800001,false)&&router.adds==adds+2,"renewal at 30 minutes during play");
     }
     Require(router.ports.size()==1&&router.ports.at(28773)==1,"teardown and conflict rollback");
+    Router host;host.lifetime=600;
+    {
+        ij::Mapping m(host,28771,true,true);
+        Require(m.Tick(0,true)&&m.Get().lease==600&&host.adds==2,"HOST ten-minute lease");
+        Require(!m.Tick(299999,true)&&m.Tick(300000,true)&&host.adds==4,"HOST renews at five minutes");
+        host.refuse=true;
+        Require(m.Tick(600000,true)&&m.Get().state==Ready&&host.adds==5,"previous renewal survives refusal");
+        Require(!m.Tick(659999,true)&&m.Tick(660000,true)&&host.adds==6,"retry in one minute");
+        Require(m.Tick(899999,false)&&m.Get().state==Ready,"lease retired early");
+        Require(m.Tick(900000,false)&&m.Get().state==Waiting&&host.ports.empty(),"expired route still published");
+    }
+    std::cout<<"PASS r804 ten-minute HOST lease, five-minute renewal, refusal, retry and expiry\n";
     Router switchRole;
     {ij::Mapping m(switchRole,28771,true);m.Tick(10,true);
      Require(m.Tick(11,false,false)&&switchRole.ports.empty()&&m.Get().field.empty(),"guest releases its hosting lease");

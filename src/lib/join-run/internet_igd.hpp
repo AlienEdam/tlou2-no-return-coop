@@ -1,11 +1,9 @@
 #pragma once
-#include "internet_ssdp.hpp"
+#include "igd_soap.hpp"
 #include "join_observation.hpp"
-#include <charconv>
 #include <optional>
 #include <bcrypt.h>
 #include <miniupnpc.h>
-#include <upnpcommands.h>
 
 namespace native_join::internet {
 class Gateway {
@@ -31,7 +29,6 @@ class Gateway {
     void Disown(unsigned external){
         if(auto* entry=Added(external))*entry={};
     }
-    static bool Enabled(const char* value){return !std::strcmp(value,"1")||!_stricmp(value,"true");}
     static std::string Label(unsigned long long id){return "No Return Standalone "+std::to_string(id);}
     const char* Service() const { return data_.first.servicetype; }
     void Record(const char* event,unsigned port=0,unsigned detail=0,int result=0,unsigned ip=0)const{
@@ -61,32 +58,43 @@ public:
         return Inspect(external,expected,Query::Periodic);
     }
 private:
+    static constexpr igd::Deadline CleanupMs=1250;
     enum class Query { Periodic, BeforeAdd, Cleanup };
-    // All reads resolve the same per-port record. An orderly stop
-    // interrupts discovery and polling, but still permits cleanup.
-    PortCheck Inspect(unsigned external,unsigned expected,Query query){
-        const bool cleanup=query==Query::Cleanup;
-        if(!urls_.controlURL||(!cleanup&&Stopping()))return PortCheck::Unknown;
-        char client[64]{},port[16]{},description[256]{},enabled[8]{},lease[32]{};
-        const auto key=std::to_string(external);
-        auto rc=UPNP_GetSpecificPortMappingEntryExt(urls_.controlURL,Service(),key.c_str(),
-            "UDP",nullptr,client,port,description,sizeof(description),enabled,lease);
+    // Polls can fall back to the router table on a SOAP fault. Mutations
+    // always require a complete, specific response from this gateway.
+    int Call(const char* action,const std::string& arguments,igd::Fields& fields,igd::Deadline cleanupEnd=0)const{
+        if(!urls_.controlURL)return -1;
+        const auto now=GetTickCount64();
+        const auto end=cleanupEnd?(std::min)(cleanupEnd,now+250):now+1500;
+        fields.clear();
+        return igd::Call(route_,urls_.controlURL,Service(),action,arguments,fields,end,
+                         cleanupEnd?std::stop_token{}:stop_);
+    }
+    PortCheck Inspect(unsigned external,unsigned expected,Query query,igd::Deadline end=0){
+        igd::Fields fields;
+        auto rc=Call("GetSpecificPortMappingEntry",igd::Key(external),fields,end);
         Record(query==Query::Periodic?"specific":"lookup",external,expected,rc);
+        // A complete ActionFailed fault supplied no entry. Retry that
+        // refusal once on exit, never a timeout or an incomplete reply.
+        if(query==Query::Cleanup&&Stopping()&&rc==501){
+            rc=Call("GetSpecificPortMappingEntry",igd::Key(external),fields,end);
+            Record("lookup",external,expected,rc);
+        }
         if(rc==714){Disown(external);Record("readback",external,0,rc);return PortCheck::Missing;}
-        if(rc>0||(!rc&&(!*client||!*port||!*enabled))){
-            // Only a specific missing result can authorize a new Add.
-            if(query==Query::BeforeAdd)return PortCheck::Unknown;
-            // Do not multiply a transport timeout into a long enumeration.
-            const auto end=GetTickCount64()+1500;
+        if(rc>0&&query==Query::Periodic){
+            const auto until=GetTickCount64()+1500;
             bool found=false;
-            for(unsigned i=0;i<32&&(cleanup||!Stopping())&&GetTickCount64()<end;++i){
-                char ext[16]{},protocol[8]{},remote[128]{};
-                *client=*port=*description=*enabled=*lease=0;
-                rc=UPNP_GetGenericPortMappingEntryExt(urls_.controlURL,Service(),std::to_string(i).c_str(),
-                    ext,client,port,protocol,description,sizeof(description),enabled,remote,sizeof(remote),lease);
+            for(unsigned i=0;i<32&&!Stopping()&&GetTickCount64()<until;++i){
+                fields.clear();
+                rc=igd::Call(route_,urls_.controlURL,Service(),"GetGenericPortMappingEntry",
+                    "<NewPortMappingIndex>"+std::to_string(i)+"</NewPortMappingIndex>",fields,until,stop_);
                 Record("generic",external,i,rc);
                 if(rc)break;
-                if(key==ext&&!_stricmp(protocol,"UDP")&&(!*remote||!std::strcmp(remote,"0.0.0.0"))){
+                if(!fields.contains("NewRemoteHost")||!fields.contains("NewExternalPort")||
+                   !fields.contains("NewProtocol"))return PortCheck::Unknown;
+                const auto& remote=fields.at("NewRemoteHost");
+                if(fields.at("NewExternalPort")==std::to_string(external)&&
+                   !_stricmp(fields.at("NewProtocol").c_str(),"UDP")&&(remote.empty()||remote==Dotted(0))){
                     found=true;break;
                 }
             }
@@ -96,27 +104,34 @@ private:
                 return PortCheck::Unknown;
             }
         }else if(rc){Record("readback",external,0,rc);return PortCheck::Unknown;}
-        const unsigned checks=(local_==client?1u:0u)|(std::to_string(expected)==port?2u:0u)|
-            (Enabled(enabled)?4u:0u)|(owner_==description?8u:0u);
-        if(!*client||!*port||!*enabled)return PortCheck::Unknown;
+
+        for(auto name:{"NewInternalClient","NewInternalPort","NewEnabled","NewPortMappingDescription","NewLeaseDuration"})
+            if(!fields.contains(name))return PortCheck::Unknown;
+        const auto& client=fields.at("NewInternalClient");
+        const auto& enabled=fields.at("NewEnabled");
+        const auto& description=fields.at("NewPortMappingDescription");
+        const bool active=enabled=="1"||!_stricmp(enabled.c_str(),"true");
+        unsigned port{},seconds{};
+        in_addr addr{};
+        if(InetPtonA(AF_INET,client.c_str(),&addr)!=1||(!active&&enabled!="0"&&_stricmp(enabled.c_str(),"false"))||
+           !igd::Number(fields.at("NewInternalPort"),port)||!port||port>65535||
+           !igd::Number(fields.at("NewLeaseDuration"),seconds)){
+            Record("readback",external,0,-1);return PortCheck::Unknown;
+        }
+        const unsigned checks=(local_==client?1u:0u)|(expected==port?2u:0u)|
+            (active?4u:0u)|(owner_==description?8u:0u);
         if(auto* own=Added(external)){
-            if((checks&7)!=7||expected!=own->internal||(own->label&&*own->label!=description))
+            // We only request finite leases. A permanent entry can be a
+            // usable route, but cannot be ours, even with a copied label.
+            if(!seconds||(checks&7)!=7||expected!=own->internal||(own->label&&*own->label!=description))
                 *own={};
             else if(!own->label)own->label.emplace(description);
         }
-        if(query!=Query::Periodic)return (checks&7)==7?PortCheck::Match:PortCheck::Mismatch;
-        // Bit 8 still compares with the requested description. Only
-        // the periodic route check also needs the lease duration.
-        unsigned seconds{};
-        const auto end=lease+std::strlen(lease);
-        const auto parsed=std::from_chars(lease,end,seconds);
-        const bool duration=parsed.ec==std::errc{}&&parsed.ptr==end;
-        in_addr addr{};
-        const auto address=InetPtonA(AF_INET,client,&addr)==1?ntohl(addr.s_addr):0;
-        Record("readback",external,checks,0,address);
-        Record("lease",external,seconds,duration?0:-1);
-        if((checks&7)!=7)return PortCheck::Mismatch;
-        return duration?PortCheck::Match:PortCheck::Unknown;
+        if(query==Query::Periodic){
+            Record("readback",external,checks,0,ntohl(addr.s_addr));
+            Record("lease",external,seconds);
+        }
+        return (checks&7)==7?PortCheck::Match:PortCheck::Mismatch;
     }
 public:
     bool Discover(std::uint32_t) {
@@ -125,20 +140,25 @@ public:
         const auto url=DiscoverURL(route_,target_,discoveryPort_,stop_);
         Record("discovery",0,route_.index,Stopping()?-2:url.empty()?-1:0,route_.gateway);
         if (url.empty() || Stopping()) return false;
-        char lan[64]{};
-        const auto rc=UPNP_GetIGDFromUrl(url.c_str(),&urls_,&data_,lan,sizeof(lan));
-        const bool valid=rc==1&&urls_.controlURL&&RouterURL(urls_.controlURL,route_.gateway)&&*Service();
-        Record("gateway",0,unsigned(valid),rc);
+        std::string xml;
+        const int rc=igd::Connection(GetTickCount64()+1500,stop_).Request(route_,url,{},xml);
+        if(rc==200){
+            parserootdesc(xml.data(),static_cast<int>(xml.size()),&data_);
+            GetUPNPUrls(&urls_,&data_,url.c_str(),0);
+        }
+        const bool valid=rc==200&&urls_.controlURL&&RouterURL(urls_.controlURL,route_.gateway)&&*Service();
+        Record("gateway",0,unsigned(valid),rc==200?1:0);
         if(!valid){Close();return false;}
+        // The description connection is bound to this adapter.
         local_=Dotted(route_.address);
-        const bool ok=local_==lan;
-        Record("adapter",0,unsigned(local_==lan),ok?0:-1,route_.address);
-        return ok;
+        Record("adapter",0,1,0,route_.address);
+        return !local_.empty();
     }
     std::uint32_t External() const {
-        char text[64]{}; in_addr address{};
-        const auto rc=urls_.controlURL?UPNP_GetExternalIPAddress(urls_.controlURL,Service(),text):-1;
-        const bool valid=!rc&&InetPtonA(AF_INET,text,&address)==1;
+        igd::Fields fields;
+        in_addr address{};
+        const auto rc=Call("GetExternalIPAddress",{},fields);
+        const bool valid=!rc&&InetPtonA(AF_INET,fields["NewExternalIPAddress"].c_str(),&address)==1;
         Record("wan",0,unsigned(valid),rc,valid?ntohl(address.s_addr):0);
         if(!valid)return 0;
         return ntohl(address.s_addr);
@@ -155,13 +175,14 @@ public:
             Record("conflict",external,internal);return AddResult::Conflict;
         }
         if(!slot)return AddResult::Refused;
-        const auto to=std::to_string(internal),from=std::to_string(external);
-        const int error=UPNP_AddPortMapping(urls_.controlURL,Service(),from.c_str(),to.c_str(),local_.c_str(),
-            owner_.c_str(),"UDP",nullptr,std::to_string(lease).c_str());
+        igd::Fields fields;
+        const int error=Call("AddPortMapping",igd::Key(external)+
+            "<NewInternalPort>"+std::to_string(internal)+"</NewInternalPort><NewInternalClient>"+local_+
+            "</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>"+owner_+
+            "</NewPortMappingDescription><NewLeaseDuration>"+std::to_string(lease)+"</NewLeaseDuration>",fields);
         Record(fresh?"add":"renew",external,internal,error);
         if(error==718){Disown(external);return AddResult::Conflict;}
-        const bool uncertain=error==UPNPCOMMAND_HTTP_ERROR||error==UPNPCOMMAND_INVALID_RESPONSE||
-                             error==UPNPCOMMAND_UNKNOWN_ERROR;
+        const bool uncertain=error<0;
         if(fresh&&(!error||uncertain)){
             *slot={external,internal,{}};
             // Legacy COPY has no initial pair readback. Keep its exact-label guard.
@@ -171,19 +192,31 @@ public:
         if(uncertain)return AddResult::Uncertain;
         return error?AddResult::Refused:AddResult::Ok;
     }
-    bool Remove(unsigned port) {
+    bool Remove(unsigned port,igd::Deadline end=GetTickCount64()+CleanupMs) {
         auto* own=Added(port);
         if(!own)return true;
         const auto internal=own->internal;
-        if(Inspect(port,internal,Query::Cleanup)==PortCheck::Unknown)return false;
+        if(Inspect(port,internal,Query::Cleanup,end)==PortCheck::Unknown)return false;
         if(!Added(port))return true; // Missing, disabled or replaced.
-        const int rc=UPNP_DeletePortMapping(urls_.controlURL,Service(),std::to_string(port).c_str(),"UDP",nullptr);
+        igd::Fields fields;
+        const int rc=Call("DeletePortMapping",igd::Key(port),fields,end);
         Record("delete",port,0,rc);
-        if(rc==714){Disown(port);return true;}
-        if(rc)return false;
-        // Retain ownership on a failed verification. ClearPorts must
-        // look up the current entry again on its next attempt.
-        return Inspect(port,internal,Query::Cleanup)!=PortCheck::Unknown&&!Added(port);
+        if(rc==714||(!rc&&Stopping())){Disown(port);return true;}
+        if(rc||Stopping())return false;
+        // Cancel and rollback can verify deletion and retry within the
+        // same budget. Exit never performs a post-delete lookup.
+        return Inspect(port,internal,Query::Cleanup,end)!=PortCheck::Unknown&&!Added(port);
+    }
+    bool ClearPorts(unsigned base,bool verify){
+        const auto end=GetTickCount64()+CleanupMs;
+        bool game{},control{};
+        for(unsigned i=0;i<3&&GetTickCount64()<end;++i){
+            if(!game)game=Remove(base+1,end);
+            if(!control)control=Remove(base+2,end);
+            if(!verify||(control&&game))return true;
+            if(Stopping())break;
+        }
+        return false;
     }
 };
 }

@@ -15,7 +15,7 @@ int main(int argc,char** argv) {
         using namespace native_join::internet;
         Mapping map(gateway,29100,true,true);
         if(!map.Tick(0,true))return 24;
-        if(mode.starts_with("cleanup-lost")||mode=="cleanup-refused"){
+        if(mode.starts_with("cleanup-lost")||mode=="cleanup-refused"||mode=="cleanup-finite-refused"){
             // The simulator checks rollback even if the Add was applied.
             return map.Get().state==State::Refused&&!map.Get().port&&map.Release()?0:25;
         }
@@ -24,7 +24,11 @@ int main(int argc,char** argv) {
             for(unsigned p:{29101u,29102u})
                 if(gateway.Readback(p,p)!=PortCheck::Match)return 27;
         }
-        if(mode=="cleanup-exit"||mode=="cleanup-immediate"){
+        if(mode=="cleanup-lease"){
+            if(map.Get().lease!=600||map.Tick(299999,true)||!map.Tick(300000,true)||
+               map.Get().state!=State::Ready||map.Get().lease!=600)return 31;
+        }
+        if(mode.starts_with("cleanup-exit")||mode=="cleanup-immediate"||mode=="cleanup-lease"){
             worker.request_stop();
             return 0; // Exercise the worker's destructor path while stopped.
         }
