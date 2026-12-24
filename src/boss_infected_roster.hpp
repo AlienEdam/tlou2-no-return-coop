@@ -20,7 +20,9 @@ inline Id ScriptHealth(boss_schedule::State& s,Book& roster,const nr_enemy::Key&
     if((!main&&id!=boss_rooms::Detached)||!s.local.phase)return original;
     auto& track=main?s.main:s.detached;
     const bool effect=op==bs::OfferHealth&&a[5]==bs::LocalEffect;
-    if(effect&&main)s.local.phase=2;
+    // Only the host can declare the end of sharing. The guest can enter
+    // the local reset during a gap, even when it makes no health write.
+    if(s.host&&effect&&main)s.local.phase=2;
     if(op==bs::OfferHealth){track.offered=0;track.sampling=track.localEffect=false;}
     if(!s.healthPairs||!s.Ready(now)||key.run!=s.room.run||key.encounter!=s.room.encounter||
        key.id!=id||!body.generation||!body.slot)return original;
@@ -71,7 +73,7 @@ inline Id ScriptHealth(boss_schedule::State& s,Book& roster,const nr_enemy::Key&
     // Either authenticated channel can end sharing. Never let a late active
     // row cross a reset, even while the other body's row is still in flight.
     if(stamp.phase==2)s.hostPlan.phase=2;
-    const auto phase=(std::max)(s.local.phase,s.hostPlan.phase);
+    const auto phase=s.hostPlan.phase;
     const bool valid=stamp.phase==phase&&stamp.sequence&&
         (phase>track.phase||(phase==track.phase&&stamp.sequence>=track.applied));
     // The main body's HP falls across successive attacks during the split.
@@ -82,15 +84,18 @@ inline Id ScriptHealth(boss_schedule::State& s,Book& roster,const nr_enemy::Key&
         if(phase==2)return 0;
         if(main)return bs::Wait; // Do not reset a paired main on a prediction.
         if(covered&&source!=track.callbackHp)return 1;
-        return original?original:bs::Wait;
+        return original;
     }
     if(op==bs::OfferHealth){
+        if(effect&&main&&phase==2)s.local.phase=2;
         if(effect&&!main){
             track.callbackHp=source;
             if(phase==2)return bs::AlreadyApplied;
         }
         if(!valid||p.serial<=track.serial){
-            if(effect&&(covered||(main&&track.phase==2)))return bs::AlreadyApplied;
+            // The inactive action can also run independently of the attack.
+            // Skip a predicted reset without marking any host step as taken.
+            if(effect&&(covered||(main&&(phase!=2||track.phase==2))))return bs::AlreadyApplied;
             return 0;
         }
         // Catch up an earlier hit before *both* original scaled comparisons.

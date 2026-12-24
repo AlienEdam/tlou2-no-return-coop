@@ -220,7 +220,7 @@ inline void SetSeat(const bi::Room& room){
         s.hostPlan=s.local;
     });
 }
-struct Loss {unsigned maximum{},hp{},hit{},oldMax{};bool currentFirst{},pollFirst{};};
+struct Loss {unsigned maximum{},hp{},hit{},oldMax{};bool currentFirst{},pollFirst{},activeMain{};};
 inline void Replay(Draw data,bool reverse,Loss loss={}){
     const auto id=data.id;
     const auto* role=bi::ExactRole(data.sub,id);
@@ -261,7 +261,7 @@ inline void Replay(Draw data,bool reverse,Loss loss={}){
         bs::State hs{},gs{};
         hs.Link(host,15000,false);gs.Link(guest,15000,false);
         hs.healthPairs=gs.healthPairs=true;hs.peerAt=gs.peerAt=1200;
-        const unsigned phase=id==br::Main?2u:1u;
+        const unsigned phase=id==br::Main&&!loss.activeMain?2u:1u;
         hs.local.phase=gs.local.phase=gs.hostPlan.phase=phase;
         Id tick=1500;
         const auto call=[&](bs::State& s,bs::Operation op,Id param,Id value,bool replacement=false){
@@ -271,6 +271,35 @@ inline void Replay(Draw data,bool reverse,Loss loss={}){
             return bi::ScriptHealth(s,*scene.roster,key,{scene.handle,scene.generation+unsigned(replacement)},args,tick);
         };
         const auto bits=[](unsigned n){return Id(std::bit_cast<std::uint32_t>(float(n)));};
+        if(loss.activeMain){
+            // Only the main is enrolled. Its first observation was sampled
+            // at 1005, sent at 1010 and received at 1011.
+            tick=2506;
+            Check(call(gs,bs::Share,0,0)==bs::Wait&&
+                  call(gs,bs::OfferHealth,bs::LocalEffect,0)==bs::AlreadyApplied&&
+                  !gs.main.applied&&!gs.main.serial&&gs.local.phase==1,"paired main defers a local reset at 1500 ms");
+            auto gap=gs;
+            ++tick;
+            Check(!call(gap,bs::Share,0,0)&&!call(gap,bs::OfferHealth,bs::LocalEffect,0)&&
+                  !gap.main.applied&&!gap.main.serial,"expired observation permits stock without consuming a step");
+            tick=2513;
+            Check(call(hs,bs::OfferHealth,bs::FightUpdate,0)&&
+                  !call(hs,bs::TakeHealth,bits(loss.maximum),bits(loss.hp)),"host still sharing after guest cutoff");
+            send(a,b,host,2520);tick=2522;
+            for(auto* seat:{&gs,&gap}){
+                const auto priorMax=seat==&gap?loss.oldMax:loss.maximum;
+                Check(call(*seat,bs::OfferHealth,bs::FightUpdate,0)==loss.maximum&&
+                      call(*seat,bs::TakeHealth,bits(priorMax),bits(500))==loss.hp&&
+                      seat->main.applied==1&&!call(*seat,bs::OfferHealth,bs::FightUpdate,0),
+                      "first fresh page restores current and maximum once");
+            }
+            a.reading.health=float(loss.hp-20);a.Poll(2600);
+            send(a,b,host,2630);tick=2632;
+            Check(call(gap,bs::OfferHealth,bs::LocalEffect,0)==loss.maximum&&
+                  call(gap,bs::TakeHealth,bits(loss.maximum),bits(loss.hp))==loss.hp-20&&
+                  gap.main.applied==1&&gap.hostPlan.phase==1,"same-step main wound wins during a local reset");
+            return;
+        }
         const auto source=id==br::Main?0:bits(950-loss.hit);
         Check(!call(hs,bs::OfferHealth,1,source),"host runs original");
         Check(!call(gs,bs::OfferHealth,0,0),"missing delivery stays local");
@@ -351,11 +380,12 @@ inline void Replay(Draw data,bool reverse,Loss loss={}){
         predict(pending,next,after);
         Check(pending.detached.applied==1,"no guest step between the two hits");
         Check(check(retired,bs::OfferHealth,0,0)==loss.maximum,"offer before reset");
-        auto reset=retired;reset.hostPlan.phase=2;retired.local.phase=2;
-        for(auto* ended:{&reset,&retired}){
-            Check(!check(*ended,bs::TakeHealth,bits(370),bits(290))&&!check(*ended,bs::OfferHealth,0,0),
-                  "both reset orders preserve 290/370");
-        }
+        auto reset=retired;reset.hostPlan.phase=2;
+        Check(!check(reset,bs::TakeHealth,bits(370),bits(290))&&!check(reset,bs::OfferHealth,0,0),
+              "host reset preserves 290/370");
+        retired.local.phase=2;
+        Check(check(retired,bs::TakeHealth,bits(370),bits(290))==loss.hp&&retired.detached.applied==1,
+              "local cutoff cannot retire an offered host row for the detached body");
         // The same life receives a later result while a take is pending.
         Check(!call(hs,bs::OfferHealth,1,next)&&call(hs,bs::PublishHealth,after,after),"second host result");
         send(a,b,host,1720);tick=1730;
@@ -450,6 +480,11 @@ inline void Run(){
     std::puts("PASS r807 signed Rat King current and maximum, 27 shared losses and reset, both arrival orders, replacement and retry");
     std::puts("PASS r807 ordered Rat King steps, host-only and equal hits, late fallback, duplicates, reordering and reset");
     std::puts("PASS r807 host health overrides predictions, same-step wounds, both cutoff channels and inactive snapshots");
+    for(bool reverse:{false,true}){
+        Replay({br::Rat,br::Main,16786,9234},reverse,{1900,480,0,1900,false,false,true});
+        Replay({br::Rat,br::Main,16786,9234},reverse,{1900,930,0,1000,false,false,true});
+    }
+    std::puts("PASS r807 independent main and detached health through local cutoffs and 1500/1501 ms roster gaps");
     for(bool reverse:{false,true}){
         for(auto d:observed)Replay(d,reverse);
         for(unsigned slot=9;slot<bs::Slots;++slot)Replay({br::Court,bs::Member(br::Court,slot),101,201},reverse);

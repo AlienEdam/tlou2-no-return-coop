@@ -380,6 +380,51 @@ def rat_corrections(action):
     print("PASS Rat King 350/368 wound correction and 18 pending results across both scaled cutoffs")
 
 
+def rat_main_only(action):
+    attack, reset, main_bar, update = map(action, (16, 17, 45, 47))
+
+    class MainOnly(Rat):
+        def call(self, name, args):
+            if name == sid("event-arg-symbol"):
+                return self.detached
+            if name == sid("send-event") and args[0] == sid("nr-scripted-boss") and args[2] == 7:
+                body, stock = args[3:5]
+                self.queries.append(body)
+                if body == self.main:
+                    assert not stock
+                    return 3 if self.paired else 0
+            return super().call(name, args)
+
+    # The detached actor gives only the original local decision. Check that
+    # the main still gets a say at either side of the scaled cutoff.
+    for scale in (1, 2, 8):
+        for initial in (480, 500, 950):
+            for hit in (20, 40):
+                for offset in (-1, 0, 1):
+                    for paired in (True, False):
+                        g = MainOnly(scale, 400*scale, 20*scale-offset)
+                        g.paired = paired
+                        g.lives[g.main][1] = initial*scale
+                        g.lives[g.detached][1] = 300*scale + offset
+                        g.run(attack, 0)
+                        assert g.queries == [g.detached] + ([g.main] if offset <= 0 else [])
+                        assert len(g.transitions) == int(not paired and offset <= 0)
+                        if g.transitions:
+                            g.run(reset, 0)
+                        assert len(g.writes) == int(bool(g.transitions) and initial > 500)
+                        if g.writes:
+                            assert g.lives[g.main] == [1000*scale, 500*scale]
+                        g.paired = True
+                        g.received[g.main] = [1900*scale, (initial-hit)*scale]
+                        before = len(g.writes)
+                        for _ in range(4):
+                            g.run(update, 0)
+                            g.run(main_bar, 0)
+                            assert g.lives[g.main] == g.received[g.main] and len(g.writes) == before+1
+                            assert list(g.bars.values()) == [(initial-hit)/1900]
+    print("PASS Rat King 54 main-only cutoffs and 54 gap controls, first update restores both health values")
+
+
 def run(folder):
     def action(index):
         return program(next(folder.glob(f"*-{index}.bin")))
@@ -388,6 +433,7 @@ def run(folder):
     combat(action)
     rat_health(action)
     rat_corrections(action)
+    rat_main_only(action)
     for local in range(6):
         for host in range(6):
             c = Fight(COURT, local, host)
