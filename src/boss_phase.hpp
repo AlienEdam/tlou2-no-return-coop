@@ -82,7 +82,10 @@ class Gate {
         r_={};first_={};second_={};pending_=0;total_=0;priorCarried_={};
     }
     void Bind(Attempt key,Bodies b){
-        if(key!=r_.key){Clear();r_.key=key;}
+        if(key!=r_.key){
+            const bool fresh=r_.key.room==key.room&&(r_.factor>1||r_.needsSetup);
+            Clear();r_.key=key;r_.needsSetup=fresh;
+        }
         if((first_&&b.main&&first_!=b.main)||(second_&&b.carried&&second_!=b.carried)){
             // Wait for fresh setup on a replacement even if the settings
             // lease has expired. Its setup chooses its own multiplier.
@@ -126,29 +129,30 @@ public:
         if(!split&&key.room!=Garage.room)return 0;
         const bool setup=step==Step::Total||step==Step::Main||step==Step::Carried;
         if(!key){
-            const bool scaled=r_.key.room==key.room&&(r_.factor>1||r_.needsSetup);
-            if(!scaled){
+            const bool here=r_.key.room==key.room;
+            if(here&&departed&&departed==r_.key.ticket&&(r_.factor||r_.needsSetup)){
+                // Finish this opening, including any outstanding setter and
+                // readback. Bind retires the total and factor together on
+                // replacement. A fresh local opening then starts at stock.
+                key=r_.key;setting=1;
+            }else if(here&&(r_.factor>1||r_.needsSetup)){
+                return step==Step::Total?1:Block("unconfirmed departure");
+            }else{
                 if(step==Step::Claim&&pending_&&r_.key.room!=key.room)return Block("room changed before dispatch");
                 if(setup)return step==Step::Carried?0:1;
                 return setting==1&&(step==Step::Poll||step==Step::Compare||step==Step::Claim);
             }
-            // Only the completed unpair of this very attempt may keep the
-            // local fight. A gap in the settings or a new join is not proof.
-            // The total is a multiplier, unlike the two skippable setters.
-            if(step==Step::Total)return departed&&departed==r_.key.ticket&&
-                r_.main.verified&&b.main==r_.main.life?r_.factor:1;
-            if(!departed||departed!=r_.key.ticket)return Block("unconfirmed departure");
-            key=r_.key;
         }
         if(step==Step::Claim&&pending_&&r_.key!=key)return Block("attempt changed before dispatch");
         Bind(key,b);
-        if(departed){
-            if(setup)return 0;
-            if(!r_.main.verified||(split&&!r_.carried.verified))return Block("unverified local fight");
-            r_.local=true;
-        }
+        if(departed)r_.local=true;
         if(setup){
             if(a.size()!=3)return 0;
+            // Courthouse A15 owns the choice. A16 can only spend that
+            // body's computed total, never choose a new factor or scale it again.
+            if(!split&&step==Step::Main&&(!total_||a[1]!=total_||a[2]!=total_))
+                return Block("missing or changed setup total");
+            if(departed&&step==Step::Carried&&!r_.factor)return Block("missing main setup");
             if(!r_.factor)r_.factor=a[0]==4&&setting>=1&&setting<=8?setting:1;
             r_.needsSetup=false;
             const unsigned f=r_.factor;
@@ -158,9 +162,11 @@ public:
             }
             const bool carried=step==Step::Carried;
             if(carried&&f==1)return 0;
-            const Life life=carried?b.carried:b.main;
+            // A single missed lookup in A16 cannot erase the A15 identity.
+            // Readback and both clamps still require a fresh matching body.
+            const Life life=carried?b.carried:first_;
             auto& h=carried?r_.carried:r_.main;
-            if(f>1&&life&&h.life==life&&h.maximum)return 0; // never heal a repeat
+            if(f>1&&h.maximum)return 0; // a missed lookup must not repeat a write
             if(carried){
                 const float maximum=Real(a[1]),hp=Real(a[2]);
                 if(!life||!Valid(maximum*f)||!Valid(hp)||maximum<1||hp<=0||hp>maximum)return 0;
@@ -174,7 +180,7 @@ public:
                 h={life,Id(maximum*f),scaled?scaled:1};
             }else{
                 const unsigned scale=split?f:1; // garage total already includes f
-                if(!a[2]||a[2]>a[1]||a[1]>0x7fffffffU/scale||(!split&&a[1]!=total_))return 1;
+                if(!a[2]||a[2]>a[1]||a[1]>0x7fffffffU/scale)return 1;
                 h={life,a[1]*scale,a[2]*scale};
             }
             return carried||split?f:1;

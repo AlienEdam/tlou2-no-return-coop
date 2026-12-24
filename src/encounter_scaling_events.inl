@@ -96,7 +96,10 @@ unsigned PhaseEvent(std::span<const std::uint64_t> a,std::uint64_t now){
         const bool pending=nj::shared.leavePending||nj::shared.resetPending;
         // Flow::End advances the ticket once. A new join advances it again.
         // The network worker may already have replaced both session boots.
-        if(!pending&&!flow.Paired()&&flow.EndedStage()==nj::Stage::Joined&&
+        // Once End has advanced this exact ticket, the one-shot opening
+        // actions can finish even while transport cleanup is pending.
+        // Repeating checks and dispatch still wait for reset completion.
+        if((!pending||step<=Step::Released)&&!flow.Paired()&&flow.EndedStage()==nj::Stage::Joined&&
            (flow.State()==nj::Stage::Solo||flow.State()==nj::Stage::Failed)&&flow.Attempt())
             departed=flow.Attempt()-1;
         if(pending||!flow.Paired()||key.ticket!=flow.Attempt())key.ticket=0;

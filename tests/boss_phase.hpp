@@ -273,7 +273,9 @@ inline void Departures(){
     }
     Check(cases==8,"two seats, two factors and two rooms");
     Fixture pending;pending.Main();pending.Carried(false);pending.Listen();pending.Release();pending.Leave();
-    Check(!pending.Split(799,1400),"unverified fight is not carried over");
+    Check(!pending.Split(799,1400),"departure alone cannot verify a missed reading");
+    Check(pending.Compare(799,1400,Sid("setup-split"),Sid("wait-enable"),2080,1400)==2&&
+          pending.Event(Step::Claim)&&!pending.Split(799,1400),"same-life recovery after departure still splits once");
     Fixture gap;gap.Setup();gap.Leave();gap.departed=0;
     Check(!gap.Split(799,1400),"an unbound key alone is not a confirmed departure");
     Fixture later;later.Setup();later.Leave();++later.departed;
@@ -295,5 +297,73 @@ inline void Departures(){
           "a briefly unseen surviving passenger is not multiplied or released twice");
     std::puts("PASS r806 eight departures, four between clamps, local life checks, new attempts and replacement isolation");
 }
-inline void Run(){Matrix();Lifetimes();Observations();Garage();MissedReadings();Departures();}
+inline void GarageDeparture(){
+    unsigned cases{};
+    for(bool guest:{false,true})for(unsigned f:{2u,8u}){
+        Fixture start;start.key.room=bp::Garage.room;start.factor=f;
+        start.bodies={{guest?3u:1u,guest?9234u:16786u},{}};
+        const auto life=start.bodies.main;
+        const Id total=1450*f;
+        const float m=float(total),two=m*.667f,three=m*.334f;
+        const auto read=[&](Fixture& x){x.Event(Step::MainRead,{total,total,Bits(m),Bits(m)});};
+        const auto open=[&](Fixture& x){
+            x.Event(Step::Thresholds,{Bits(two),Bits(three)});
+            x.Event(Step::Released,{Sid("phase-one")});
+        };
+        // Leaving before A15 has no scaled total to carry forward.
+        auto solo=start;solo.Leave();
+        Check(solo.Event(Step::Total,{4,1450,1450})==1&&solo.Event(Step::Main,{4,1450,1450})==1,
+              "stock setup when the peer left before the calculation");
+        Check(start.Event(Step::Total,{4,1450,1450})==f,"capture the opening factor at A15");
+        auto mismatch=start;mismatch.Leave();
+        Check(!mismatch.Event(Step::Main,{4,1450,1450})&&!mismatch.Event(Step::Main,{4,total,1450})&&
+              mismatch.Event(Step::Main,{4,total,total})==1,"only the captured total can be written");
+        for(unsigned cut=0;cut<5;++cut)for(unsigned miss=0;miss<3;++miss){
+            auto x=start;
+            if(cut==0)x.Leave();
+            if(miss==1)x.bodies.main={};
+            Check(x.Event(Step::Main,{4,total,total})==1,"departure cannot cancel the matching A16 write");
+            x.bodies.main=life;
+            if(cut==1)x.Leave();
+            if(miss==2)x.bodies.main={};
+            read(x);x.bodies.main=life;
+            if(cut==2)x.Leave();
+            open(x);
+            if(cut==3)x.Leave();
+            auto first=[&](float maximum){return x.Compare(two,two,Sid("phase-one"),1,maximum);};
+            auto second=[&]{return x.Compare(three,three,Sid("phase-two"),2,m);};
+            if(miss==2){
+                for(unsigned i=0;i<64;++i)Check(!first(1450),"unscaled maximum cannot prove the write");
+            }
+            Check(!second()&&first(m)==f&&x.Event(Step::Claim)==1,"first clamp after verified setup only");
+            if(cut==4)x.Leave();
+            Check(!first(m)&&!x.Event(Step::Main,{4,total,total}),"no duplicate clamp or health restoration");
+            Check(second()==f&&x.Event(Step::Claim)==1&&!second(),"second clamp exactly once");
+            const auto& r=x.gate.Current();
+            Check(r.key==start.key&&r.factor==f&&r.local&&r.main.life==life&&r.main.maximum==total&&
+                  r.main.verified&&r.main.recovered==(miss==2)&&r.claimed==3&&
+                  r.events[0].before.tick<r.events[1].before.tick,"one opening, same body and two ordered clamps");
+            ++cases;
+        }
+        for(unsigned change=0;change<4;++change){
+            auto x=start;
+            if(change==0)++x.bodies.main.generation;
+            if(change==1){x.Leave();++x.bodies.main.slot;}
+            if(change==2){++x.key.guest;++x.key.ticket;}
+            if(change==3)++x.key.start;
+            Check(!x.Event(Step::Main,{4,total,total}),"stale A16 cannot spend a different opening's total");
+            read(x);open(x);
+            Check(!x.Compare(two,two,Sid("phase-one"),1,m)&&!x.Event(Step::Claim),"old readback cannot authorize a clamp");
+            x.factor=change==1?1u:3u;
+            const Id fresh=1450*x.factor;
+            Check(x.Event(Step::Total,{4,1450,1450})==x.factor&&x.Event(Step::Main,{4,fresh,fresh})==1,
+                  "replacement or new pairing takes a fresh total");
+            x.Event(Step::MainRead,{fresh,fresh,Bits(float(fresh)),Bits(float(fresh))});
+            Check(x.gate.Current().main.verified&&x.gate.Current().factor==x.factor,"new opening verifies independently");
+        }
+    }
+    Check(cases==60,"both seats, both factors, five departure points and two missed lookups");
+    std::puts("PASS r806 60 Courthouse departures with one setup write, matching readback and both ordered clamps");
+}
+inline void Run(){Matrix();Lifetimes();Observations();Garage();MissedReadings();Departures();GarageDeparture();}
 }
