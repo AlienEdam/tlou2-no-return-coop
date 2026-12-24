@@ -15,7 +15,7 @@ inline Life Occurrence(unsigned n){
     for(auto a:lives)if(a.sample==n)return a;
     throw std::runtime_error("missing human life");
 }
-enum class Read { Wait, Inventory, Returned, Issued, Physical, Playing, Ready };
+enum class Read { Wait, Inventory, Returned, Issued, Declined, Physical, Playing, Ready };
 struct Replay : r195_tests::Observer {
     unsigned sample;
     bool host;
@@ -51,7 +51,7 @@ struct Replay : r195_tests::Observer {
             return proof&&rule::InWindow(arrival,now);
         });
     }
-    Result Service(Waiting& h,Id now,Read state){
+    Result Service(Waiting& h,Id now,Read state,pd::Action observed={}){
         if(!Bind(h,now))return pd::RejectedStage(h);
         auto r=Request(h);
         const pd::Action action{0x50000+h.move.serial,h.move.name,{},177};
@@ -63,7 +63,7 @@ struct Replay : r195_tests::Observer {
             else if(state==Read::Wait||(expected.instance&&state==Read::Returned))
                 s.decision={rule::Branch::Wait,"unverified reach or readback"};
             else if(state==Read::Playing||expected.instance){
-                s.player=s.playing=action;s.decision={rule::Branch::A,"confirmed allocation"};
+                s.player=s.playing=observed.instance?observed:action;s.decision={rule::Branch::A,"confirmed allocation"};
             }else s.decision={rule::Branch::C,"controllers clear"};
             return s;
         },[&](pd::Action){
@@ -71,7 +71,9 @@ struct Replay : r195_tests::Observer {
                 r.refusal="copy best melee weapon unavailable";
                 return standalone::victim_roots::Submission{{},true};
             }
-            ++calls;h.nativeStartIssued=true;r.acceptedAt=now;
+            Check(standalone::melee_strike_guard::ClaimStart(&h.nativeStartIssued),"one claim per signed start");
+            ++calls;r.acceptedAt=now;
+            if(state==Read::Declined)return standalone::victim_roots::Submission{{},false};
             return standalone::victim_roots::Submission{state==Read::Issued?pd::Action{}:action,true};
         },[&]{return now;},[](const pd::StageSample&){});
     }
@@ -218,6 +220,170 @@ inline void Boundaries(){
     --player.generation;++target.instance;Check(!saved.Matches(player,target),"new target action");
     std::puts("PASS r798 inventory and readback 499/500/501 ms, identity, exact END, skipped phase, one transfer, no reissue");
 }
+inline pd::Move Proof(const pd::Move& original){
+    auto m=r195_tests::Next(original,original.name);
+    if(!m.performers)m.performers=pd::melee::NativePair{{m.name,61,171,0},{m.name,62,171,1}};
+    m.partnerRelative=standalone::paired_body::Anchor{{{1,0,0,1},{0,0,0,1}},m.phase.index,47,29261,original.serial};
+    return m;
+}
+struct WalkResult {unsigned calls;bool movedAgain,played;Id arrival;};
+inline WalkResult ProofWalk(bool opening,Id age,bool issued,bool atC){
+    Replay x(2);
+    if(!opening){
+        x.Seed(127);Waiting prior{x.Move(128),90};
+        Check(x.Service(prior,95,Read::Playing)==Result::AlreadyPlaying,"P128 confirmed before P129");
+    }
+    const auto m=x.Move(opening?127:129);
+    const auto now=100+age;
+    {
+        Waiting first{m,100};
+        Check(x.Service(first,100,Read::Inventory)==Result::Wait,"A waits for inventory");
+        ++x.pair.attackerBody;
+        Check(x.Service(first,145,issued?Read::Declined:Read::Inventory)==(issued?Result::Refused:Result::Wait)&&
+              first.copyRelocated&&x.calls==unsigned(issued),"one verified move to B before the original entry leaves");
+        if(atC){
+            ++x.pair.attackerBody;
+            if(!issued)Check(!x.Bind(first,now),"the pending first entry refuses C");
+        }
+    }
+    Waiting proof{Proof(m),now};
+    x.Service(proof,now,Read::Ready);
+    return {x.calls,atC&&x.received.pair==x.pair,x.played.lastSignedPlayback==proof.move.serial,proof.arrival};
+}
+inline void LateProof(){
+    unsigned walks{};
+    for(bool opening:{true,false})for(Id age:{115u,499u,500u,501u})
+        for(bool issued:{false,true})for(bool atC:{false,true}){
+            const auto result=ProofWalk(opening,age,issued,atC);
+            const bool eligible=!issued&&!atC&&age<=500;
+            Check(!result.movedAgain&&result.calls==unsigned(issued||eligible)&&result.played==eligible&&
+                  (atC||result.arrival==100),"proof keeps the original transfer, start and 500 ms deadline");
+            ++walks;
+        }
+    Check(walks==32,"all late proof permutations covered");
+    std::puts("PASS r798 B1 32 human opening and P129 proof walks at 115/499/500/501 ms, B/C, inventory and declined starts");
+}
+inline void ActionHistory(){
+    Replay x(2);x.Seed(128);
+    Waiting initial{x.Move(129),100};
+    Check(x.Service(initial,100,Read::Inventory)==Result::Wait,"initially no weapon");
+    ++x.pair.attackerBody;
+    Check(x.Service(initial,145,Read::Returned)==Result::Wait,"B returned an allocation, pending readback");
+    const auto returned=initial.submitted.returned;
+    Waiting proof{Proof(initial.move),215};
+    Check(x.Service(proof,215,Read::Ready)==Result::Wait&&proof.submitted.returned==returned&&
+          proof.nativeStartIssued&&proof.copyRelocated&&x.calls==1&&!x.played.lastSignedPlayback,
+          "a different allocation of the right move cannot confirm the original return");
+    Check(!x.Bind(initial,216),"the old entry cannot run after the proof takes over");
+    Waiting duplicate{proof.move,217},stale{initial.move,217};
+    Check(!x.Bind(duplicate,217)&&!x.Bind(stale,217),"duplicate proof and reordered original are refused");
+    auto repeat=proof.move;++repeat.serial;
+    Waiting again{repeat,220};
+    Check(x.Service(again,220,Read::Playing,returned)==Result::FreshPhase&&x.calls==1&&
+          again.arrival==100&&x.played.accepted==returned&&x.played.lastSignedPlayback==repeat.serial,
+          "only the exact original allocation confirms through a repeat");
+    auto advanced=r195_tests::Next(repeat,repeat.name);
+    Waiting phase{advanced,230};
+    Check(x.Service(phase,230,Read::Playing,returned)==Result::AlreadyPlaying&&phase.arrival==100&&
+          x.calls==1&&phase.copyRelocated,"a confirmed phase can be observed without issuing or crediting a new start");
+    auto end=repeat;end.ended=true;end.serial=advanced.serial+1;
+    Check(!pd::CurrentHumanEnd(x.received,x.scope,end,x.pair),"stale END cannot retire the current phase");
+    end=advanced;end.ended=true;++end.serial;
+    Check(pd::CurrentHumanEnd(x.received,x.scope,end,x.pair)&&x.played.End(x.scope,end,x.pair),"exact END accepted");
+    x.received.move=end;
+    Check(x.played.Finish(400,[]{return std::optional<pd::Action>{pd::Action{}};},
+          [](pd::Action){return false;})==Result::Natural,"native release observed");
+    auto next=x.Move(127);next.episode=next.serial=end.serial+1;
+    Waiting fresh{next,700};
+    Check(x.Service(fresh,700,Read::Inventory)==Result::Wait&&!fresh.copyRelocated&&!fresh.nativeStartIssued,
+          "the new action has its own limits");
+    ++x.pair.attackerBody;
+    Check(x.Service(fresh,1200,Read::Ready)==Result::Started&&fresh.copyRelocated&&fresh.arrival==700&&x.calls==2,
+          "a new action after release may move and start once at its own deadline");
+
+    Replay y(2);y.Seed(128);
+    Waiting original{y.Move(129),100};
+    Check(y.Service(original,110,Read::Issued)==Result::Wait,"issued start still pending");
+    auto same=original.move;++same.serial;
+    Waiting observation{same,130};
+    Check(y.Service(observation,130,Read::Ready)==Result::Wait&&y.calls==1,"repeat retains the pending issue");
+    auto delayed=Proof(original.move);++delayed.serial;
+    Waiting linked{delayed,145};
+    Check(y.Service(linked,145,Read::Ready)==Result::Wait&&linked.arrival==100&&y.calls==1,
+          "proof can name the original serial across a repeat");
+    ++y.pair.attackerBody;
+    Check(!y.Bind(linked,150),"even an unused transfer cannot follow an issued start");
+    --y.pair.attackerBody;
+    Check(y.Service(linked,601,Read::Ready)==Result::Refused&&y.calls==1,"the pending issue expires with its origin");
+    for(bool proofFirst:{false,true}){
+        Replay z(2);z.Seed(128);
+        Waiting stage{z.Move(129),100};
+        Check(z.Service(stage,100,Read::Inventory)==Result::Wait,"unspent action");
+        auto follow=proofFirst?Proof(stage.move):r195_tests::Next(stage.move,stage.move.name);
+        ++z.pair.attackerBody;
+        Waiting moved{follow,599};
+        Check(z.Service(moved,599,Read::Inventory)==Result::Wait&&moved.arrival==100&&moved.copyRelocated,
+              "first transfer may occur on late proof or a same-action phase");
+        Check(!z.Bind(stage,599),"older queued observation cannot reuse the transfer");
+        auto tail=r195_tests::Next(follow,follow.name);
+        Waiting last{tail,600};
+        ++z.pair.attackerBody;
+        Check(!z.Bind(last,600)&&z.received.move==follow,"later phase refuses a second transfer");
+        --z.pair.attackerBody;
+        Check(z.Service(last,600,Read::Ready)==Result::FreshPhase&&z.calls==1&&last.arrival==100,
+              "first start still allowed on the verified copy at 500 ms");
+    }
+    Replay overlap(2);overlap.Seed(127);
+    Waiting older{overlap.Move(128),100},later{overlap.Move(129),110};
+    Check(overlap.Bind(older)&&overlap.Bind(later,110),"two different actions can wait together");
+    ++overlap.pair.attackerBody;
+    Check(overlap.Bind(later,120),"P129 moved to B");
+    const auto b=overlap.pair;
+    ++overlap.pair.attackerBody;
+    Waiting late{Proof(later.move),140};
+    Check(overlap.Bind(older,130)&&overlap.received.pair==b&&!overlap.Bind(late,140),
+          "an older queued move to C cannot change P129's binding behind its back");
+    Replay updated(2);updated.Seed(128);
+    auto anchored=updated.Move(129);
+    anchored.partnerRelative=Proof(anchored).partnerRelative;
+    anchored.partnerRelative->firstPhase=anchored.phase.index;anchored.partnerRelative->proofOf=0;
+    Waiting issued{anchored,100};
+    Check(updated.Service(issued,110,Read::Declined)==Result::Refused,"declined on the first signed tracks");
+    auto changed=r195_tests::Next(anchored,anchored.name);
+    ++changed.performers->infected.clip;++changed.partnerRelative->firstPhase;
+    Waiting changedTrack{changed,150};
+    Check(updated.Service(changedTrack,150,Read::Ready)==Result::Wait&&updated.calls==1&&changedTrack.arrival==100,
+          "a victim track update leaves the same player generation's issue spent");
+    std::puts("PASS r798 B1 duplicate and reordered receipts, returned allocation, same-action phases, stale END and fresh release");
+}
+inline void ProofIdentity(){
+    for(unsigned change=0;change<10;++change){
+        Replay x(2);x.Seed(128);Waiting original{x.Move(129),100};
+        Check(x.Service(original,100,Read::Inventory)==Result::Wait,"bound human action");
+        auto proof=Proof(original.move);
+        const auto pair=x.pair;
+        switch(change){
+        case 0:++x.pair.defenderBody;break;
+        case 1:++x.pair.defender.handle.generation;break;
+        case 2:++x.pair.attacker.handle.generation;break;
+        case 3:++x.pair.enemy.book;break;
+        case 4:++proof.phase.root;break;
+        case 5:++proof.performers->player.generation;break;
+        case 6:++proof.performers->infected.clip;break;
+        case 7:--proof.partnerRelative->proofOf;break;
+        case 8:proof.performers->player.role=1;proof.performers->infected.role=0;break;
+        case 9:x.host=false;break;
+        }
+        Waiting bad{proof,145};
+        Check(!x.Bind(bad,145)&&x.received.move==original.move&&x.received.pair==pair&&!x.calls,
+              "changed target, identity, owner, role, root or proof cannot take over an action");
+        x.pair=pair;x.host=true;
+        Waiting good{Proof(original.move),150};
+        Check(x.Service(good,150,Read::Ready)==Result::FreshPhase&&x.calls==1&&good.arrival==100,
+              "a rejected proof cannot spend a valid action");
+    }
+    std::puts("PASS r798 B1 late proof verifies the original life, generation, seat, roles, tracks, root and serial");
+}
 inline void Priority(){
     Replay x(2);const auto a=x.Move(129),b=x.Move(130);
     const standalone::guest_combat::Actor physical{{0x9000,11},30};
@@ -256,5 +422,5 @@ inline void Priority(){
     }
     std::puts("PASS r798 exact human comparison, phase continuation, tie, unknown order, action and actor turnover");
 }
-inline void Run(){Cases();Boundaries();Priority();}
+inline void Run(){Cases();Boundaries();LateProof();ActionHistory();ProofIdentity();Priority();}
 }

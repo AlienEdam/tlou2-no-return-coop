@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "finisher_draw_guard.hpp"
 #include "paired_corpse_trace.hpp"
 #include "grapple_rescue_selection.hpp"
@@ -2348,6 +2349,7 @@ inline const char* FinisherLifeResult(std::optional<bool> before,std::optional<b
     return *after?"became dead during submit":"alive before and after submit";
 }
 #include "signed_stage_native.inl"
+struct HumanStageAction;
 struct Waiting {
     Move move;Id arrival;bool missingParticipants{};const char* reason{};Action preceding{};Id unpairedPlayerMove{};
     bool checkedImpact{};ReturnedDodge returnedDodge{};const char* targetDetail{};melee_query::Reading infectedAtRefusal{};
@@ -2371,6 +2373,7 @@ struct Waiting {
     Id releaseObservedWire{};
     const char* countedWait{};
     bool copyRelocated{};
+    std::shared_ptr<HumanStageAction> humanAction{};
 };
 #include "signed_stage_playback.inl"
 // The opening may have played with only the player attached. Keep the ordered

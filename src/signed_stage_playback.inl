@@ -4,7 +4,31 @@ inline bool SignedSuccessor(const Move& previous,const Move& next){
         previous.phase.index!=UINT32_MAX&&next.phase.index==previous.phase.index+1&&next.phase.previous==previous.name&&
         melee::SameVictimEpisode(previous,next);
 }
-struct ReceivedStage {Id scope{};Move move{};Pair pair{};Id arrival{};bool human{};};
+// The last receipt outlives its queue entry. A newer observation of the same
+// action takes over service, including any exact allocation still awaiting readback.
+struct HumanStageAction {
+    Id origin{},current{};
+    bool host{},relocated{},issued{},confirmed{};
+    Waiting::Controllers controllers{};
+    FlinchRoot submitted{};
+    StageBranch path{};
+    Action parent{};
+    paired_body::Correction placement{};
+    void Remember(const Waiting& h){
+        relocated|=h.copyRelocated;issued|=h.nativeStartIssued;
+        controllers=h.controllers;submitted=h.submitted;path=h.submittedAs;parent=h.nativeParent;
+        if(h.move.partnerRelative)placement=h.trace.placement;
+    }
+    void Resume(Waiting& h)const{
+        h.copyRelocated|=relocated;h.nativeStartIssued|=issued;
+        h.controllers=controllers;h.submitted=submitted;h.submittedAs=confirmed?StageBranch::A:path;h.nativeParent=parent;
+        h.trace.placement=placement;
+    }
+};
+struct ReceivedStage {
+    Id scope{};Move move{};Pair pair{};Id arrival{};bool human{};
+    std::shared_ptr<HumanStageAction> action{};
+};
 inline ReceivedStage receivedStage,unplayedStage;
 inline bool CurrentHumanEnd(const ReceivedStage& receipt,Id scope,const Move& end,const Pair& pair){
     const auto& m=receipt.move;
@@ -136,9 +160,18 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
              why==ChangedAttackerBody,obs::Tag(trace.expectedBody),obs::Tag(trace.resolvedBody),trace.expectedGeneration,trace.resolvedGeneration});
         return false;
     };
-    const bool repeat=r.humanTarget&&!h.binding.scope&&receivedEpisode&&!received.move.ended&&
-        first.serial>received.move.serial&&(melee::SameSignedMove(received.move,first)||melee::RedundantSample(received.move,first))&&
-        first.partnerRelative==received.move.partnerRelative;
+    const bool later=r.humanTarget&&!h.binding.scope&&receivedEpisode&&!received.move.ended&&first.serial>received.move.serial;
+    const bool repeat=later&&first.partnerRelative==received.move.partnerRelative&&
+        (melee::SameSignedMove(received.move,first)||melee::RedundantSample(received.move,first));
+    const bool proof=later&&first.partnerRelative&&first.partnerRelative->proofOf&&
+        first.partnerRelative!=received.move.partnerRelative;
+    // An updated victim track can be signed while the owner still has the
+    // same player action. Only a distinct player generation proves a new one
+    // on a self-edge. A named proof must also agree with any known tracks.
+    const auto& tracks=received.move.performers;
+    const bool advance=later&&SignedSuccessor(received.move,first)&&melee::SameAction(received.move,first)&&
+        (!tracks||!first.performers||tracks->player.generation==first.performers->player.generation);
+    const auto* inherited=(repeat||advance)?received.action.get():nullptr;
     const char* relocation=nullptr;
     const auto samePair=[&](const Pair& expected){
         const auto* why=PairChange(expected,r.pair);
@@ -185,10 +218,11 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
             melee::ValidPlayerMelee(first)&&!melee::EnemyDirectedDodge(first.name)&&
             !melee::RecordedInfectedReaction(first.name)&&!PresentationFinisher(first)&&
             !h.trace.placement.issued&&!h.trace.placement.verified&&expected.defenderBody==r.pair.defenderBody;
-        const bool humanEdge=r.humanTarget&&r.unified&&r.nativePlayerAttack&&!repeat&&!h.observeOnly&&
+        const bool humanEdge=r.humanTarget&&r.unified&&r.nativePlayerAttack&&!h.observeOnly&&
+            (!inherited||(!inherited->issued&&!inherited->submitted.returned.instance&&!inherited->placement.issued&&!inherited->placement.verified))&&
             !h.trace.placement.issued&&!h.trace.placement.verified&&expected.defenderBody==r.pair.defenderBody&&
             ((h.binding.scope==r.scope&&h.binding.first.serial&&(!first.phase.index||trace.receivedPredecessorSerial))||
-             (!h.binding.scope&&((receivedEpisode&&SignedSuccessor(received.move,first))||
+             (!h.binding.scope&&(inherited||(receivedEpisode&&SignedSuccessor(received.move,first))||
                 (!receivedEpisode&&sameEpisode&&play.lastSignedPlayback==play.last.serial&&SignedSuccessor(play.last,first)))));
         if(why==ChangedAttackerBody&&expected.attackerBody&&expected.defenderBody&&r.pair.attackerBody&&r.pair.defenderBody&&
            !h.nativeStartIssued&&!h.submitted.returned.instance&&!h.returnedDodge.action.instance&&
@@ -201,6 +235,12 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
     if(sameScope&&h.binding.scope==r.scope&&play.lastSignedPlayback>r.move.serial)return fail(ConfirmedSuccessor);
     if(r.humanTarget){
         const auto& p=r.pair;
+        if(h.humanAction&&h.humanAction->current!=first.serial)return fail("newer receipt owns this human action");
+        if(inherited&&inherited->host!=r.link.host)return fail("human action changed seats");
+        if(proof&&(!advance||!inherited||!first.performers||(tracks&&tracks!=first.performers)||
+           first.partnerRelative->firstPhase!=first.phase.index||
+           (first.partnerRelative->proofOf!=received.move.serial&&first.partnerRelative->proofOf!=inherited->origin)))
+            return fail("late human proof changed the original signed action");
         if(!melee::ValidPlayerMelee(first)||InfectedFirst(first)||!p.attacker.id||!p.defender.id||
            !p.attacker.handle.slot||!p.defender.handle.slot||!p.attacker.handle.generation||!p.defender.handle.generation||
            p.attacker.id==p.defender.id||p.attacker.handle.slot==p.defender.handle.slot||
@@ -253,7 +293,7 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
             return fail("signed receipt is out of order");
         if(receivedEpisode&&!samePair(received.pair))return false;
         if(first.phase.index||receivedEpisode||(sameEpisode&&play.last.serial)){
-            if(repeat){
+            if(repeat||inherited){
                 if(!received.arrival)return fail("missing original human receipt time");
                 arrival=(std::min)(arrival,received.arrival);
                 trace.receivedPredecessorSerial=received.move.serial;
@@ -279,7 +319,7 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
             opensPlacement=first.phase.index==anchor.firstPhase&&
                 !(receivedEpisode&&received.move.partnerRelative==first.partnerRelative);
             if(opensPlacement&&anchor.proofOf){
-                if(!receivedEpisode||received.move.serial!=anchor.proofOf||received.move.name!=first.name||
+                if(!receivedEpisode||(received.move.serial!=anchor.proofOf&&!(inherited&&inherited->origin==anchor.proofOf))||received.move.name!=first.name||
                    !received.arrival||!samePair(received.pair))
                     return fail("late body proof lacks the original bound stage receipt");
                 arrival=(std::min)(arrival,received.arrival);
@@ -293,20 +333,35 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
         // partner in seat 1. StageActors still arbitrates P1's physical fight.
         const bool movedCopy=relocation==ChangedAttackerBody;
         const auto live=[&]{
-            if constexpr(std::is_same_v<Verify,std::nullptr_t>)return VerifyStageRelocation(r,arrival,h.controllers);
+            if constexpr(std::is_same_v<Verify,std::nullptr_t>)return VerifyStageRelocation(r,arrival,inherited?inherited->controllers:h.controllers);
             else return verify(r,arrival);
         };
-        if((movedCopy&&h.copyRelocated)||!live())return fail(relocation);
+        if((movedCopy&&(h.copyRelocated||(inherited&&inherited->relocated)))||!live())return fail(relocation);
         if(movedCopy)h.copyRelocated=true;
         if(sameEpisode)play.pair=r.pair;
-        if(receivedEpisode&&(OnlyDefenderMoved(received.pair,r.pair)||
+        // An older, still waiting action must not change the newer one's saved copy.
+        if(receivedEpisode&&(!r.humanTarget||!h.binding.scope||h.humanAction==received.action)&&
+           (OnlyDefenderMoved(received.pair,r.pair)||
            (relocation==ChangedAttackerBody&&PairChange(received.pair,r.pair)==ChangedAttackerBody)))received.pair=r.pair;
         if(h.returnedDodge.action.instance)h.returnedDodge.pair.defenderBody=r.pair.defenderBody;
     }
+    if(r.humanTarget){
+        if(!h.binding.scope){
+            if(inherited){
+                h.humanAction=received.action;
+                inherited->Resume(h);
+            }else{
+                h.humanAction=std::make_shared<HumanStageAction>();
+                h.humanAction->origin=first.serial;h.humanAction->host=r.link.host;
+            }
+            h.humanAction->current=first.serial;
+            h.observeOnly|=repeat&&(!inherited||inherited->issued||inherited->submitted.returned.instance);
+        }
+        if(h.humanAction)h.humanAction->relocated|=h.copyRelocated;
+    }
     h.arrival=arrival;h.opensPlacement=opensPlacement;h.binding={r.scope,r.pair,first,arrival,r.humanTarget,r.link.host};
-    h.observeOnly|=repeat;
     // A coalesced waiting entry can receive a newer tail while retaining its original edge and clock.
-    if(!haveReceipt||r.move.serial>received.move.serial)received={r.scope,r.move,r.pair,h.arrival,r.humanTarget};
+    if(!haveReceipt||r.move.serial>received.move.serial)received={r.scope,r.move,r.pair,h.arrival,r.humanTarget,h.humanAction};
     const bool leftEpisode=sameScope&&first.episode>play.episode&&play.signedEvasionAt;
     const bool leftEvasion=sameEpisode&&((!first.witnessedPair&&first.name==melee::DodgeBackCounter)||
         (melee::EnemyDirectedDodge(play.last.name)&&!melee::EnemyDirectedDodge(first.name)));
@@ -482,6 +537,11 @@ template<class Sample,class Submit,class Clock,class EndPrior,class Commit=declt
 inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Submit submit,Clock clock,EndPrior endPrior,
                               Commit commit=CommitStageCopy){
     const auto& move=r.move;
+    // Save the claim even when stock declines and the waiting entry is consumed.
+    struct SaveAction {
+        Waiting& entry;
+        ~SaveAction(){if(entry.humanAction)entry.humanAction->Remember(entry);}
+    } save{h};
     freeze::Span stage(freeze::Op::Stage,{move.spawner,move.ordinal,move.episode,move.phase.index,move.serial});
     const auto terminal=[&](signed_stage::Decision d,const char* fate,Result result){
         RecordStage(h,d,clock(),fate);
@@ -596,6 +656,7 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     // From this point the stage has started. No selector, wait, refusal or
     // deadline check can undo this acceptance after the seat-one write.
     const auto result=AcceptSignedStage(play,r,s,h.submittedAs,now,h.submitted);
+    if(h.humanAction)h.humanAction->confirmed=true;
     RetirePairedOrigin(r,s,priorOrigin);
     if(r.placement&&r.opensPlacement&&!r.confirmInPlace&&(!startedInOwnerFrame||r.usedContactFrames))commit(r,s);
     if(PresentationFinisher(r.move)&&r.pair.attackerBody&&r.pair.defenderBody){
