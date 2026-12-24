@@ -202,11 +202,10 @@ def exit_case(build, root, kind):
         assert bool(r["windowMessages"]) == (kind == "cancelled")
         assert "outside stop possible" in r["observations"]
     if kind == "close":
-        assert len(list(folder.glob("NoReturnCoop.freeze.*.exit.bin"))) == 15
+        assert len(list(folder.glob("NoReturnCoop.freeze.*.exit.bin"))) == 19
         assert all(p.exists() for p in (live, protected, helper))
-        assert (folder / "NoReturnCoop.freeze.4294967280.15.exit.bin").exists()
-        assert not (folder / "NoReturnCoop.freeze.4294967280.2.exit.bin").exists()
-        assert not (folder / "NoReturnCoop.freeze.4294967280.4.exit.bin").exists()
+        # Players delete recordings themselves. An ended launch stays too.
+        assert all((folder / f"NoReturnCoop.freeze.4294967280.{n}.exit.bin").exists() for n in range(1, 16))
         assert (folder / "unrelated.exit.bin").read_bytes() == b"private"
     if kind == "unhandled":
         assert not r["outsidePossible"] and r["observations"] == "Windows fault or crash exit code"
