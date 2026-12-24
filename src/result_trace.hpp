@@ -38,11 +38,11 @@ struct Row {
 template<unsigned N> struct Lane {
     std::atomic<Word> issued{},missed{};
     std::array<Row,N> rows{};
-    void Add(Word serial,const char* name,std::initializer_list<Word> values){
+    void Add(Word traceOrder,const char* name,std::initializer_list<Word> values){
         constexpr Word busy=Word{1}<<63;
         auto& row=rows[issued.fetch_add(1)%N];
         auto old=row.order.load();
-        if(old>=serial||!row.order.compare_exchange_strong(old,serial|busy)){++missed;return;}
+        if(old>=traceOrder||!row.order.compare_exchange_strong(old,traceOrder|busy)){++missed;return;}
         row.tick=GetTickCount64();
         row.thread=GetCurrentThreadId();
         unsigned i{};
@@ -53,7 +53,7 @@ template<unsigned N> struct Lane {
             if(row.size==std::size(row.data)){++missed;break;}
             row.data[row.size++]=value;
         }
-        row.order.store(serial,std::memory_order_release);
+        row.order.store(traceOrder,std::memory_order_release);
     }
 };
 struct Book {
