@@ -114,7 +114,11 @@ inline void Run(){
             wave[i].us=frame;
             standalone::human_layers::tracing.Set(old);
         }
+        // Exercise all 600,000 encodes over successive bounded files. The
+        // single-file cap and exact drop count are checked above.
+        if(measured.bytes+wave.size()*size>limit)measured=File{};
         measured.Save(frame,wave,[&](auto data){total+=data.size();return true;});
+        Check(measured.bytes<=limit,"continuity exceeded file budget");
     }
     const double elapsed=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count();
     Check(total==600000*size,"full wave bytes");

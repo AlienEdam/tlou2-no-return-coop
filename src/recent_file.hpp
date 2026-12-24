@@ -9,7 +9,7 @@
 namespace standalone::recent_file {
 using result_trace::Word;
 inline constexpr Word MiB=1024*1024;
-inline constexpr Word Motion=32*MiB,Combat=16*MiB,Camera=12*MiB,Traversal=6*MiB,Binding=16*MiB;
+inline constexpr Word Motion=24*MiB,Combat=16*MiB,Camera=12*MiB,Traversal=32*MiB,Binding=16*MiB;
 inline constexpr Word CombatEvents=20*MiB,MotionEvents=4*MiB,BindingEvents=MiB;
 struct Handle {
     HANDLE file=INVALID_HANDLE_VALUE;

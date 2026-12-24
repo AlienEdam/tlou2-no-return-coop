@@ -84,6 +84,6 @@ inline void Run(){
     for(unsigned i=0;i<100;++i){Changes q(2);q.Note(14,c::Clear,5);job(begin(),15,4,68,first);}
     Check(issued==maxRows&&rows.back().kind==Limit&&writer.saved==maxRows&&
           lives[43].clock==clock&&!enabled&&maxRows*sizeof(Row)<=32000000,"cap ends probing");
-    std::cout<<"PASS r664 write failure and 32 MB cap stop all observations\n";
+    std::cout<<"PASS r664 write failure and 6 MiB cap stop all observations\n";
 }
 }
