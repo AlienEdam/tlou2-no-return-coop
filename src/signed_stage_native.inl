@@ -1,5 +1,10 @@
 // On the serialized encounter callback, after native playback and resource helpers.
 using StageBranch=signed_stage::Branch;
+inline std::optional<Action> StagePerformer(const Replay& r,const guest_combat::Actor& actor,std::uintptr_t body){
+    const auto a=StageController(actor,body);
+    if(r.humanStart)r.humanStart->Observe(r.move,a);
+    return a;
+}
 struct StageSample {
     infected_melee_frame::ReachSample reach{};
     melee_query::FightReadings reads{};
@@ -52,14 +57,16 @@ inline const char* PlayingPairResources(const Replay& r,const Action& player,con
             return pairHasClip(reinterpret_cast<void*>(body),clip,reinterpret_cast<const void*>(def),attacker?1:0)!=0;
         });
 }
-inline void ObserveWaitRoles(StageSample& s,const Pair& p){
+inline void ObserveWaitRoles(StageSample& s,const Replay& r){
     host_frame::Timer cost(host_frame::Part::Journal192);
+    const auto& p=r.pair;
     const auto body=mem::Player(0);
     const auto physical=guest_combat::Identify(body);
     const auto read=[&](const guest_combat::Actor& actor,std::uintptr_t at,melee_query::Reading& out){
-        const auto action=StageController(actor,at);
+        const auto current=[&]{return at==body?StageController(actor,at):StagePerformer(r,actor,at);};
+        const auto action=current();
         melee_query::Reading reading{};
-        if(!action||!NativeReading(*action,p,physical,reading)||StageController(actor,at)!=action)return Id{};
+        if(!action||!NativeReading(*action,p,physical,reading)||current()!=action)return Id{};
         out=reading;return Id(action->generation);
     };
     auto& d=s.diagnostic;
@@ -239,8 +246,8 @@ inline StageSample StageActors(Replay& r,const Action& returned){
         s.decision={StageBranch::Wait,"verifying the physical performer",scriptFight.actor,scriptFight.action};
     }
     const auto body=mem::Player(0);const auto physical=guest_combat::Identify(body);
-    const auto local=StageController(physical,body),player=StageController(p.attacker,p.attackerBody),
-               enemy=StageController(p.defender,p.defenderBody);
+    const auto local=StageController(physical,body),player=StagePerformer(r,p.attacker,p.attackerBody),
+               enemy=StagePerformer(r,p.defender,p.defenderBody);
     if(!local||!player||!enemy||!physical.id||physical.id!=q.physical)return s;
     s.player=*player;s.enemy=*enemy;s.physical=*local;
     melee_query::FightReadings native{q.physical,q.partner,q.infected};
@@ -252,7 +259,7 @@ inline StageSample StageActors(Replay& r,const Action& returned){
     };
     const auto stable=[&]{
         return mem::Player(0)==body&&mem::Player(1)==p.attackerBody&&StageController(physical,body)==local&&
-            StageController(p.attacker,p.attackerBody)==player&&StageController(p.defender,p.defenderBody)==enemy&&
+            StagePerformer(r,p.attacker,p.attackerBody)==player&&StagePerformer(r,p.defender,p.defenderBody)==enemy&&
             unchanged(*player,native.copy)&&unchanged(*enemy,native.enemy)&&unchanged(*local,native.local);
     };
     if(!stable())return s;
@@ -372,7 +379,7 @@ inline StageSample StageActors(Replay& r,const Action& returned){
         }
     }
     const bool onPair=player->instance&&StagePair(played,p,*player,&m,q.physical,q.copy,q.enemy,
-        [&]{return StageController(p.attacker,p.attackerBody);},[&]{return *enemy;},nullptr,
+        [&]{return StagePerformer(r,p.attacker,p.attackerBody);},[&]{return *enemy;},nullptr,
         &r.confirmFlinchImpact,&r.confirmedNativeImpact,&r.confirmedNativeFinisher);
     const auto previousFlinch=player->instance&&SignedFlinch(played,m,p,r.scope)?
         FlinchStageFromReadings(played,m,p,r.scope,*player,q,[&]{return player;},[&]{return *enemy;}):FlinchStage::Unconfirmed;
@@ -629,6 +636,10 @@ inline StageSample InspectStage(Replay& r,const Action& returned={}){
 inline bool SignedSubmissionAllowed(Replay& r){
     const bool ownerFrame=r.placementPlan.ownerFrame;
     const auto s=InspectStage(r);
+    if(r.humanStart&&r.humanStart->played&&s.decision.branch!=StageBranch::Preserve){
+        r.changedAtSubmit=signed_stage::Decision{StageBranch::Wait,"human strike already observed"};
+        return false;
+    }
     if(s.decision.branch!=StageBranch::Preserve&&r.soloReach!=s.soloReach){
         r.changedAtSubmit=signed_stage::Decision{StageBranch::Wait,"dodge reach changed before submission"};
         return false;

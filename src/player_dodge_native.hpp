@@ -71,6 +71,19 @@ struct ReturnedDodge {
     const char* firstRefusal{};
     bool usedContactFrames{};
 };
+// Only the signed human strike owns this decision. Seeing either performer
+// spends the start, even if the rest of that controller check fails.
+struct HumanStageStart {
+    bool played{},retry{};
+    bool CanRetry()const{return retry&&!played;}
+    void Observe(const Move& m,const Action& a){
+        if(a.instance&&(a.name==m.name||(m.performers&&a.name==m.performers->infected.move)))played=true;
+    }
+    void Observe(const Move& m,const std::optional<Action>& a){
+        if(a)Observe(m,*a);
+        else if(retry)played=true;
+    }
+};
 struct Replay {
     nr_enemy::Link link{};Id scope{};Move move{};Pair pair{};void* context{};
     Action previous{},result{};Id acceptedAt{};bool entered{},decided{};
@@ -98,6 +111,7 @@ struct Replay {
     bool opensPlacement{};
     bool confirmInPlace{},nativePlayerAttack{},humanTarget{};
     bool* nativeStartIssued{};
+    HumanStageStart* humanStart{};
     std::optional<paired_body::Pose> rebasedInputs{};
     paired_body::Plan placementPlan{};
     bool soloReach{};
@@ -199,6 +213,11 @@ inline bool PlayerBound(const Pair& p,unsigned seat,const nr_enemy::Link& link,I
 inline std::optional<Action> Current(const Pair& p){
     Action a{};
     if(!ReadCurrent(p,a))return std::nullopt;
+    return a;
+}
+inline std::optional<Action> StageCopy(const Replay& r){
+    const auto a=Current(r.pair);
+    if(r.humanStart)r.humanStart->Observe(r.move,a);
     return a;
 }
 // Jackson's infected pistol-whip also retains its two actors after a peer death.
@@ -1205,12 +1224,12 @@ inline bool ScriptCommit(void* args,std::uintptr_t& value){
            HumanPlayerContact(r->pair.defenderBody,r->scope,r->move.name,r->link.host&&melee::PlayerLedContactPair(r->move))))return StartContact(*r,sourceArgs,[&]{return Allowed(*r);},stock,args);
         const auto result=stock(args);r->usedWindupFrames=placedWindup&&result;return result;};
     if(r->preceding.instance&&!r->previous.instance&&!fromSelection){r->refusal="finisher search output changed";value=0;}
-    else if(r->preceding.instance&&!r->previous.instance)value=StartAfterFree(args,r->preceding,[&]{return Current(r->pair);},
+    else if(r->preceding.instance&&!r->previous.instance)value=StartAfterFree(args,r->preceding,[&]{return StageCopy(*r);},
         [&](const Action& a){return AttachedFreeSwing(r->pair,a);},call);
     else if(!r->previous.instance)value=call();
     else if(r->previous.lineage.Valid())value=vr::CommitPhase(reinterpret_cast<std::uintptr_t>(args),r->previous,
-        [&]{return Current(r->pair);},call);
-    else if(r->previous.generation&&NativePredecessor(mirror,*r).accepted==r->previous&&Current(r->pair)==r->previous&&
+        [&]{return StageCopy(*r);},call);
+    else if(r->previous.generation&&NativePredecessor(mirror,*r).accepted==r->previous&&StageCopy(*r)==r->previous&&
             ExactPlayerPair(r->context,r->pair,r->previous))value=call();
     else value=0;
     if(value){
@@ -1910,15 +1929,15 @@ inline void __fastcall Submit(void* raw){
             return;
         }
     }
-    if(!r.move.performers&&AdoptPlayingFinisher(r,[&]{return Current(r.pair);},[&]{return Allowed(r);},GetTickCount64))return;
+    if(!r.move.performers&&AdoptPlayingFinisher(r,[&]{return StageCopy(r);},[&]{return Allowed(r);},GetTickCount64))return;
     if(!r.previous.instance&&SignedFinisher(r.move.name)&&r20_off_guard::Infected(r.pair.defenderBody)){
-        const auto active=Current(r.pair);
+        const auto active=StageCopy(r);
         if(!active||CompetingFinisher(*active,r.move)||
            (active->instance&&active->name==r.move.name))return;
     }
     if(!r.previous.instance&&!r.move.phase.index&&r.move.witnessedPair&&melee::EnemyDirectedDodge(r.move.name)){
-        const auto live=Current(r.pair);
-        if(live&&live->name==r.move.name&&SoleSelectedEvasion(r.pair,*live)&&Allowed(r)&&Current(r.pair)==live){
+        const auto live=StageCopy(r);
+        if(live&&live->name==r.move.name&&SoleSelectedEvasion(r.pair,*live)&&Allowed(r)&&StageCopy(r)==live){
             r.result=*live;r.entered=r.decided=r.existingEvasion=true;r.acceptedAt=GetTickCount64();return;
         }
     }
@@ -1942,7 +1961,7 @@ inline void __fastcall Submit(void* raw){
     DWORD stockError{};
     if(!infected_melee_frame::StartCopy(frame,r.pair.attackerBody,r.pair.defenderBody,mem::Player(0),source,r.usedInfectedFrame,
         [&]{return Allowed(r);},[&]{
-            if(!melee_strike_guard::ClaimStart(r.nativeStartIssued)){
+            if((r.humanStart&&r.humanStart->played)||!melee_strike_guard::ClaimStart(r.nativeStartIssued)){
                 r.refusal="waiting for the issued signed stage to appear on its controller";return;
             }
             r.searchArgs=args.data();
@@ -3119,7 +3138,7 @@ inline void Script(void* context,Id now,bool held){
                                     RecordStage(head,sample.decision,GetTickCount64(),"waited");
                                 }
                             }
-                        },[&]{return Current(p);}))
+                        },[&]{return StageCopy(request);}))
                         playerMeleeJournal.Note(next,"copy-dodge-target-pending",link,0,request.refusal);
                     if(checkLife&&!request.existingFinisher&&request.result.instance&&request.result.name==next.name){
                         const auto after=FinisherTargetKilled(context,p,link,scope);
@@ -3159,7 +3178,7 @@ inline void Script(void* context,Id now,bool held){
                         request.receivedAt=head.arrival;
                         result=PlaySignedStage(mirror,head,request,[&](const Action& action){
                             auto sample=InspectStage(request,action);
-                            if(!sample.rolesVerified&&sample.decision.branch==StageBranch::Wait)ObserveWaitRoles(sample,p);
+                            if(!sample.rolesVerified&&sample.decision.branch==StageBranch::Wait)ObserveWaitRoles(sample,request);
                             if(std::string_view(sample.decision.reason)=="defender handle resolves to another body"){
                                 head.trace.predicate=defenderResolution.predicate;
                                 head.trace.expectedBody=p.defenderBody;head.trace.resolvedBody=defenderResolution.body;

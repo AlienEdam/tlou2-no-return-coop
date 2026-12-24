@@ -16,14 +16,18 @@ inline Life Occurrence(unsigned n){
     throw std::runtime_error("missing human life");
 }
 enum class Read { Wait, Inventory, Returned, Issued, Declined, Physical, Playing, Ready, Removed, CopyOnly, TargetOnly };
+enum class Relocation { Empty, Pair, Copy, Target, UnknownCopy, UnknownTarget, Other };
 // The original proof walks supplied a refusal without a post-call measurement.
-enum class After { Unknown, Selector, Constructor, CopyUnreadable, TargetUnreadable, CopyOnly, TargetOnly, Fault, Positive, Created };
+enum class After { Unknown, Selector, Constructor, CopyUnreadable, TargetUnreadable, CopyOnly, TargetOnly, Fault, Positive, Created, Transient };
 struct Replay : r195_tests::Observer {
     unsigned sample;
     bool host;
     After after{};
     unsigned created{},postReads{};
     bool preview{};
+    Relocation relocation{};
+    bool onRecheck{};
+    unsigned relocationReads{};
     explicit Replay(unsigned n,bool onHost=true):sample(n),host(onHost){
         const auto a=Occurrence(n);
         pair.enemy.spawner=a.spawner;pair.enemy.occurrence=static_cast<std::uint16_t>(a.occurrence);
@@ -52,8 +56,19 @@ struct Replay : r195_tests::Observer {
     }
     bool Bind(Waiting& h,Id now=100,bool proof=true,const pd::ReceivedStage& skipped={}){
         const auto r=Request(h);
-        return pd::PrepareSignedStage(played,h,r,received,skipped,[&](const pd::Replay&,Id arrival){
-            return proof&&rule::InWindow(arrival,now);
+        return pd::PrepareSignedStage(played,h,r,received,skipped,[&](const pd::Replay&,Id arrival,
+                    const Waiting::Controllers& saved,pd::HumanStageStart& start){
+            if(!proof||!rule::InWindow(arrival,now))return false;
+            unsigned readsHere{};
+            return pd::VerifyHumanControllers(h.move,start,saved,[&](bool copy)->std::optional<pd::Action>{
+                ++relocationReads;
+                if(onRecheck&&++readsHere<=2)return pd::Action{};
+                if(relocation==(copy?Relocation::UnknownCopy:Relocation::UnknownTarget))return std::nullopt;
+                if(relocation==Relocation::Pair||relocation==(copy?Relocation::Copy:Relocation::Target))
+                    return pd::Action{0x51000,h.move.name,{},74};
+                if(relocation==Relocation::Other)return pd::Action{0x52000,h.move.name+1,{},75};
+                return pd::Action{};
+            },[](const pd::Action&){return true;});
         });
     }
     Result Service(Waiting& h,Id now,Read state,pd::Action observed={}){
@@ -101,6 +116,7 @@ struct Replay : r195_tests::Observer {
             Check(standalone::melee_strike_guard::ClaimStart(&h.nativeStartIssued),"one claim per signed start");
             ++calls;r.acceptedAt=now;
             if(state==Read::Declined){
+                if(after==After::Transient)r.humanStart->Observe(r.move,action);
                 r.scriptCalled=r.decided=true;
                 r.entered=r.startEvidence.constructorCalled=after==After::Constructor||after==After::Created;
                 r.startEvidence.constructorReturned=after==After::Created;
@@ -374,7 +390,7 @@ inline void RetryMessages(){
 }
 inline void UncertainStarts(){
     for(auto after:{After::Unknown,After::CopyUnreadable,After::TargetUnreadable,After::CopyOnly,After::TargetOnly,
-                    After::Fault,After::Positive,After::Created}){
+                    After::Fault,After::Positive,After::Created,After::Transient}){
         Replay x(2);x.Seed(128);x.after=after;
         Waiting first{x.Move(129),100};
         Check(x.Service(first,145,Read::Declined)==Result::Refused,"failed or uncertain submission");
@@ -399,6 +415,92 @@ inline void UncertainStarts(){
               x.played.lastSignedPlayback==(adopted?proof.move.serial:0),"creation or observation survives removal");
     }
     std::puts("PASS r798 B2 unknown or occupied controller, script fault, positive result and created then removed action never reissue");
+}
+// The archived M026 messages and spacing are real. The binding, refusal,
+// inventory, controller changes and copy move are supplied by this replay.
+inline void RelocationWalk(Relocation seen,bool recheck,Id age,bool refused){
+    Replay x(26);x.Seed(2);x.after=After::Selector;x.preview=true;
+    const auto phase=[&](unsigned wire){
+        auto m=x.Move(wire);
+        if(refused)m.partnerRelative=standalone::paired_body::Anchor{{{1,0,0,1},{0,0,0,1}},2,47,29261,0};
+        return m;
+    };
+    const auto original=x.pair;
+    {
+        Waiting p3{phase(3),100};
+        Check(x.Service(p3,100,refused?Read::Declined:Read::Inventory)==(refused?Result::Refused:Result::Wait)&&
+              x.calls==unsigned(refused)&&x.received.action->start.CanRetry()==refused,"M026 P3 at A");
+        Waiting p4{phase(4),118};
+        Check(x.Service(p4,118,Read::Inventory)==Result::Wait&&p4.arrival==100&&x.received.move.serial==4&&
+              x.received.action==p3.humanAction&&p4.humanAction==p3.humanAction,"P4 waits at A with P3's strike");
+        ++x.pair.attackerBody;
+        x.relocation=seen;x.onRecheck=recheck;
+        const auto result=x.Service(p4,160,Read::Inventory);
+        const bool empty=seen==Relocation::Empty;
+        Check(result==(empty?Result::Wait:Result::Ignore)&&p4.copyRelocated==empty&&
+              x.received.pair==(empty?x.pair:original)&&x.received.move.serial==4&&
+              x.relocationReads>=(recheck?3u:2u)&&x.calls==unsigned(refused),"P4 checks B before leaving the queue");
+    }
+    const bool match=seen==Relocation::Pair||seen==Relocation::Copy||seen==Relocation::Target;
+    const bool uncertain=seen==Relocation::UnknownCopy||seen==Relocation::UnknownTarget;
+    const bool spent=match||(refused&&uncertain);
+    Check(x.received.action->start.played==spent,"P4 controller observation must survive removal");
+    x.relocation=Relocation::Empty;x.onRecheck=false;
+    Waiting p5{phase(5),100+age};
+    const auto result=x.Service(p5,100+age,Read::Ready);
+    const bool plays=!spent&&age<=500;
+    Check(x.calls==unsigned(refused)+unsigned(plays)&&x.created==unsigned(plays)&&
+          (x.played.lastSignedPlayback==5)==plays&&x.received.arrival==100&&
+          (!plays||(result==Result::FreshPhase&&p5.copyRelocated&&x.played.confirmedPairEnemy==x.played.accepted)),
+          "M026 P5 can use only an unspent request at B within the original deadline");
+    if(spent){
+        Check(result==Result::Ignore&&x.received.pair==original,"a spent strike cannot relocate on P5");
+        x.pair=original;
+        Waiting atA{phase(5),100+age};
+        x.Service(atA,100+age,Read::Ready);
+        Check(x.calls==unsigned(refused)&&!x.created&&!x.played.lastSignedPlayback,"returning to A cannot revive P5");
+    }
+}
+inline void FailedRelocation(){
+    for(bool refused:{true,false})for(bool recheck:{false,true})for(Id age:{272u,499u,500u,501u})
+        for(auto seen:{Relocation::Pair,Relocation::Copy,Relocation::Target,Relocation::UnknownCopy,
+                       Relocation::UnknownTarget,Relocation::Empty,Relocation::Other})
+            RelocationWalk(seen,recheck,age,refused);
+    std::puts("PASS r798 B3 M026 P3/P4/P5 at 0/18/272 ms, failed move at 60, both reads, either controller, 112 walks");
+}
+inline void IndependentStarts(){
+    for(bool moved:{false,true}){
+        Replay x(26);x.Seed(2);
+        const auto a=x.pair;
+        ++x.pair.attackerBody;
+        x.relocation=Relocation::Target;x.onRecheck=true;
+        {
+            Waiting first{x.Move(3),100};
+            Check(!x.Bind(first,100)&&x.received.move.serial==2&&x.received.pair==a,
+                  "seeing the strike while checking the first move cannot publish a rejected binding");
+        }
+        x.relocation=Relocation::Empty;
+        if(!moved)x.pair=a;
+        Waiting repeat{x.Move(3),118};++repeat.move.serial;
+        Check(x.Service(repeat,118,Read::Ready)==Result::Ignore&&!x.calls&&x.received.move.serial==2,
+              "a discarded first binding must not lose the independent strike");
+        ++repeat.move.performers->player.generation;
+        Check(x.Service(repeat,120,Read::Ready)==Result::FreshPhase&&x.calls==1&&x.created==1,
+              "the observation cannot spend a different signed player generation");
+    }
+    for(bool host:{true,false})for(auto state:{Read::Playing,Read::CopyOnly,Read::TargetOnly}){
+        Replay x(26,host);x.Seed(2);
+        Waiting p3{x.Move(3),100};
+        const auto result=x.Service(p3,100,state);
+        const bool adopted=state==Read::Playing;
+        Check(result==(adopted?Result::AlreadyPlaying:Result::Wait)&&!x.calls&&p3.humanAction->start.played,
+              "an independent start spends the strike before any request");
+        if(!adopted)Check(x.Service(p3,112,Read::Ready)==Result::Wait&&!x.calls,"same entry after the action ends");
+        Waiting p4{x.Move(4),118},p5{x.Move(5),372};
+        Check(x.Service(p4,118,Read::Removed)==Result::Wait&&x.Service(p5,372,Read::Ready)==Result::Wait&&
+              !x.calls&&!x.created&&x.played.lastSignedPlayback==(adopted?3u:0u),"a late phase cannot replay an ended strike");
+    }
+    std::puts("PASS r798 B3 independent pair or either performer before any request, removal and late phases on both seats");
 }
 inline void ActionHistory(){
     Replay x(2);x.Seed(128);
@@ -559,5 +661,5 @@ inline void Priority(){
     }
     std::puts("PASS r798 exact human comparison, phase continuation, tie, unknown order, action and actor turnover");
 }
-inline void Run(){Cases();Boundaries();LateProof();DeclinedStarts();RetryMessages();UncertainStarts();ActionHistory();ProofIdentity();Priority();}
+inline void Run(){Cases();Boundaries();LateProof();DeclinedStarts();RetryMessages();UncertainStarts();FailedRelocation();IndependentStarts();ActionHistory();ProofIdentity();Priority();}
 }
