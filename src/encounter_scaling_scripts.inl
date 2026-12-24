@@ -125,7 +125,7 @@ inline void Boss(Code c,const Route& route,unsigned count){
     const bool main=route.moduleId==Sid("ss-t2r-med-ratking-fight-lower-phase");
     const bool rat=main||route.moduleId==Sid("ss-t2r-med-ratking-split");
     const auto step=main?Step::Main:edit==Edit::Attached?Step::Carried:edit==Edit::Detached?Step::Detached:
-        edit==Edit::Split?Step::Split:Step::Damage;
+        edit==Edit::Split?Step::Split:edit==Edit::Attacked?Step::Damage:Step::MainDamage;
     auto factor=[&]{
         const auto again=c.Pc();c.Mode(30);
         if(rat){c.Op(U16,37,static_cast<unsigned>(step));c.Event(es::Boss,31,{30,37});}

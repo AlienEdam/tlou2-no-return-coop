@@ -96,7 +96,7 @@ class Vm:
                 assert values[2:4] == values[4:] == self.life
                 return 0
             if command == sid("nr-boss-factor"):
-                assert len(values) == 1 or (len(values) == 2 and 1 <= values[1] <= 5)
+                assert len(values) == 1 or (len(values) == 2 and 1 <= values[1] <= 6)
                 return self.settings[4] if values[0] == 4 else 1
             if command == sid("nr-boss-secondary"):
                 _, maximum, hp, factor = values

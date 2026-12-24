@@ -136,7 +136,7 @@ inline bool huntedWasScaled{};
 inline void ApplyClockReset(){
     if(resetClock.exchange(false)){clock={};huntedWasScaled=false;}
 }
-enum class RatStep : unsigned {Main=1,Carried,Detached,Split,Damage};
+enum class RatStep : unsigned {Main=1,Carried,Detached,Split,Damage,MainDamage};
 constexpr Id RatMain=Sid("npc-ratking-bloater-1"),RatCarried=Sid("npc-superstalker-3"),RatDetached=Sid("npc-superstalker-2");
 struct Life {
     Id slot{},generation{};
@@ -185,6 +185,8 @@ struct Fight {
             // A released passenger can disappear. Transfer its role only
             // at the detached setter and keep checking that generation.
             if(step==RatStep::Split&&b.carried!=bound.carried)return 1;
+            // Shared damage needs both operands. Cleanup and the inactive
+            // reset use only the verified main after the other life ends.
             if(step==RatStep::Damage&&(bound.detached?b.detached!=bound.detached:b.carried!=bound.carried))return 1;
         }
         if(step==RatStep::Detached){

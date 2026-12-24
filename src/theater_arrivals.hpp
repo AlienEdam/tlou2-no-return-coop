@@ -175,6 +175,10 @@ struct State : Peer {
         if(!r.Valid()||!token||token!=scope)return fallback;
         if(!firstMember){firstMember=now;member=r;}
         const auto i=Source(r.source);
+        // The host can choose stock while the committed guest is already
+        // in the private helper. Before the first append its originals
+        // still use the normal roster, with no poisoned source ordinals.
+        if(!local.count&&(peer==Path::Stock||path==Path::Stock))return fallback;
         if(quarantined[i])return fallback;
         auto& waiting=waitAt[r.phase-1];
         auto wait=[&]{
@@ -315,7 +319,8 @@ public:
             if(closed||(match&&(s.closed||s.peer==Path::Stock)))return stock("closed or peer stock");
             const bool ready=bound&&current&&s.factor==choice.count&&s.Fresh(now);
             const bool waiting=now>=o.first&&now-o.first<600;
-            if(o.started)return bound&&o.scope==scope?scope:stock("scope changed");
+            if(o.path!=Path::Ready&&(!bound||o.scope!=scope))return stock("scope changed");
+            if(o.started)return scope;
             if(o.path==Path::Ready){
                 if(!waiting)return stock("stock after missed agreement");
                 if(!ready)return finish(!bound||!current?"waiting for room":"waiting for peer",Pending);
@@ -363,6 +368,8 @@ public:
         Report view{};
         if(outgoing_.stamp.load()&&!outgoing_.Read(view))return;
         auto path=view.opening.key==Key(s)?view.opening.path:Path::Ready;
+        if((path==Path::Repeat||path==Path::Committed)&&
+           (view.opening.scope!=s.scope||view.state.room!=s.room))s.closed=true;
         if(s.closed||s.peer==Path::Stock)path=Path::Stock;
         if(!s.room||s.factor<2||s.factor>8||(path!=Path::Stock&&!s.Agreed(now))||
            (s.lastSent&&advertised_==path&&now-s.lastSent<125))return;

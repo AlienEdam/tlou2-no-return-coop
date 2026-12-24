@@ -124,7 +124,8 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
                 const es::Bodies bodies{RatLife(es::RatMain),RatLife(es::RatCarried),RatLife(es::RatDetached)};
                 factor=es::fight.RatFactor(decision,local?departed:0,bodies,step);
             }else if(owner.sub==boss_setup::Rat&&
-                     (departed||nj::shared.actorAttempt.load()!=owner.attempt||place.sub!=boss_setup::Rat))es::fight={};
+                     ((departed&&departed!=owner.attempt)||nj::shared.actorAttempt.load()!=owner.attempt||
+                      (place.sub&&place.sub!=boss_setup::Rat)||(place.start&&place.start!=owner.start)))es::fight={};
         }
         if(secondary){
             if(factor>1&&factor==a[4])

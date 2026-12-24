@@ -212,6 +212,16 @@ inline void Deadlines(const ej::Signer& signer){
             Check(!s.Ready(1900)&&s.path==Path::Stock&&!s.reserved&&!s.extras,"ten original lives only");
         }
     }
+    th::Channel late;
+    late.Link(room,25,false,2,5000,false,1);
+    late.Receive(signer,th::Encode(signer,{room,true,1,2}),1000);
+    Check(late.Open(gk,25,1,1000,c,true,false)==th::Pending&&late.Open(gk,25,1,1600,c,true,false)==25,
+          "commitment survives the wait for the final decision");
+    late.Receive(signer,th::Encode(signer,{room,true,2,2,{},Path::Stock}),1610);
+    const th::Request original{th::Sources[0],1,0,0};
+    Check(late.Member(25,original,1611,true,0,[](const auto&){return true;})==th::Construct&&
+          !late.Quarantined(25,0)&&!late.TicketFor(0),"late stock preserves normal original pairing");
+    Check(!late.Open(gk,25,2,2000,c,true,false),"later threshold remains stock");
     std::puts("PASS r811 Theater 592/608 ms and 256 ms skew in both orders, signed stock, late proof and zero reservations");
 }
 
@@ -294,6 +304,9 @@ inline void Survivors(){
         Check(fight.RatFactor({},last,separated,Step::Detached)==f,"same main owns the detached setter");
         Check(fight.Secondary(1,500,250)==(f>1)&&!fight.Secondary(1,float(500*f),float(250*f)),"detached health once");
         Check(30*fight.RatFactor({},last,separated,Step::Damage)==30*f,"later damage uses the opening factor");
+        auto alone=separated;alone.detached={};
+        Check(fight.RatFactor({},last,alone,Step::MainDamage)==f&&
+              fight.RatFactor({},last,alone,Step::Damage)==1,"only the main reset survives a retired secondary");
         auto changed=separated;++changed.detached.generation;
         auto replaced=fight;
         Check(replaced.RatFactor({},last,changed,Step::Damage)==1&&!replaced.factor,"new detached generation");
