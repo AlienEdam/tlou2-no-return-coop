@@ -18,6 +18,26 @@ P2 preference while P1 stays selected, with gaps up to 500 ms. An eligible retry
 is recorded only for an idle human seeing P2 alone beyond close range. The extra
 preference request runs only in offline tests.
 
+The host also records `humanFireDecisions` regardless of the optional human
+state trace. Compare only the same life and frame, including both player
+generations. Each of six stages retains its last 96 observations. Seat totals
+retain search outcomes, gate codes by selection and actual aimed calls after
+eviction. Compare the original context player with the input or shield player
+used. Missing or expired evidence cannot establish a refusal.
+The poll gives the pre-request selection and the preference at completion.
+Search records the coordinator's own contact checks and ratings. Motion and
+fire checks report their native results. Code 4 allows normal dispatch. An
+attempt counts synchronous weapon calls separately from its return byte.
+Weapon rows identify the actual aimed actor by ID, generation and seat, even
+without a relay. All seats here use 1 and 2. The last stimulus compares the
+stock seen and heard clocks. A tie gives no ordering.
+
+Only the direction-input and captive-controller reads can use the selected
+partner in place of a local player. Both require a fresh host roster entry,
+the same living human, both seats, a matching contact and the original
+operation's P2 operand. Scripted, ambiguous or stale choices retain stock.
+The coordinator, threat scores, line of fire and preference policy stay stock.
+
 ## Movement during a shield hold
 
 The opening melee action can end while the player still holds a living captive. The guest remembers which body to check from the current stock shield reading, before the human hold code can reuse an earlier sample. Before submitting an ordinary host position for that body, the guest checks the physical player, both shield handles, the target identity, family and health again. A live match leaves placement to stock. Release or an uncertain reading lets ordinary movement resume from the same living body's current pose. The first write keeps that pose. Later writes share a 10 cm limit per frame until the body catches up, even without a signed win. Fresh proof restarts the return. Death or replacement clears it. The final position for a dying human still follows the host. Combat priority, carry acknowledgements, playback and movement clocks keep their existing rules.

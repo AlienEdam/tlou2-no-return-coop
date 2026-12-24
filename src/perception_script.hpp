@@ -5,6 +5,7 @@
 #include "coop_revive_target.hpp"
 #include "melee_query.hpp"
 #include "runner_approach.hpp"
+#include "human_fire.hpp"
 #include "human_state_native.hpp"
 #include "lib/method6/enemy/attack_moves.hpp"
 #include "lib/method6/enemy/stage_moves.hpp"
@@ -199,6 +200,7 @@ public:
         auto* audit=capture?&reading.preference:nullptr;
         const auto finish=[&](std::string_view reason){
             if(reading.requested!=2)follow.Cancel();
+            if(humanPoll&&human_fire::observePoll)human_fire::observePoll(binding.actor,poll);
             if(!capture){s.observations={};return;}
             reading.reason=reason;reading.owner=owner();reading.pendingRay=s.ray.pending;
             runner_approach::humanDecisions.Record(s.observations,poll);
@@ -229,7 +231,7 @@ public:
             if(subject&&current())runner_approach::journal.Sample(*subject,now,GetTickCount64(),d1,d2,target,seen,move,s.preference.Tracks(p2),distanceOnly);
         };
         if(!std::isfinite(d1)||!std::isfinite(d2)){release();return finish("invalid distance");}
-        if(capture){poll.d1=std::lround(d1*1000.);poll.d2=std::lround(d2*1000.);}
+        if(humanPoll){poll.d1=std::lround(d1*1000.);poll.d2=std::lround(d2*1000.);}
         if(d2>24.f&&!(closeHost&&(d1<=2.f||holdsHost))){
             record(-1,-1,0,true);release();return finish("distance only");
         }

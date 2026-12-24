@@ -55,6 +55,14 @@ struct Lease:Binding {
 };
 using LeasePtr=std::shared_ptr<const Lease>;
 inline std::atomic<LeasePtr> publishedBinding{};
+// The render lease owns storage. Fire observations only need the two handles,
+// encounter and displayed appearance, never a reference to that storage.
+struct PlayerIdentity {
+    mem::Handle local{},partner{};
+    std::uint64_t start{},look{};
+    bool Matches(mem::Handle expected,std::uintptr_t actor,std::uint32_t run)const;
+};
+inline MotionSnapshot<PlayerIdentity> playerIdentity;
 // Actor lifetime is longer than a render lease. Only the serialized actor
 // manager publishes or retires this identity. Never cache a body address.
 struct Ownership {
@@ -96,7 +104,10 @@ inline void PublishJobBinding(LeasePtr lease){
     const auto slot=lease?lease->partner.slot:0;
     motion_guard::binding.Store({});
     motion_guard::Forget();
-    publishedBinding.store(lease,std::memory_order_release);
+    // Bind serializes publication and retirement. Mark the snapshot busy
+    // before the shared pointer store, which can itself wait on a reader.
+    const PlayerIdentity identity=lease?PlayerIdentity{lease->local,lease->partner,lease->place.start,lease->ActorLook()}:PlayerIdentity{};
+    playerIdentity.StoreWith(identity,[&]{publishedBinding.store(lease,std::memory_order_release);});
     if(lease)motion_guard::binding.Store({lease->local,lease->partner,lease->ticket,lease->traceId,lease->look,
         {lease->place.node,lease->place.sub,lease->place.start}});
     replica_jobs::partner.store(slot,std::memory_order_release);
@@ -349,16 +360,18 @@ inline bool SeatsCurrent(std::uintptr_t local,std::uintptr_t remote){
     return native_join::shared.actorAllowed.load()&&local&&remote&&local!=remote&&mem::Seat(0)==binding.local&&mem::Seat(1)==binding.partner&&
         mem::Resolve(binding.local)==local&&mem::Resolve(binding.partner)==remote;
 }
+inline bool PlayerIdentity::Matches(mem::Handle expected,std::uintptr_t actor,std::uint32_t run)const{
+    if(!native_join::shared.actorAllowed.load()||!run||!actor||start!=run||partner!=expected||local==expected)return false;
+    const auto body=mem::Resolve(local);
+    return body&&body!=actor&&mem::Seat(0)==local&&mem::Seat(1)==expected&&
+        mem::Resolve(expected)==actor&&ReplicaReady(actor,look)&&native_join::shared.actorAllowed.load();
+}
 inline bool OwnedEncounterPartner(mem::Handle expected,std::uintptr_t actor,std::uint32_t start){
     // The retail presenter may synchronously dispatch damage while it holds
     // renderLock. Verify the published generation against the actual two seats.
     const auto proof=publishedBinding.load(std::memory_order_acquire);
-    if(!proof||!native_join::shared.actorAllowed.load()||!start||!actor||proof->place.start!=start||
-       proof->partner!=expected||proof->local==expected)return false;
-    const auto local=mem::Resolve(proof->local);
-    return local&&local!=actor&&mem::Seat(0)==proof->local&&mem::Seat(1)==expected&&
-        mem::Resolve(expected)==actor&&ReplicaReady(actor,proof->ActorLook())&&
-        native_join::shared.actorAllowed.load()&&publishedBinding.load(std::memory_order_acquire)==proof;
+    return proof&&PlayerIdentity{proof->local,proof->partner,proof->place.start,proof->ActorLook()}.Matches(expected,actor,start)&&
+        publishedBinding.load(std::memory_order_acquire)==proof;
 }
 inline bool ReplicaReady(std::uintptr_t actor,std::uint64_t expectedLook){
     std::uint64_t look{},pending{};std::uint8_t changing{};std::uintptr_t vtable{};

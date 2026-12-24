@@ -4,6 +4,7 @@
 #include "enemy_shot_params.hpp"
 #include "enemy_evaluation_fiber.hpp"
 #include "player_fire_twelve_weeks.hpp"
+#include "human_fire_native.hpp"
 
 namespace standalone::enemy_shots {
 namespace mem=native_join::native;
@@ -198,6 +199,7 @@ inline Ptr __fastcall Emit(Ptr gun,Ptr body,Ptr args,Ptr output,float scale){
             }
         }
     }
+    human_fire::Weapon(body,args,shotSerial);
     ObserveHumanEmission(gun,body,args,now,recorded,first,refused);
     return emit();
 }
@@ -206,7 +208,7 @@ inline Ptr __fastcall Attempt(Ptr body,Ptr target,Ptr options,std::uint8_t flags
     const auto c=Bound(body,now,true);
     const bool owned=c&&!c->link.host&&r15_awareness::channel.authority.GuestWeapon(c->link,c->scope,c->binding,now);
     shield_trace::Call attempt(body,0,nullptr,"gun attempt");
-    SetLastError(error);const auto result=owned?0:stockAttempt(body,target,options,flags);
+    SetLastError(error);const auto result=owned?0:human_fire::Attempt(stockAttempt,body,target,options,flags);
     attempt.End(owned?6:1);return result;
 }
 inline bool LocalCollision(Ptr shooter,Ptr event,Ptr caller,Id now){
@@ -377,6 +379,7 @@ inline void Pump(Id now){
     }
 }
 inline bool Verify(Ptr image){
+    for(const auto& pin:retail::human_fire::Pins)if(!pin_match::Matches(image,pin))return false;
     for(const auto& pin:{retail::human_replication::ReleasePoint,retail::human_replication::LaunchLatch,CopySite,CommitSite})
         if(!pin_match::Matches(image,pin))return false;
     for(const auto& p:{EmitSite,AttemptSite,Settings,NativeAim,VictimSite})if(!enemies::Matches(image,p))return false;

@@ -2,6 +2,45 @@
 #include "pin_match.hpp"
 #include <array>
 #include <cstdint>
+namespace standalone::retail::human_fire {
+// Full predicate ranges include their direct call sites, across the split
+// unwind entries. Match the callees too before enabling any observation.
+inline constexpr std::array Pins{
+    pin_match::Pin{"human fire eligibility",0x4e82e0,2292,0x486d4b46afe78fd9ULL},
+    pin_match::Pin{"human movement response",0x4e8be0,896,0xabbe68ec8cb43335ULL},
+    pin_match::Pin{"eligible fire dispatch",0x4e9ee0,75,0x2c0b90a4c170c358ULL},
+    pin_match::Pin{"human fire obstruction",0x4e2090,1280,0x23ccab8fdce4e917ULL},
+    pin_match::Pin{"human fire target check",0x4db3d0,185,0x09460d5bff7a5c94ULL},
+    pin_match::Pin{"human fire threshold",0x5d4910,467,0xef1f9a646fc10fa1ULL},
+    pin_match::Pin{"human forced miss",0x4e9b90,551,0x226ea19254fe48e5ULL},
+    pin_match::Pin{"human fire facing",0x4e8100,472,0x9092a871934e67ffULL},
+    pin_match::Pin{"human fire context player",0xdabea0,135,0x5987fea7657ee89fULL},
+    pin_match::Pin{"human fire player test",0x1ce5c80,45,0x5ee72a8df073e2b3ULL},
+    pin_match::Pin{"player direction input",0x1d9d190,89,0xa792ec92f52824adULL},
+    pin_match::Pin{"player captive predicate",0xea9870,66,0x465393eb74a67ab5ULL},
+    pin_match::Pin{"player captive lookup",0xea9e80,256,0xeb033785ee40ffe0ULL},
+    pin_match::Pin{"coordinator appraise call",0x694dd5,5,0xa71b1b7082bbf2e6ULL},
+    pin_match::Pin{"coordinator candidate passes",0x6d2220,989,0x00852c8db9c7732eULL},
+    pin_match::Pin{"appraise contact",0x6cce80,17093,0xee7491110f9f6924ULL},
+    pin_match::Pin{"contact admissibility",0x6b9f40,329,0x40d1f76010811433ULL},
+    pin_match::Pin{"human current target",0x4894d0,62,0x0229ee4c5291a98aULL},
+    pin_match::Pin{"human scripted or selected target",0x489510,190,0x3dfa05e095fd36f0ULL},
+    pin_match::Pin{"human selected entity",0x489340,64,0x4ff15cd6d73987e4ULL},
+    pin_match::Pin{"selected contact key",0x6c4c50,73,0x9c583b7be947b1abULL},
+    pin_match::Pin{"contact key lookup",0x6c8b90,300,0xe93004598d58a123ULL},
+    pin_match::Pin{"contact key",0x6b6470,8,0x5ede0705a8614099ULL},
+    pin_match::Pin{"contact validity",0x6ba1d0,11,0xb2ca75e7369b3568ULL},
+    pin_match::Pin{"contact entity bit",0x6b9cd0,23,0x148316e0acfbebefULL},
+    pin_match::Pin{"contact entity record",0x6b6300,8,0xc8113bf8db074cbaULL},
+    pin_match::Pin{"contact entity body",0x6bd8f0,54,0xfe6228851f737f9dULL},
+    pin_match::Pin{"contact entity handle",0x6bd930,32,0xff854ca2b5106cdaULL},
+    pin_match::Pin{"contact sight",0x6b80e0,31,0xb17a57a386a3f8d3ULL},
+    pin_match::Pin{"contact forced miss flag",0x6b5550,13,0xe192e2c1643bf7a2ULL},
+    pin_match::Pin{"contact last stimulus",0x6b65e0,121,0x67a2170dbe0edde0ULL},
+    pin_match::Pin{"contact last seen",0x6b66c0,67,0xf55c9d47fcbceef0ULL},
+    pin_match::Pin{"contact last heard",0x6b6540,115,0x669f22d96c92ef02ULL},
+    pin_match::Pin{"weapon aimed handle copy",0x4e48d1,79,0x1681470dda87c563ULL}};
+}
 namespace standalone::retail::paired_kill {
 inline constexpr pin_match::Pin DirectEvent{"synchronous actor dispatch",0x1573598,20,0x3f849ae6392c37d7ULL};
 inline constexpr pin_match::Pin FinisherDebit{"finisher primary health debit",0x1d4fbb0,65,0x6e5f7965137648f2ULL};

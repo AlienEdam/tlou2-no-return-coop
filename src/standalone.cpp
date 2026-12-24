@@ -1525,6 +1525,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
            !Hook(assault_waves::SendEvent.rva,&HudEvent,originalHudEvent)||
            !Hook(assault_clock::retail::TickSite,&AssaultTimerTick,assault_clock::retail::original))return start_report::Refused(__LINE__);
         if(!enemy_shots::Verify(base)||!enemy_shots::replay.Prepare()||
+           !human_fire::Prepare(base,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);})||
            !Hook(enemy_shots::AttemptSite.rva,&enemy_shots::Attempt,enemy_shots::stockAttempt))return start_report::Refused(__LINE__);
         guest_combat::localEnemyBullet=&enemy_shots::LocalCollision;
         if(!enemy_weapons::Verify(base)||!Hook(enemy_weapons::SwitchMethod.rva,&enemy_weapons::Select,enemy_weapons::stockSwitch))return start_report::Refused(__LINE__);

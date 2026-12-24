@@ -57,7 +57,8 @@ inline bool Active(Id version){
        guest_combat::activeHost.load(std::memory_order_acquire)&&enemies::worldActive.load(std::memory_order_acquire)&&
        native_join::shared.actorAllowed.load(std::memory_order_acquire);
 }
-inline Subject CurrentSubject(std::uintptr_t enemy,Id now){
+template<class OwnsPartner>
+inline Subject ReadSubject(std::uintptr_t enemy,Id now,OwnsPartner owns){
     const auto version=roster.Version();if(!Active(version))return {};
     const auto hostSeat=mem::Seat(0),partnerSeat=mem::Seat(1);
     const auto host=mem::Resolve(hostSeat);
@@ -65,9 +66,12 @@ inline Subject CurrentSubject(std::uintptr_t enemy,Id now){
     if(!subject||hostSeat==partnerSeat||hostSeat.generation!=subject.host.generation||partnerSeat.generation!=subject.partner.generation||
        mem::Resolve(partnerSeat)!=subject.partner.body||!Actor(subject.host).Matches(host)||
        !Actor(subject.enemy).Matches(enemy)||!Actor(subject.partner).Matches(subject.partner.body)||
-       !animation::OwnedEncounterPartner(partnerSeat,subject.partner.body,roster.Run())||mem::Seat(0)!=hostSeat||mem::Seat(1)!=partnerSeat||!Active(version))return {};
+       !owns(partnerSeat,subject.partner.body,roster.Run())||mem::Seat(0)!=hostSeat||mem::Seat(1)!=partnerSeat||!Active(version))return {};
     subject.hostSeat=hostSeat.slot;subject.partnerSeat=partnerSeat.slot;
     return subject;
+}
+inline Subject CurrentSubject(std::uintptr_t enemy,Id now){
+    return ReadSubject(enemy,now,animation::OwnedEncounterPartner);
 }
 
 // This is the stock read-only accessor used by the native evaluator itself. It resolves
