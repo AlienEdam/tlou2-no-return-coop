@@ -39,7 +39,7 @@ class Fight(Vm):
         self.visible = False
         self.wait = 0
         self.hp = 3200
-        self.shared = 2
+        self.shared = 1
 
     def call(self, name, args):
         if name == sid("send-event") and args[0] == sid("nr-scripted-boss"):
@@ -70,6 +70,12 @@ class Fight(Vm):
                 return 3 if self.frames < self.wait else 1
             if op == 7:
                 return self.shared
+            if op == 8:
+                return index >= self.fields[WAVE]
+            if op == 12:
+                return index == self.fields[WAVE] and index < 5
+            if op in (9, 10, 11):
+                return 0
             raise AssertionError(args)
         if name == sid("wait-one-frame"):
             self.frames += 1
@@ -122,10 +128,208 @@ class Fight(Vm):
         return super().call(name, args)
 
 
+class Blocked(Exception):
+    pass
+
+
+class Court(Fight):
+    flag = sid("wave-requested?")
+    thresholds = (.9, .75, .6, .45, .3)
+
+    def __init__(self, local, host):
+        super().__init__(COURT, local, host)
+        self.fallback = False
+        self.lookups = []
+        self.requests = 0
+
+    def call(self, name, args):
+        if name == sid("get-object-health-percentage"):
+            return self.pct
+        if name == sid("get-float"):
+            return {sid(f"wave-{i+1}-health"): t for i, t in enumerate(self.thresholds)}[args[0]]
+        if name == sid("broadcast-event") and args == [sid("boss-request-wave")]:
+            self.fields[self.flag] = True
+            self.requests += 1
+            return 0
+        if name == sid("darray-at") and args[0] == sid("grp-wave-count-map-courthouse-carpark"):
+            assert args[1] < 5
+            self.lookups.append(args[1])
+        if name == sid("send-event") and args[0] == sid("nr-scripted-boss") and args[2] == 1 and self.fallback:
+            return 2
+        if name == sid("wait-one-frame") or (name == sid("wait-boolean") and not self.fields.get(self.flag)):
+            raise Blocked
+        if name == sid("wait-boolean"):
+            return 1
+        return super().call(name, args)
+
+
+def waves(action):
+    opening, wait, members, request = map(action, (30, 31, 32, 44))
+
+    def consume(c):
+        try:
+            c.run(wait, 0)
+        except Blocked:
+            return False
+        c.fields[c.flag] = False
+        c.run(members, 0)
+        return True
+
+    for host in range(6):
+        for local in range(6):
+            for count in range(1, 6):
+                for schedule_first in (False, True):
+                    for fallback in (False, True):
+                        c = Court(local, host)
+                        c.run(opening, 0)
+                        for i, pct in enumerate(c.thresholds[:count]):
+                            c.pct = pct - .01
+                            if not schedule_first:
+                                c.run(request, 0)
+                                assert c.fields[c.flag] and not consume(c)
+                            c.groups += 1
+                            assert consume(c)
+                            c.fallback = fallback and i == count - 1
+                            if schedule_first:
+                                c.run(request, 0)
+                            assert c.fields[sid(f"wave-{i+1}-spawned")] and not c.fields[c.flag]
+                            assert not consume(c)
+                        assert c.lookups == list(range(count))
+                        assert len(c.results) == host // 2 + sum(map(len, WAVES[:count]))
+                        if count == 5:
+                            c.run(members, 0)
+                            assert len(c.lookups) == c.fields[WAVE] == 5
+                        elif fallback:
+                            c.pct = c.thresholds[count] - .01
+                            c.run(request, 0)
+                            assert consume(c) and not consume(c)
+            c = Court(local, host)
+            c.run(opening, 0)
+            c.fallback = True
+            c.pct = .2
+            c.run(request, 0)
+            c.run(request, 0)
+            assert c.requests == 2 and consume(c) and not consume(c) and c.lookups == [0]
+    print("PASS 720 Courthouse release orders and fallback cases, 36 coalesced requests, no sixth lookup")
+
+
+def combat(action):
+    poll, death, tension = map(action, (36, 37, 38))
+    for event in (death, tension):
+        for mode in ("lost", "host", "repeat", "local"):
+            d = Fight(DUO)
+            for at in range(2000, 12001, 20):
+                # State::Decide timings and retry are exercised separately in C++.
+                d.phase = int(at >= {"lost": 5300, "host": 5100, "repeat": 5300, "local": 2000}[mode]
+                              and not d.transitions)
+                d.run(event if at == 2000 or (at == 6000 and mode == "repeat") else poll, 0)
+            assert d.transitions == [sid("combat-start")]
+    print("PASS both combat events and six controls through 12000 ms with simulated schedule replies")
+
+
+class Rat(Fight):
+    arithmetic = {**Fight.arithmetic, 6: operator.sub}
+    main, detached = sid("npc-ratking-bloater-1"), sid("npc-superstalker-2")
+
+    def __init__(self, scale, start, damage):
+        super().__init__(RAT)
+        self.settings[4] = scale
+        self.lives = {self.main: [1900*scale, 950*scale-damage], self.detached: [start, start]}
+        self.damage = damage
+        self.writes, self.received, self.published, self.bars = [], {}, {}, {}
+        self.applied = set()
+        self.fake = 950*scale
+
+    def call(self, name, args):
+        if name == sid("send-event") and args[0] == sid("nr-scripted-boss"):
+            assert len(args) <= 7
+            _, _, op, body, stock, *tail = args
+            if op == 7:
+                return stock
+            if op == 9:
+                assert self.lives[body] == tail
+                self.published[body] = tail
+                return 1
+            if op == 10:
+                if body not in self.received:
+                    return 0
+                if body in self.applied:
+                    return 0x7fffffff if tail[0] else 0
+                return self.received[body][0]
+            if op == 11:
+                assert tail == self.lives[body] and body not in self.applied
+                self.applied.add(body)
+                return 0x7fffffff if tail == self.received[body] else self.received[body][1]
+            raise AssertionError(args)
+        if name == sid("event-arg-symbol"):
+            return self.main
+        if name == sid("event-object-damage"):
+            return self.damage
+        if name == sid("get-float"):
+            return self.fake
+        if name == sid("set-float"):
+            self.fake = args[1]
+            return 0
+        if name == sid("t2r-ratking-calculate-stalker-damage-share"):
+            return .75 * args[0]
+        if name == sid("round-float-up"):
+            return int(args[0] + .999999)
+        if name == sid("get-object-health-percentage"):
+            maximum, hp = self.lives[args[0]]
+            return hp / maximum
+        if name in (sid("get-object-health"), sid("get-object-max-health")):
+            return self.lives[args[0]][int(name == sid("get-object-health"))]
+        if name == sid("set-health-parameters"):
+            self.lives[args[0]] = args[-2:]
+            self.writes.append(tuple(args))
+            return 0
+        if name == sid("hud-boss-set-progress"):
+            self.bars[args[0]] = args[2]
+            return 0
+        return super().call(name, args)
+
+
+def rat_health(action):
+    attack, reset, main_bar, detached_bar = map(action, (16, 17, 45, 46))
+    for scale in (1, 2, 8):
+        for base in (400, 600, 800):
+            for hit in (20, 40, 48):
+                for body, effect, bar in ((Rat.detached, attack, detached_bar), (Rat.main, reset, main_bar)):
+                    h = Rat(scale, base*scale, hit)
+                    h.run(effect, 0)
+                    h.run(bar, 0)
+                    assert len(h.writes) == 1 and h.published[body] == h.lives[body]
+                    if body == Rat.detached:
+                        assert h.lives[body] == [base*scale-3*hit//4]*2
+                    if body == Rat.main and scale == 1 and hit == 40:
+                        assert h.lives[body] == [1043, 500]
+                    for order in ("result", "hp first", "bar first", "late", "absent", "host only"):
+                        g = Rat(scale, base*scale, hit)
+                        if order == "hp first":
+                            g.lives[body][1] = h.lives[body][1]
+                        if order not in ("absent", "late"):
+                            g.received.update(h.published)
+                        if order == "bar first":
+                            g.run(bar, 0)
+                        if order != "host only":
+                            g.run(effect, 0)
+                        if order == "late":
+                            g.received.update(h.published)
+                        g.run(bar, 0)
+                        g.run(bar, 0)
+                        assert g.writes == h.writes and g.lives == h.lives and g.bars == h.bars
+                        if body == Rat.detached and order != "host only":
+                            assert g.fake == h.fake
+    print("PASS 27 Rat King cases, shared loss and phase reset, six orders each, matching HP and HUD fractions")
+
+
 def run(folder):
     def action(index):
         return program(next(folder.glob(f"*-{index}.bin")))
 
+    waves(action)
+    combat(action)
+    rat_health(action)
     for local in range(6):
         for host in range(6):
             c = Fight(COURT, local, host)
@@ -190,7 +394,7 @@ def run(folder):
     c.run(action(34), 0)
     c.run(action(34), 0)
     assert c.life == [3200, 3200] and len(c.health) == 1
-    for r.shared, end in ((0, 91), (1, 19), (2, None)):
+    for r.shared, end in ((0, 91), (1, 19)):
         r.reg[0] = True
         assert r.run(action(16), 18, 91, 19) == end
     print("PASS guarded duo and garage setters, wrong targets, Rat King shared loss and phase exit")

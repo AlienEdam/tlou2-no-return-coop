@@ -7,6 +7,56 @@
 namespace standalone::boss_infected {
 using Book=encounter_join::EnemyBook;
 
+// Both the optional host setter readback and the guest's absolute update
+// must name the same enrolled pair. A phase message is never an HP receipt.
+inline Id ScriptHealth(boss_schedule::State& s,Book& roster,const nr_enemy::Key& key,
+                       encounter_join::MeleeBody body,std::span<const Id> a,Id now){
+    namespace bs=boss_schedule;
+    if(a.size()<5)return 0;
+    const auto op=bs::Operation(a[2]);
+    const auto id=a[3];
+    if(s.sub!=boss_rooms::Rat||(id!=boss_rooms::Main&&id!=boss_rooms::Detached))return 0;
+    auto& track=id==boss_rooms::Main?s.main:s.detached;
+    const bool effect=op==bs::OfferHealth&&a.size()==7&&a[5]==1;
+    if(effect&&track.events<=UINT16_MAX){
+        ++track.events;track.damage=a[6];
+        if(s.host){track.book=key.book;track.generation=body.generation;}
+    }
+    const auto original=op==bs::Share?a[4]:0;
+    if(!s.healthPairs||!s.Ready(now)||!s.local.phase||key.run!=s.room.run||key.encounter!=s.room.encounter||
+       key.id!=id||!body.generation||!body.slot)return original;
+    const auto real=[](Id word){return std::bit_cast<float>(std::uint32_t(word));};
+    if(op==bs::PublishHealth){
+        if(!s.host||a.size()!=7||track.book!=key.book||track.generation!=body.generation||
+           !track.events||track.events>UINT16_MAX||track.damage>UINT16_MAX||
+           !a[5]||a[5]>0x1000000||!a[6]||a[6]>a[5])return 0;
+        Book::Parameters p{{std::uint32_t(a[5]),std::uint16_t(track.events),std::uint16_t(track.damage)},float(a[6])};
+        return roster.ScriptParameters(key,body,s.room.host,s.room.guest,now,true,p)==p;
+    }
+    if(s.host)return 0;
+    const auto p=roster.ScriptParameters(key,body,s.room.host,s.room.guest,now);
+    const auto& stamp=p.stamp;
+    if(!stamp.revision)return original;
+    if(op==bs::Share){
+        // The current-only poll can already have crossed the local cutoff.
+        if(id==boss_rooms::Main)return 0;
+        return stamp.revision>track.events?1:a[4];
+    }
+    if(op==bs::OfferHealth&&a.size()==7){
+        track.offered=0;
+        if(effect&&(stamp.revision!=track.events||stamp.damage!=a[6]))return 0;
+        if(stamp.revision<=track.applied)return effect?bs::AlreadyApplied:0;
+        track.offered=stamp.revision;track.maximum=stamp.maximum;track.book=key.book;track.generation=body.generation;
+        return stamp.maximum;
+    }
+    if(op!=bs::TakeHealth||a.size()!=7||stamp.revision!=track.offered||stamp.maximum!=track.maximum||
+       track.book!=key.book||track.generation!=body.generation||stamp.revision<=track.applied||
+       !std::isfinite(real(a[5]))||!std::isfinite(real(a[6]))||real(a[5])<=0||real(a[6])<=0)return 0;
+    track.applied=stamp.revision;track.offered=0;
+    if(real(a[5])==float(stamp.maximum)&&real(a[6])==p.hp)return bs::AlreadyApplied;
+    return Id(p.hp);
+}
+
 // Called only after resolving the physical actor again on the script thread.
 // No new birth message, native spawn, placement or special death path.
 inline const char* Admit(Book& roster,Room room,Row& row,Id now){

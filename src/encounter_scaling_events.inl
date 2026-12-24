@@ -65,9 +65,9 @@ bool ObserveSpawnChoice(std::uint64_t* out,std::span<const std::uint64_t> a,void
 }
 // A Ready callback may precede the first worker pass in this room. Seed the
 // local identity there as well, without granting a network lease or a peer.
-inline std::uint64_t ScriptBossDecision(std::span<const std::uint64_t> a,std::uint64_t now){
+inline std::uint64_t ScriptBossDecision(std::span<const std::uint64_t> a,std::uint64_t now,void* context){
     namespace bs=boss_schedule;
-    if(a.size()<5||a[2]>bs::Share)return 0;
+    if(a.size()<5||a[2]>bs::Consume)return 0;
     const auto sub=a[1],index=a[3],stock=a[4];
     const auto op=bs::Operation(a[2]);
     const auto link=enemies::channel.Raw();
@@ -81,12 +81,46 @@ inline std::uint64_t ScriptBossDecision(std::span<const std::uint64_t> a,std::ui
     }
     const boss_infected::Room here{enemies::scopeVersion.load(),link.hostBoot,link.joinBoot,sub,
         link.run,link.encounter,link.host,place.node,place.attempt};
-    if(place.node!=boss_rooms::Boss||place.sub!=sub||!place.Matches(link.run)||!here.attempt||
-       !here.scope||!here.host||!here.guest||here.host==here.guest||!here.encounter)return stock;
+    if(place.node!=boss_rooms::Boss||place.sub!=sub||!here.attempt)return stock;
+    if(!place.Matches(link.run)||!here.scope||!here.host||!here.guest||here.host==here.guest||!here.encounter){
+        // A lost link can clear its boot IDs before the script falls back.
+        // Only finish local work in the exact room and attempt we already saw.
+        if(op!=bs::Request&&op!=bs::Wave&&op!=bs::Consume&&op!=bs::Combat)return stock;
+        return bs::channel.With([&](bs::State& s){
+            if(s.closed||s.sub!=sub||s.attempt!=here.attempt||!place.start||place.start!=s.room.run)return stock;
+            const auto decision=s.Decide(op,index,stock,now);
+            if(op==bs::Combat&&decision)bs::combatPlace.store(place);
+            return decision;
+        });
+    }
+    // Resolve outside the schedule and book locks. A missing, stale or
+    // replaced actor leaves the original health action intact.
+    nr_enemy::Key key{};encounter_join::MeleeBody body{};
+    const bool health=sub==boss_rooms::Rat&&((op>=bs::PublishHealth&&op<=bs::TakeHealth)||op==bs::Share);
+    if(health&&context&&link.Fresh(now)&&enemies::worldActive&&nj::shared.actorAllowed&&
+       (enemies::channel.PeerCapabilities()&nr_enemy::CapAuthority)){
+        auto target=index;
+        if(op==bs::Share&&!link.host){
+            const auto phase=bs::channel.With([](auto& state){return state.hostPlan.phase;});
+            target=phase>=2?boss_rooms::Main:boss_rooms::Detached;
+        }
+        const bool hostEffect=op==bs::PublishHealth||(op==bs::OfferHealth&&a.size()==7&&a[5]==1);
+        if((target==boss_rooms::Main||target==boss_rooms::Detached)&&(link.host?hostEffect:op!=bs::PublishHealth)){
+            key=enemies::book.Local(target).key;
+            if(key)body=enemies::Game{context}.MeleeBinding(target,0);
+        }
+    }
     return bs::channel.With([&](bs::State& s)->std::uint64_t{
         if(here.scope!=enemies::scopeVersion.load())return stock;
         if(!s.Same(here))s.Link(here,0,false);
         if(!s.Same(here)||s.closed)return stock;
+        if(health&&s.scope==here.scope){
+            if(op==bs::Share&&!s.host&&key){
+                std::array<std::uint64_t,5> args{a[0],sub,op,key.id,stock};
+                if((s.hostPlan.phase>=2)==(key.id==boss_rooms::Main))
+                    return boss_infected::ScriptHealth(s,enemies::book,key,body,args,now);
+            }else if(op!=bs::Share)return boss_infected::ScriptHealth(s,enemies::book,key,body,a,now);
+        }
         if(op==bs::Result){
             if(a.size()!=6&&a.size()!=7)return 0;
             const bool group=a.size()==7;
@@ -108,7 +142,7 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
     if(std::find(es::Commands.begin(),es::Commands.end(),cmd)==es::Commands.end())return false;
     *out=0;
     const auto now=GetTickCount64();
-    if(cmd==boss_schedule::Command){*out=ScriptBossDecision(a,now);return true;}
+    if(cmd==boss_schedule::Command){*out=ScriptBossDecision(a,now,context);return true;}
     if(cmd==arcade::Select||cmd==arcade::Gate||cmd==arcade::Begin||cmd==arcade::Before||cmd==arcade::Append){
         *out=enemies::ArcadeEvent(a,now,context);return true;
     }

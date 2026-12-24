@@ -71,16 +71,62 @@ inline void Protocol(){
             g.With([](auto& s){Check(s.Decide(bs::SplitComplete,1,1,225)==bs::Wait,"guest camera ready before host");});
             h.With([](auto& s){Check(s.Decide(bs::SplitComplete,1,1,230)==1,"host handover");});
             deliver(h,g,b.scope,260);
-            g.With([](auto& s){Check(s.Decide(bs::SplitComplete,1,1,270)==1&&s.Decide(bs::Share,0,1,271)==2,"handover without second loss");});
+            g.With([](auto& s){Check(s.Decide(bs::SplitComplete,1,1,270)==1&&s.healthPairs&&s.Decide(bs::Share,0,1,271)==1,"handover alone cannot suppress local loss");});
             h.With([](auto& s){Check(!s.Decide(bs::Share,0,0,320),"host ended damage sharing");});
             deliver(h,g,b.scope,325);
-            g.With([](auto& s){Check(!s.Decide(bs::Share,0,1,330),"host sharing phase ended");});
+            g.With([](auto& s){Check(s.hostPlan.phase==2&&s.Decide(bs::Share,0,1,330)==1,"phase alone cannot replace the original setter");});
         }
         auto retry=b;++retry.attempt;
         g.Link(retry,20000);deliver(h,g,b.scope,1400);
         Check(g.With([](auto& s){return !s.peerAt&&s.local==bs::Plan{}&&s.hostPlan==bs::Plan{};}),"retry rejects old attempt");
     }
     std::puts("PASS r807 signed boss decisions, five consumed groups, two clamps, independent reserves, handover and retry");
+}
+inline void Ordering(){
+    for(unsigned host=0;host<6;++host)for(unsigned guest=0;guest<6;++guest)
+    for(unsigned count=1;count<=5;++count)for(bool first:{false,true})for(bool fallback:{false,true}){
+        bs::State s{};
+        s.Link(Here(br::Court,false),20000,false);
+        const unsigned opening=host<2?0:host<4?1:3;
+        bs::Update u{s.room,s.sub,1,{19,12},{39,42},true,false,{host+1,0,opening,opening}};
+        Check(s.Receive(u,1000,1000)&&s.Select(bs::levels[guest],1010)==bs::levels[host],"Court choice");
+        for(unsigned i=0;i<count;++i){
+            if(!first)Check(s.Decide(bs::Request,i,1,1100)&&!s.Decide(bs::Wave,i,2,1100),"health first waits");
+            ++u.serial;u.plan.issued|=bs::Group(i);
+            Check(s.Receive(u,1120,1120)&&s.Decide(bs::Wave,i,2,1130)==1,"host release");
+            Check(!s.Decide(bs::Wave,i,2,1130),"release cannot repeat");
+            Check(s.Decide(bs::Consume,i,1,1131)&&!s.Decide(bs::Consume,i,1,1132),"one table lookup");
+            if(fallback&&i+1==count)s.Stop("walk");
+            Check(!s.Decide(bs::Request,i,1,1140),"covered request cannot set next flag");
+        }
+        Check(!s.Decide(bs::Consume,5,1,1149),"reject out-of-bounds member action");
+        Check(s.Decide(bs::Wave,count,2,1150)==(fallback&&count<5?2u:0u),"no sixth wait or fallback lookup");
+        Check(s.Decide(bs::Request,count,1,1150)==(count<5),"only a new threshold can request");
+        auto next=Here(br::Court,false);++next.attempt;s.Link(next,20000,false);
+        Check(!s.released&&s.Decide(bs::Request,0,1,1160),"new attempt can request wave zero");
+    }
+    for(unsigned event:{37u,38u})for(unsigned mode=0;mode<4;++mode){
+        bs::State s{};const auto here=Here(br::Duo,false);s.Link(here,20000,false);
+        bs::Update u{s.room,s.sub,1,{19,12},{39,42},true,false,{2}};
+        Check(s.Receive(u,1000,1000)&&s.Select(0,1010)==1,"rifle settled");
+        if(mode==3)s.Stop("already local");
+        unsigned count{};Id when{};
+        for(Id t=2000;t<=12000;t+=20){
+            s.through=t;
+            if(mode==1&&t==5100){
+                ++u.serial;u.plan.phase=1;Check(s.Receive(u,t,t),"host recovered");
+            }
+            const bool signal=t==2000||(mode==2&&t==6000);
+            if(s.Decide(bs::Combat,1,signal,t)){++count;when=t;}
+            if(t==2000&&mode!=3){
+                auto copy=s;auto retry=here;++retry.attempt;copy.Link(retry,20000,false);copy.Stop("retry");
+                Check(!copy.combatPending&&!copy.Decide(bs::Combat,1,0,t+1),"retry discards old trigger");
+            }
+        }
+        Check(count==1&&!s.combatPending&&when==(mode==3?2000u:mode==1?5100u:5300u),
+              event==37?"one death transition":"one tension transition");
+    }
+    std::puts("PASS r807 Courthouse both orders through fallback and retry, two lost combat triggers and six controls");
 }
 inline void Controls(){
     bi::Census one;
@@ -174,7 +220,8 @@ inline void SetSeat(const bi::Room& room){
         s.hostPlan=s.local;
     });
 }
-inline void Replay(Draw data,bool reverse){
+struct Loss {unsigned maximum{},hp{},hit{},oldMax{};bool currentFirst{},barFirst{};};
+inline void Replay(Draw data,bool reverse,Loss loss={}){
     const auto id=data.id;
     const auto* role=bi::ExactRole(data.sub,id);
     Check(role&&bi::EligibleId(data.sub,id),"recorded actor role");
@@ -210,6 +257,64 @@ inline void Replay(Draw data,bool reverse){
     a.Poll(1260);b.Poll(1260);
     bi::Admit(*h,host,x,1265);bi::Admit(*g,guest,y,1265);
     Check(x.paired&&y.paired&&x.spawner==y.spawner&&x.peer==id&&y.peer==id,"both seats paired");
+    if(loss.maximum){
+        bs::State hs{},gs{};
+        hs.Link(host,15000,false);gs.Link(guest,15000,false);
+        hs.healthPairs=gs.healthPairs=true;hs.peerAt=gs.peerAt=1200;
+        hs.local.phase=gs.local.phase=gs.hostPlan.phase=1;
+        const auto call=[&](bs::State& s,bs::Operation op,Id param,Id value,bool replacement=false){
+            auto& scene=s.host?a:b;
+            auto key=scene.roster->Local(id).key;
+            const std::array<Id,7> args{bs::Command,br::Rat,op,id,0,param,value};
+            return bi::ScriptHealth(s,*scene.roster,key,{scene.handle,scene.generation+unsigned(replacement)},args,1600);
+        };
+        const auto bits=[](unsigned n){return Id(std::bit_cast<std::uint32_t>(float(n)));};
+        Check(!call(hs,bs::OfferHealth,1,loss.hit),"host runs original");
+        Check(!call(gs,bs::OfferHealth,0,0),"missing delivery stays local");
+        Check(!call(hs,bs::PublishHealth,loss.maximum,loss.hp,true),"replacement host refused");
+        Check(call(hs,bs::PublishHealth,loss.maximum,loss.hp),"publish paired result");
+        ej::EnemyPage page{},read{};
+        Check(h->Build(1620,true,host.host,host.guest,page)&&page.count==1,"emit parameters");
+        ej::Digest secret{};secret[0]=9;ej::Signer signer(secret);
+        auto wire=signer.SignEnemies(page);
+        Check(signer.Authentic(wire)&&ej::DecodeEnemies(std::span(wire).first(ej::EnemyPayloadBytes),read)&&read==page,
+              "signed maximum with same-sample current HP");
+        wire[48]^=1;Check(!signer.Authentic(wire),"signed maximum cannot change");
+        const auto& e=read.entries[0];
+        Check(e.parameters.maximum==loss.maximum&&e.health==float(loss.hp)&&e.parameters.damage==loss.hit&&
+              e.parameters.revision==1&&!e.location,"bound named result");
+        auto invalid=read;invalid.entries[0].parameters.maximum=loss.hp-1;
+        Check(!ej::DecodeEnemies(ej::EncodeEnemies(invalid),invalid),"invalid health fraction");
+        if(loss.currentFirst){
+            auto old=read;old.entries[0].parameters={};
+            g->Receive(old,1621);b.Poll(1630);++read.serial;
+            Check(b.reading.health==float(loss.hp),"ordinary current HP arrived first");
+        }
+        g->Receive(read,1640);g->Receive(read,1641);
+        if(!loss.currentFirst){b.Poll(1645);Check(!b.writes,"combined result precedes scalar correction");}
+        const auto check=[&](bs::State& state,bs::Operation op,Id word,Id v,bool replaced=false){
+            const std::array<Id,7> args{bs::Command,br::Rat,op,id,0,word,v};
+            return bi::ScriptHealth(state,*g,g->Local(id).key,{b.handle,b.generation+unsigned(replaced)},args,1650);
+        };
+        auto lost=gs;lost.Stop("delivery failed");
+        auto unpaired=gs;
+        const std::array<Id,7> absent{bs::Command,br::Rat,bs::OfferHealth,id,0,1,loss.hit};
+        Check(!bi::ScriptHealth(unpaired,*g,{}, {},absent,1650),"unpaired original action");
+        auto retry=guest;++retry.attempt;
+        unpaired.Link(retry,20000,false);
+        Check(!unpaired.detached.events&&!unpaired.main.events&&!check(unpaired,bs::OfferHealth,0,0),"no result after retry");
+        Check(!check(lost,bs::OfferHealth,1,loss.hit)&&!check(gs,bs::OfferHealth,0,0,true),"fallback or changed body");
+        auto other=gs;other.healthPairs=false;
+        Check(!check(other,bs::OfferHealth,1,loss.hit),"requires capability");
+        Check(check(gs,bs::OfferHealth,!loss.barFirst,loss.barFirst?0:loss.hit)==loss.maximum,"matching maximum");
+        const auto current=bits(loss.currentFirst?loss.hp:loss.oldMax);
+        Check(!check(gs,bs::TakeHealth,bits(loss.oldMax),current,true),"replacement between offer and take");
+        Check(check(gs,bs::TakeHealth,bits(loss.oldMax),current)==loss.hp,"consume current and maximum once");
+        if(loss.barFirst)Check(check(gs,bs::OfferHealth,1,loss.hit)==bs::AlreadyApplied,"late duplicate debit blocked");
+        Check(!check(gs,bs::TakeHealth,bits(loss.oldMax),current)&&!check(gs,bs::OfferHealth,0,0),"no repeated write");
+        Check(!check(gs,bs::OfferHealth,1,loss.hit),"missing next result runs stock");
+        return;
+    }
     Id t=1500;
     for(float hp:{70.f,84.f,1.f}){
         a.reading.health=hp;a.Poll(t);send(a,b,host,t+5);b.Poll(t+10);
@@ -228,7 +333,15 @@ inline void Replay(Draw data,bool reverse){
     Check(b.issues==1&&g->Local(id).killed&&!g->Local(id).guestDeathReported,"one death per verified life");
 }
 inline void Run(){
-    Protocol();Controls();
+    Protocol();Controls();Ordering();
+    for(bool first:{false,true})for(bool bar:{false,true}){
+        for(unsigned scale:{1u,2u,8u})for(unsigned initial:{400u,600u,800u})for(unsigned hit:{20u,40u,48u}){
+            const auto after=initial*scale-3*hit/4;
+            Replay({br::Rat,br::Detached,19326,17520},first,{after,after,hit,initial*scale,first,bar});
+        }
+        Replay({br::Rat,br::Main,16786,9234},first,{1043,500,0,1900,first,bar});
+    }
+    std::puts("PASS r807 signed Rat King current and maximum, 27 shared losses and reset, both arrival orders, replacement and retry");
     for(bool reverse:{false,true}){
         for(auto d:observed)Replay(d,reverse);
         for(unsigned slot=9;slot<bs::Slots;++slot)Replay({br::Court,bs::Member(br::Court,slot),101,201},reverse);

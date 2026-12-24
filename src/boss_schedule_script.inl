@@ -18,6 +18,42 @@ inline void ResultAt(Code c,Id sub,unsigned after,unsigned slot,unsigned source,
     if(OpOf(stock)==Ret)c.body.push_back(stock);
     else c.Resume(after,stock);
 }
+// Both original setters take integer HP. Ask for an absolute pair at the
+// local effect and again before the bar reads its fraction, in case the
+// host result arrived later or only the host saw the attack. No VM wait.
+inline void ApplyBossHealth(Code c,Id actor,unsigned pc,bool local){
+    namespace bs=boss_schedule;
+    const auto original=c.Redirect(pc);
+    c.Sym(27,boss_rooms::Rat);c.Sym(20,actor);c.Op(U16,21);
+    c.Op(U16,22,local);
+    if(local&&actor==boss_rooms::Detached)c.Op(Move,23,1);else c.Op(U16,23);
+    c.Op(U16,28,bs::OfferHealth);
+    c.Event(bs::Command,24,{27,28,20,21,22,23});
+    const auto missing=c.JumpTo(IfNot,24);
+    c.Sym(25,bs::AlreadyApplied);c.Op(Equal,25,25,24);
+    const auto handled=c.JumpTo(If,25);
+    c.Call(Sid("get-object-max-health"),30,{20});c.Call(Sid("get-object-health"),31,{20});
+    c.Op(U16,28,bs::TakeHealth);
+    c.Event(bs::Command,25,{27,28,20,21,30,31});
+    const auto changed=c.JumpTo(IfNot,25);
+    c.Sym(26,bs::AlreadyApplied);c.Op(Equal,26,26,25);
+    const auto same=c.JumpTo(If,26);
+    c.Float(26,0);c.Call(Sid("set-health-parameters"),46,{20,26,26,24,25});
+    c.Here(same);c.Here(handled);
+    if(local){c.Op(U16,0);c.Op(Ret);}
+    c.Here(changed);c.Here(missing);c.Resume(pc,original);
+}
+inline void PublishBossHealth(Code c,Id actor,unsigned after,unsigned maximum,unsigned hp){
+    const auto original=c.Redirect(after);
+    c.Sym(20,actor);c.Op(U16,21);
+    c.Call(Sid("get-object-max-health"),30,{20});c.Call(Sid("get-object-health"),31,{20});
+    // Only publish a confirmed result. All calls fit the seven-word event.
+    c.Op(26,24,maximum);c.Op(34,24,24,30);const auto wrongMax=c.JumpTo(IfNot,24);
+    c.Op(26,24,hp);c.Op(34,24,24,31);const auto wrongHp=c.JumpTo(IfNot,24);
+    c.Sym(27,boss_rooms::Rat);c.Op(U16,28,boss_schedule::PublishHealth);
+    c.Event(boss_schedule::Command,46,{27,28,20,21,maximum,hp});
+    c.Here(wrongMax);c.Here(wrongHp);c.Resume(after,original);
+}
 inline void ScriptBoss(Code c,Edit edit){
     namespace bs=boss_schedule;
     namespace br=boss_rooms;
@@ -33,22 +69,40 @@ inline void ScriptBoss(Code c,Edit edit){
         ResultAt(c,br::Court,94,0,1,0);
         ResultAt(c,br::Court,102,1,1,0);
         break;
+    case Edit::CourtRequest:
+        for(unsigned i=0;i<5;++i){
+            const unsigned pc=20+33*i;
+            const auto broadcast=c.Redirect(pc);
+            c.Op(U16,21,i);c.Op(U16,22,1);AskBoss(c,br::Court,bs::Request,21,22,23);
+            // Always mark the original threshold done, even if the group
+            // has already run. Preserve the shared boolean for live requests.
+            c.JumpTo(IfNot,23,pc+4);c.Resume(pc,broadcast);
+        }
+        break;
     case Edit::CourtWait:{
         // Leave the host's wait-boolean, request coalescing and flag clear
         // intact. A guest consumes exactly one published group per iteration.
         const auto stock=c.Redirect(0);
         const auto poll=c.Pc();
         c.Field("get-int32","wave-count",21);c.Op(U16,22,2);
+        c.Op(U16,24,5);c.Op(32,24,21,24);
+        const auto done=c.JumpTo(IfNot,24);
         AskBoss(c,br::Court,bs::Wave,21,22,23);
         c.Op(Equal,24,23,22);const auto original=c.JumpTo(If,24);
-        const auto go=c.JumpTo(If,23);
+        const auto go=c.JumpTo(If,23);c.Here(done);
         c.Call(Sid("wait-one-frame"),46,{});c.JumpTo(Branch,0,poll);
         c.Here(go);c.Op(U16,0);c.Op(Ret);c.Here(original);c.Resume(0,stock);break;
     }
     case Edit::CourtMembers:{
         // Save the actual index used by darray-at. The array, foreach, spawn,
         // npc-spawned callbacks and wave-count increment run unchanged.
-        auto stock=c.Redirect(8);c.Op(Move,20,2);c.Resume(8,stock);
+        auto stock=c.Redirect(8);
+        c.Op(U16,24,5);c.Op(32,24,2,24);
+        const auto valid=c.JumpTo(If,24);c.Op(U16,0);c.Op(Ret);
+        c.Here(valid);c.Op(Move,20,2);c.Op(U16,22,1);
+        AskBoss(c,br::Court,bs::Consume,20,22,23);
+        const auto fresh=c.JumpTo(If,23);c.Op(U16,0);c.Op(Ret);
+        c.Here(fresh);c.Resume(8,stock);
         stock=c.Redirect(170);
         c.Sym(27,br::Court);c.Op(U16,28,bs::Result);
         c.Event(bs::Command,46,{27,28,20,4,5,2});c.Resume(170,stock);break;
@@ -95,11 +149,16 @@ inline void ScriptBoss(Code c,Edit edit){
     case Edit::Attacked:{
         const auto stock=c.Redirect(18);
         c.Op(U16,21);AskBoss(c,br::Rat,bs::Share,21,0,22);
-        c.Op(U16,23,2);c.Op(Equal,23,22,23);
-        const auto skip=c.JumpTo(If,23);
         c.Op(Move,0,22);c.Resume(18,stock);
-        c.Here(skip);c.Op(U16,0);c.Op(Ret);break;
+        // Keep the attacked-body check and local fake-health bookkeeping.
+        ApplyBossHealth(c,br::Detached,45,true);
+        PublishBossHealth(c,br::Detached,82,10,11);break;
     }
+    case Edit::Inactive:
+        ApplyBossHealth(c,br::Main,0,true);
+        PublishBossHealth(c,br::Main,30,6,7);break;
+    case Edit::MainBar:case Edit::DetachedBar:
+        ApplyBossHealth(c,edit==Edit::MainBar?br::Main:br::Detached,0,false);break;
     default:break;
     }
 }

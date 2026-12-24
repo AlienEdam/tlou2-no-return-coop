@@ -1,8 +1,8 @@
 #pragma once
 #include "arcade_arrivals.hpp"
 
-// Boss messages carry decisions about the original scripts only. Health, hits,
-// life witnesses and deaths keep using the ordinary authenticated enemy book.
+// Boss messages negotiate script decisions. Health, hits, life witnesses and
+// deaths keep using the authenticated enemy book.
 namespace standalone::boss_schedule {
 namespace br=boss_rooms;
 namespace bi=boss_infected;
@@ -11,8 +11,13 @@ using br::Sid;
 using arcade::Epoch;
 using theater::Room;
 constexpr Id Command=Sid("nr-scripted-boss");
-enum Operation : unsigned {Choose,Wave,Result,Phase,Combat,Reserve,SplitComplete,Share};
-constexpr Id Wait=3;
+enum Operation : unsigned {Choose,Wave,Result,Phase,Combat,Reserve,SplitComplete,Share,
+                           Request,PublishHealth,OfferHealth,TakeHealth,Consume};
+constexpr Id Wait=3,AlreadyApplied=0x7fffffff;
+struct HealthTrack {
+    unsigned events{},applied{},offered{};
+    Id book{},generation{},damage{},maximum{};
+};
 constexpr unsigned Slots=13;
 constexpr unsigned waves[]{2,4,7,9,11,13};
 constexpr unsigned sources[]{1,2,3,4,3,4,5,6,7,7,8,7,9};
@@ -84,9 +89,11 @@ struct Update {
     Epoch sender{},receiver{};
     bool host{},fallback{};
     Plan plan{};
+    bool healthPairs{};
 };
+constexpr unsigned HealthPairs=2;
 template<class Signer> std::vector<std::uint8_t> Encode(const Signer& signer,const Update& u){
-    std::vector<std::uint8_t> b{'B','S','C','1',std::uint8_t(u.host),std::uint8_t(u.fallback),
+    std::vector<std::uint8_t> b{'B','S','C','1',std::uint8_t(u.host),std::uint8_t(unsigned(u.fallback)|(u.healthPairs?HealthPairs:0)),
         std::uint8_t(u.plan.choice),std::uint8_t(u.plan.phase)};
     for(Id v:{u.room.host,u.room.guest,u.room.run,u.room.encounter,u.sub,u.serial,u.sender.scope,u.sender.attempt,
               u.receiver.scope,u.receiver.attempt,Id{u.plan.issued},Id{u.plan.success}})
@@ -95,14 +102,16 @@ template<class Signer> std::vector<std::uint8_t> Encode(const Signer& signer,con
 }
 inline bool Marker(std::span<const std::uint8_t> b){return b.size()>=4&&!std::memcmp(b.data(),"BSC1",4);}
 template<class Signer> bool Decode(const Signer& signer,std::span<const std::uint8_t> b,Update& out){
-    if(!Marker(b)||b.size()!=104+arcade::Mac||b[4]>1||b[5]>1)return false;
+    if(!Marker(b)||b.size()!=104+arcade::Mac||b[4]>1||b[5]>(HealthPairs|1))return false;
     const auto mac=signer.ExtensionMac(b.first(104));unsigned diff{};
     for(unsigned i=0;i<arcade::Mac;++i)diff|=mac[i]^b[104+i];
     if(diff)return false;
     unsigned at=8;
     auto read=[&]{Id v{};for(unsigned i=0;i<8;++i)v|=Id{b[at++]}<<(i*8);return v;};
     Update u{};u.room={read(),read(),read(),read()};u.sub=read();u.serial=read();
-    u.sender={read(),read()};u.receiver={read(),read()};u.host=b[4]!=0;u.fallback=b[5]!=0;
+    u.sender={read(),read()};u.receiver={read(),read()};u.host=b[4]!=0;u.fallback=(b[5]&1)!=0;
+    u.healthPairs=(b[5]&HealthPairs)!=0;
+    if(u.healthPairs&&u.sub!=br::Rat)return false;
     const auto issued=read(),success=read();
     if(!u.room||!u.serial||!u.sender||issued>=Bit(Slots)||success>=Bit(Slots))return false;
     u.plan={b[6],b[7],unsigned(issued),unsigned(success)};
@@ -115,7 +124,9 @@ struct State {
     Id sub{},scope{},attempt{},until{},lastSent{},sent{},seen{},peerAt{},first{},through{},lost{};
     Epoch peer{};
     Plan local{},hostPlan{};
-    bool host{},closed{},fallback{};
+    bool host{},closed{},fallback{},combatPending{},healthPairs{};
+    unsigned released{},consumed{};
+    HealthTrack main{},detached{};
     const char* reason{""};
     bool Same(const bi::Room& r)const{
         return room&&r.node==br::Boss&&r.sub==sub&&r.attempt&&attempt==r.attempt&&host==r.hosting&&
@@ -131,7 +142,7 @@ struct State {
             *this={};through=progress;room={r.host,r.guest,r.run,r.encounter};sub=r.sub;
             host=r.hosting;attempt=r.attempt;
         }else if(scope!=r.scope){
-            peer={};peerAt=seen=lastSent=sent=0;
+            peer={};peerAt=seen=lastSent=sent=0;healthPairs=false;
             if(local.issued||local.phase)Stop("connection changed during script");
         }
         scope=r.scope;until=expiry;closed|=closing;
@@ -148,7 +159,7 @@ struct State {
             if(local.choice&&hostPlan.choice&&local.choice!=hostPlan.choice)Stop("different choices");
         }
         if(u.fallback)Stop("peer running locally");
-        peer=u.sender;peerAt=now;seen=u.serial;lost=0;
+        peer=u.sender;peerAt=now;seen=u.serial;lost=0;healthPairs=u.healthPairs;
         return true;
     }
     bool Expired(Id now,Id start)const{
@@ -176,23 +187,47 @@ struct State {
     // consumed group, not a prediction from either player's current HP.
     Id Decide(Operation op,Id index,Id stock,Id now){
         if(op==Choose)return Select(stock,now);
+        // The threshold script and the group's wait run on different tracks.
+        // Suppress just the late broadcast. Stock still retires that threshold.
+        if(sub==br::Court){
+            if(op==Consume){
+                if(index>=5||index<consumed)return 0;
+                consumed=unsigned(index)+1;
+                if(consumed>released)released=consumed;
+                return 1;
+            }
+            if(op==Request)return index<5&&index>=released;
+            if(op==Wave&&(index>=5||index<released))return 0;
+        }
+        const bool combat=op==Combat&&sub==br::Duo&&index==1;
+        if(combat){
+            if(local.phase)return 0;
+            combatPending|=stock!=0;
+        }
+        if(op==Share&&sub==br::Rat){
+            if(host&&!stock)local.phase=2;
+            // A schedule alone never proves delivery of a health change.
+            return stock;
+        }
         if(!host&&!Ready(now)&&!fallback){
             if(!lost)lost=now;
-            if(!Expired(now,lost))return op==SplitComplete?Wait:op==Share?stock:0;
+            if(!Expired(now,lost))return op==SplitComplete?Wait:0;
             Stop("lost schedule");
+        }
+        if(combat){
+            if((host||fallback)?!combatPending:!hostPlan.phase)return 0;
+            combatPending=false;local.phase=1;return 1;
         }
         if(fallback)return stock;
         if(op==Wave&&sub==br::Court&&index<5){
             const auto mask=Group(unsigned(index));
-            return host?stock:(hostPlan.issued&mask)==mask;
+            if(host)return stock;
+            if(index!=released||(hostPlan.issued&mask)!=mask)return 0;
+            ++released;return 1;
         }
         if(op==Reserve&&sub==br::Duo&&index>=1&&index<=2)
             return host?stock:bool(hostPlan.issued&Bit(unsigned(index)));
-        if(op==Share&&sub==br::Rat){
-            if(host){if(!stock)local.phase=2;return stock;}
-            return hostPlan.phase>=2?0:2; // skip the secondary debit, already in host HP
-        }
-        if((op==Combat&&sub==br::Duo&&index==1)||(op==Phase&&sub==br::Court&&index>=1&&index<=2)||
+        if((op==Phase&&sub==br::Court&&index>=1&&index<=2)||
            (op==SplitComplete&&sub==br::Rat&&index==1)){
             if(local.phase>=index)return op==SplitComplete;
             const bool go=host?stock!=0:hostPlan.phase>=index;
@@ -219,7 +254,7 @@ public:
             if(!s.Active(now)||(s.lastSent&&LocalObservationAge(now,s.lastSent)<50))return;
             s.lastSent=now;
             u={s.room,s.sub,++s.sent,{s.scope,s.attempt},s.peer,s.host,s.peerAt&&s.fallback,
-               s.host&&s.peerAt?s.local:Plan{}};
+               s.host&&s.peerAt?s.local:Plan{},s.sub==br::Rat};
         }
         send(Encode(signer,u));
     }
@@ -236,7 +271,9 @@ public:
            <<",\"peerAt\":"<<s.peerAt<<",\"host\":"<<s.host<<",\"choice\":"<<s.local.choice
            <<",\"phase\":"<<s.local.phase<<",\"issued\":"<<s.local.issued<<",\"success\":"<<s.local.success
            <<",\"hostPhase\":"<<(s.host?s.local:s.hostPlan).phase<<",\"hostSuccess\":"<<(s.host?s.local:s.hostPlan).success
-           <<",\"refused\":\""<<s.reason<<"\"}";
+           <<",\"released\":"<<s.released<<",\"consumed\":"<<s.consumed<<",\"combatPending\":"<<s.combatPending
+           <<",\"mainApplied\":"<<s.main.applied<<",\"detachedApplied\":"<<s.detached.applied
+           <<",\"healthPairs\":"<<s.healthPairs<<",\"refused\":\""<<s.reason<<"\"}";
     }
 };
 inline Channel channel;

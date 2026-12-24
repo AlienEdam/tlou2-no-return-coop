@@ -3,7 +3,7 @@
 namespace scaling_vm {
 #include "theater_script.inl"
 enum class Edit { Clock,Spawn,Full,Health,Garage,Attached,Detached,Split,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals,ArcadeThreshold,ArcadeTrigger,ArcadeMembers,ArcadeTimer,Preparation,BagOpen,BagClose,PrepEnd,LiveMenu,
-    CourtOpening,CourtWait,CourtMembers,CourtPhase,CourtSet,Rifle,CombatPoll,SearchDeath,SearchTension,MolotovWait,Molotov,RevolverWait,Revolver,Handover };
+    CourtOpening,CourtWait,CourtMembers,CourtPhase,CourtSet,Rifle,CombatPoll,SearchDeath,SearchTension,MolotovWait,Molotov,RevolverWait,Revolver,Handover,CourtRequest,MainBar,DetachedBar };
 struct Route {
     const char* manager;const char* state;const char* track;unsigned index,kind;Id event,hash;
     Edit edit;std::array<unsigned,2> strings{};
@@ -53,7 +53,10 @@ constexpr Route routes[]{
     {"ss-archer-brute-fight","combat","npc-scar-pistol-molotov-1",1,0,0,0xd901cc0f78bf53f4,Edit::Molotov},
     {"ss-archer-brute-fight","combat","npc-scar-revolver-1",0,0,0,0xf397a0fea14df7ab,Edit::RevolverWait},
     {"ss-archer-brute-fight","combat","npc-scar-revolver-1",1,0,0,0xb1e93859ba846f6f,Edit::Revolver},
-    {"ss-t2r-med-ratking-split","wait-for-split","main",6,0,0,0x52c8e3cece533110,Edit::Handover}
+    {"ss-t2r-med-ratking-split","wait-for-split","main",6,0,0,0x52c8e3cece533110,Edit::Handover},
+    {"ss-bloater-king","--script--","main",1,3,0,0x8a3e820115ce367d,Edit::CourtRequest},
+    {"ss-t2r-med-ratking-fight-lower-phase","post-split","main",0,3,0,0xf1b242c575389735,Edit::MainBar},
+    {"ss-t2r-med-ratking-fight-lower-phase","post-split","main",1,3,0,0x74deff407898ecc6,Edit::DetachedBar}
 };
 #include "arcade_script.inl"
 #include "boss_schedule_script.inl"
@@ -205,7 +208,7 @@ inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Progr
         if(!SetupBoss(c,fn.count,sub,route.index))return false;
     }else{
         Boss(c,route.edit,fn.count);
-        if(route.edit==Edit::Attacked)ScriptBoss(c,route.edit);
+        if(route.edit==Edit::Attacked||route.edit==Edit::Inactive)ScriptBoss(c,route.edit);
     }
     fn.count=c.Pc();out.body.insert(out.body.end(),symbols.begin(),symbols.end());
     fn.code=reinterpret_cast<Id>(out.body.data());fn.symbols=fn.code+8ULL*fn.count;
