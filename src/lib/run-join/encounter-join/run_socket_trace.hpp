@@ -3,12 +3,13 @@
 #include <cstdint>
 #include <ostream>
 #include <span>
+#include "../../../hunted_wire.hpp"
 
 namespace encounter_join {
 // One writer (network worker). The status worker gets a value copy. Untrusted
 // wire labels are only for counting, never dispatch. No addresses or payloads.
 struct RunSocketTrace {
-    enum Kind { Other,Hello,Start,Reply,Rules,Enemy,Friend,Direct,Count };
+    enum Kind { Other,Hello,Start,Reply,Rules,Enemy,Friend,Direct,Preparation,Count };
     enum Reason { Source,Port,NoPair,Rate,Size,Mac,Form,NeedHello,RoleMismatch,Receiver,
                   Stale,Ignored,Replay,PairReset,ReasonCount };
     struct Row {
@@ -34,6 +35,7 @@ struct RunSocketTrace {
     Window& Current(){return active?pairs[active-1]:unpaired;}
     static Kind Classify(std::span<const std::uint8_t> b){
         if(b.size()<4||b[0]!='N')return Other;
+        if(standalone::hunted_prep::PreparationWire(b))return Preparation;
         if((b[1]=='D'&&(b[2]=='A'||b[2]=='J')&&b[3]=='1')||
            (b[1]=='H'&&b[2]=='P'&&b[3]=='1'))return Direct;
         if(b[1]!='R'||b[3]!='1')return Other;
@@ -42,7 +44,7 @@ struct RunSocketTrace {
     }
     Row& Message(std::span<const std::uint8_t> b){return Current().rows[Classify(b)];}
     void Write(std::ostream& out)const{
-        static constexpr const char* names[Count]={"other","hello","start","reply","rules","enemy","friend","direct"};
+        static constexpr const char* names[Count]={"other","hello","start","reply","rules","enemy","friend","direct","huntedPreparation"};
         static constexpr const char* why[ReasonCount]={"source","port","noPair","rate","size","mac","form",
             "needHello","role","receiver","stale","ignored","replay","pairReset"};
         const auto write=[&](const Window& window){

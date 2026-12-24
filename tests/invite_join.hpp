@@ -159,6 +159,22 @@ inline void LiveControl(){
           !svc.path.active&&svc.path.routes.empty()&&svc.lobby.phase==lobby::Phase::Off&&
           !lobby::Current(job,svc,shared,now)&&!svc.path.Answer(pending,now),"LAN proof closes competing invite");
     EarlyRead(key);
+    // Stop on the network worker while the paired control socket is still live.
+    Control receiver;receiver.Start(key,true);
+    Check(network.LeaveOnShutdown(),"orderly host departure sent");
+    bool left=false;
+    const auto deadline=GetTickCount64()+2000;
+    while(!left&&GetTickCount64()<deadline){
+        std::array<std::uint8_t,2048> bytes{};sockaddr_in from{};
+        const int size=guest.ReceiveNow(from,bytes);
+        if(size<0){Sleep(1);continue;}
+        ControlMessage message;
+        if(Address(target.ip,target.port).Same(from)&&
+           receiver.Receive(join_flow::Span(bytes.data(),size),GetTickCount64(),message))
+            left=message.kind==ControlKind::Leave;
+    }
+    Check(left,"authenticated Leave received on orderly host shutdown");
+    std::puts("PASS r808 orderly host shutdown sends signed Leave over the live control socket");
     shared.Cancel();network.Before(GetTickCount64());
     Check(!svc.Hosting()&&!lobby::Current(job,svc,shared,now)&&!svc.path.Answer(pending,now),"late reply cannot revive after Leave");
     std::puts("PASS r582 open invite and authenticated LAN join, lost Accept, stale and replaced invites");

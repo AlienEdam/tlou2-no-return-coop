@@ -118,6 +118,7 @@ struct Shared {
     // Called under the frame publisher's lock. Worker reads never refresh this sample.
     void PublishFrameScene(Scene scene,Hub hub,std::uint32_t sequence,std::uint64_t now){
         local.scene=scene;local.hub=StartingHost()?preRun.firstHub:hub;
+        if(guestExitAttempt&&(scene!=Scene::Encounter||(sequence&&sequence!=guestExitPlace.start)))guestExitAttempt=0;
         if(auto* state=standalone::exit_observations::live.load())
             state->Scene((std::uint64_t(sequence)<<8)|(1+static_cast<unsigned>(scene)),now);
     }
@@ -125,6 +126,30 @@ struct Shared {
     std::uint32_t pendingEntryStart{};
     bool entryInProgress{},entryReturnSupported{};
     std::atomic<std::uint64_t> entryReturnAttempt{},entryReturnCalls{},entryMenuConfirmed{};
+    // Keep the joined ticket, not the incremented ticket after unpairing.
+    // This request is separate from the retrying entry-failure return.
+    std::atomic<std::uint64_t> guestExitAttempt{};
+    Place guestExitPlace{};
+    bool SameGuestEncounter(Place place)const{
+        return place.node==guestExitPlace.node&&place.sub==guestExitPlace.sub&&
+            (!place.start||place.start==guestExitPlace.start);
+    }
+    template<class Current,class Unfinished,class Quit>
+    void ServiceGuestExit(Current current,Unfinished unfinished,Quit quit){
+        const auto ticket=guestExitAttempt.load();
+        if(!ticket)return;
+        const auto place=current();
+        {
+            std::lock_guard guard(mutex);
+            if(ticket!=guestExitAttempt)return;
+            const bool valid=entryReturnSupported&&flow.Client()&&!flow.Paired()&&flow.OfflineResultsAttempt()==ticket&&
+                local.scene==Scene::Encounter&&SameGuestEncounter(local.place)&&SameGuestEncounter(place)&&
+                unfinished(ticket,guestExitPlace);
+            // A score callback can revoke the request even during the last read.
+            if(guestExitAttempt.exchange(0)!=ticket||!valid)return;
+        }
+        quit(); // Once, on the frame thread, outside the network lock.
+    }
     bool EntryReturnCurrent() const {
         return entryReturnAttempt&&entryReturnAttempt==flow.Attempt()&&flow.State()==Stage::Failed;
     }
@@ -189,6 +214,12 @@ struct Shared {
     void Apply(Effects e) {
         if(e.promptAddress||e.probe||e.connect||e.unpair||e.continueRun)networkActivity.Begin();
         if(e.unpair){
+            // Only an accepted remote Leave (including a quiet menu return)
+            // or an expired heartbeat can end a joined guest this way.
+            const auto lost=flow.OfflineResultsAttempt();
+            guestExitPlace=local.place;
+            guestExitAttempt=lost&&!e.sendLeave&&flow.Client()&&entryReturnSupported&&!entryInProgress&&
+                local.scene==Scene::Encounter&&SamePlace(local.scene,local.place,local.scene,local.place)?lost:0;
             entryInProgress=false;
             const auto why=flow.Error();
             // Freeze the reason before Stop clears this setup. An ordinary

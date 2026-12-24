@@ -32,6 +32,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     const auto now=sample.now;
     std::ostringstream out;
     const auto coordinator=r21_combat_coordinator::Counts();
+    const auto preparation=hunted_prep::channel.Status();
     auto writeRows=[&out](const auto& rows){
         out<<"{\"first\":"<<rows.first<<",\"second\":"<<rows.second
            <<",\"firstWithPartner\":"<<rows.firstWithPartner<<",\"secondIsPartner\":"<<rows.secondIsPartner
@@ -44,6 +45,8 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"entryReturnSupported\":"<<(sample.join.entryReturnSupported?"true":"false")
        <<",\"entryReturnAttempt\":"<<nj::shared.entryReturnAttempt<<",\"entryReturnCalls\":"<<nj::shared.entryReturnCalls
        <<",\"entryMenuConfirmed\":"<<nj::shared.entryMenuConfirmed
+       <<",\"huntedPreparation\":{\"received\":"<<preparation.received<<",\"applied\":"<<preparation.applied
+       <<",\"activeWaves\":"<<preparation.activeWaves<<"}"
        <<",\"startsSentToGame\":"<<hooks.latch.Sends()<<",\"boardImport\":"<<boardImport<<",\"boardReason\":"<<boardReason
        <<",\"seedRules\":{\"forced\":"<<hooks.rules.seedForced<<",\"applied\":"<<hooks.rules.applied
        <<",\"refused\":"<<hooks.rules.notApplied<<",\"reason\":\""<<ApplyReasonName(hooks.rules.reason.load())
@@ -802,6 +805,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             }
         }
     }
+    nj::network.LeaveOnShutdown();
     if(status_quit::waitGateway)workers.gateway.request_stop();
     workers.lobby.request_stop();
 

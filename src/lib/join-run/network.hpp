@@ -4,6 +4,7 @@
 #include "source_rate.hpp"
 #include "internet_join.hpp"
 #include "direct_service.hpp"
+#include "../../hunted_wire.hpp"
 #include "board_transfer.hpp"
 #include "../../player_playback.hpp"
 #include "../../tw_player_state.hpp"
@@ -295,7 +296,16 @@ class Network {
         join_flow::pairing.Set(endpoint.ip,client&&!punched?target_.port:port,key);
     }
 public:
+    // The worker still owns the live control key and both sockets here.
+    // Do not wait for an acknowledgement or for a busy game callback.
+    bool LeaveOnShutdown(){
+        std::unique_lock guard(shared.mutex,std::try_to_lock);
+        if(!guard||!control_.Active()||shared.flow.Client()||
+           (!shared.flow.Paired()&&!shared.leavePending))return false;
+        return SendPeer(peer_,control_.Encode(ControlKind::Leave,shared.local));
+    }
     bool DirectDatagram(const sockaddr_in& sender,join_flow::Span bytes,std::uint64_t readAt) {
+        if(standalone::hunted_prep::PreparationWire(bytes))return false;
         const bool envelope=direct::Prefix(bytes,"NDA1")||direct::Prefix(bytes,"NDJ1");
         if(!envelope&&!direct::Prefix(bytes,"NHP1")&&!stun::Marker(bytes))return false;
         const join_flow::Endpoint from{ntohl(sender.sin_addr.s_addr),ntohs(sender.sin_port)};

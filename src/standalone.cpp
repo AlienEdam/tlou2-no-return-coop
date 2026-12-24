@@ -203,6 +203,16 @@ void __fastcall MovementFrame() noexcept {
 // It checks the main-menu task before dispatch, even while scripts are quiet.
 void ServiceEntryReturn(std::uint64_t now){
     auto& join=nj::shared;
+    const auto quit=[&]{
+        std::uint64_t ignored{};
+        if(failed_board::Hud{nullptr}.Call(failed_board::retail::QuitToMainMenu,{},ignored))++join.entryReturnCalls;
+    };
+    join.ServiceGuestExit([]{
+        if(actors::departing||nj::native::CurrentScene()!=nj::Scene::Encounter)return nj::Place{};
+        return actors::CurrentPlace(nj::Scene::Encounter);
+    },[](std::uint64_t ticket,nj::Place place){
+        return encounter_outcome::journal.UnfinishedGuest(ticket,place.start,place.sub);
+    },quit);
     const auto attempt=join.entryReturnAttempt.load();
     if(!attempt)return;
     {
@@ -217,10 +227,7 @@ void ServiceEntryReturn(std::uint64_t now){
         const auto task=lookup(gameBase+0x933c850,Sid("main-menu"),Sid("menu"));
         unsigned state{};
         return task&&nj::native::Read(task+0x60,state)&&state==3;
-    },[&]{
-        std::uint64_t ignored{};
-        if(failed_board::Hud{nullptr}.Call(failed_board::retail::QuitToMainMenu,{},ignored))++join.entryReturnCalls;
-    });
+    },quit);
     if(confirmed){
         std::lock_guard lock(join.mutex);
         if(join.EntryReturnCurrent()&&join.entryReturnAttempt==attempt){
@@ -873,6 +880,8 @@ void ObserveCaptureArgs(capture_events::Source source,std::uint64_t count,const 
 }
 void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::uint64_t argument=0){
     using Event=encounter_outcome::Event;
+    // Stock can start results after disconnect has suspended the journal.
+    if(encounter_outcome::LocalResult(event))nj::shared.guestExitAttempt=0;
     if(event==Event::RunFailed||event==Event::ObjectiveFailed||event==Event::FailedBanner||
        event==Event::Abandoned||event==Event::PostFlow)assault_director::director.EndCount();
     if(event!=Event::Count&&event!=Event::CompleteBanner&&event!=Event::FailedBanner){

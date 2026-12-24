@@ -18,6 +18,14 @@ inline constexpr std::array Names{"encounter", "assault success", "encounter com
     "statistics page", "post flow complete", "partner retirement", "partner removed", "hideout entry",
     "returned partner", "complete banner", "failed banner", "first return banner", "npc died", "all waves completed"};
 static_assert(Names.size()==static_cast<std::size_t>(Event::Count));
+inline bool LocalResult(Event event){
+    switch(event){
+    case Event::DirectorSuccess:case Event::Complete:case Event::Credited:case Event::ObjectiveFailed:
+    case Event::RunFailed:case Event::Abandoned:case Event::Score:case Event::Statistics:
+    case Event::PostFlow:case Event::CompleteBanner:case Event::FailedBanner:case Event::Hideout:return true;
+    default:return false;
+    }
+}
 inline Event Message(Id sid){
     switch(sid){
     case Sid("all-waves-completed"):return Event::AllWavesCompleted;
@@ -146,6 +154,17 @@ public:
         return unfinishedGuest&&(!e.joinedGuest||e.postFinished)?0:e.ticket;
     }
     void Suspend(){active_.store(0,std::memory_order_release);}
+    // Losing the peer suspends recording and clears the network sequence.
+    // The last local encounter still identifies the guest awaiting a frame.
+    bool UnfinishedGuest(Id ticket,Id sequence,Id map)const{
+        std::lock_guard guard(mutex_);
+        if(!count_||!ticket||!sequence||!map)return false;
+        const auto& e=records_[(count_-1)%records_.size()];
+        if(!e.joinedGuest||e.ticket!=ticket||e.sequence!=sequence||e.map!=map||e.postFinished)return false;
+        for(unsigned i=0;i<e.points.size();++i)
+            if(e.points[i].count&&LocalResult(static_cast<Event>(i)))return false;
+        return true;
+    }
     void Begin(Id ticket,Id seq,Id map,const Sample& start,bool joinedGuest=false){
         if(!ticket||!seq||!map)return;
         std::lock_guard guard(mutex_);

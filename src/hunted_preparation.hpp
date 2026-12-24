@@ -1,5 +1,7 @@
 #pragma once
 #include "coop_time_inputs.hpp"
+#include "hunted_wire.hpp"
+#include <atomic>
 #include "lib/enemy/pose_wire.hpp"
 #include "lib/enemy/types.hpp"
 #include "lib/run-join/encounter-start/start_core.hpp"
@@ -7,7 +9,6 @@
 
 namespace standalone::hunted_prep {
 using Id=std::uint64_t;
-using Bytes=std::span<const std::uint8_t>;
 using Link=nr_enemy::Link;
 using coop_time::Inputs;
 using encounter_start::Sid;
@@ -65,8 +66,6 @@ struct Packet {
     bool host{},open{},request{};
     Times times{};
 };
-constexpr unsigned BodyBytes=4+32+5*8+1+8;
-inline bool Marker(Bytes b){return b.size()>=4&&!std::memcmp(b.data(),"NHP1",4);}
 inline auto Encode(const Packet& p){
     nr_enemy::pose::Out o;
     o.Put(0x3150484e,4);o.Put(p.room.host,8);o.Put(p.room.guest,8);o.Put(p.room.map,8);
@@ -120,10 +119,13 @@ class Channel {
     bool ready_{},observed_{},connected_{};
     Room route_{};
     bool host_{};
+    std::atomic<Id> received_{},applied_{},activeWaves_{};
+    std::atomic<bool> awaitingWave_{};
     static bool Recent(Id now,Id at,Id limit){return at&&Age(now,at)<limit;}
     // One exit for either role, even if a new pairing arrives before the
     // script polls again. Retain only this local action's clock and input.
     void Retire(){
+        awaitingWave_=false;
         if(r.period&&!r.finished&&!r.ended){
             release_={.times=r.host||!r.heard?r.times:r.snapshot,.guest=!r.host,.period=r.period,
                       .local=r.local};
@@ -163,6 +165,12 @@ class Channel {
         }
     }
 public:
+    struct Counts {Id received,applied,activeWaves;};
+    Counts Status()const{return {received_.load(),applied_.load(),activeWaves_.load()};}
+    // The active survival loop is separate from the last preparation update.
+    void ActiveWave(){
+        if(awaitingWave_.load(std::memory_order_relaxed)&&awaitingWave_.exchange(false))++activeWaves_;
+    }
     void Route(Room room,bool host,bool capable,bool connected,Reading reading=Reading::Present){
         std::lock_guard lock(mutex_);
         // Session identity comes from the agreed start, independently of
@@ -203,6 +211,7 @@ public:
               bool replay=false,bool retryStock=false){
         std::lock_guard lock(mutex_);
         if(begin){
+            awaitingWave_=false;
             // While the original pair negotiates support, stock can check
             // again at its next tick. A cut also retires this invitation.
             if(retryStock&&(!r.room.Paired()||!hunt))return {};
@@ -257,6 +266,8 @@ public:
            v.revision!=(r.host?r.seq:r.heard))return false;
         r.applied=v.revision;
         r.finished=r.snapshot.done;
+        ++applied_;
+        if(r.finished)awaitingWave_=true;
         return true;
     }
     void End(){
@@ -284,9 +295,9 @@ public:
         body.insert(body.end(),tag.begin(),tag.end());return send(Bytes(body));
     }
     template<class Verify> bool Receive(Bytes bytes,const Link& l,Id now,Verify verify){
-        if(bytes.size()!=BodyBytes+32||!l.Fresh(now))return false;
+        if(!PreparationWire(bytes)||!l.Fresh(now))return false;
         Packet p{};const auto body=bytes.first(BodyBytes);
-        if(!verify(body,bytes.last(32))||!Decode(body,p)||p.host==l.host||!p.room.Matches(l))return false;
+        if(!verify(body,bytes.last(TagBytes))||!Decode(body,p)||p.host==l.host||!p.room.Matches(l))return false;
         std::lock_guard lock(mutex_);
         if(!connected_||!r.period||r.room!=p.room||r.host!=l.host||p.serial<=r.received||
            (p.echo&&p.echo!=r.period)||p.period<r.other||p.ack>r.seq)return false;
@@ -297,7 +308,7 @@ public:
         if(!p.echo){
             // An introduction advertises a period, never a backpack or timer decision.
             if(r.other&&p.period==r.other&&r.lastRx)return false;
-            r.other=p.period;r.received=p.serial;r.needAck=true;return true;
+            r.other=p.period;r.received=p.serial;r.needAck=true;++received_;return true;
         }
         if(p.period!=r.other){
             if(r.other&&r.lastRx)return false;
@@ -323,6 +334,7 @@ public:
         r.confirmed=(std::max)(r.confirmed,p.ack);
         r.needAck|=p.request;
         if(r.host&&!r.finished)r.peer=p.open;
+        ++received_;
         return true;
     }
 };
