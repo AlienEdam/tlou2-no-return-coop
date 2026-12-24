@@ -61,7 +61,7 @@ class Journal {
     mutable std::mutex mutex_;
     std::array<Encounter,16> records_{};
     Id count_{};
-    std::atomic<Id> active_{},postFlowToken_{},postFlowStart_{};
+    std::atomic<Id> birthClosed_{},active_{},postFlowToken_{},postFlowStart_{};
     static Point& At(Encounter& e,Event kind){return e.points[static_cast<unsigned>(kind)];}
     static void Record(Point& point,const Sample& sample){
         if(!point.count++)point.first=sample;
@@ -135,7 +135,7 @@ public:
         if(!e.joinedGuest||(sequence&&sequence!=e.sequence))return 0;
         if(kind==Event::PostFlow){
             if(!captured&&!sequence&&held!=count_)return 0;
-            e.postFinished=true;
+            e.postFinished=true;birthClosed_=count_;
         }else if(kind!=Event::RunFailed||e.postFinished)return 0;
         return count_;
     }
@@ -156,16 +156,20 @@ public:
     }
     // The room can survive a presence gap. A new local attempt gets its own
     // record even if the peer, board sequence and map are all reused.
+    bool BirthsCurrent(Id token)const{return token&&active_.load()==token&&birthClosed_.load()!=token;}
+    static bool EndsBirths(Event kind){
+        for(auto event:{Event::Credited,Event::Score,Event::RunFailed,Event::ObjectiveFailed,Event::Complete,
+                        Event::Abandoned,Event::PostFlow,Event::Retirement,Event::Hideout,Event::Statistics})
+            if(kind==event)return true;
+        return false;
+    }
     enum class BirthWindow {Pending,Open,Closed};
     BirthWindow Births(Id sequence,Id sub,Id attempt)const{
         std::lock_guard guard(mutex_);
         if(!count_||!sequence||!sub||!attempt)return BirthWindow::Pending;
         const auto& e=records_[(count_-1)%records_.size()];
         if(e.ticket!=attempt||e.sequence!=sequence||e.map!=sub)return BirthWindow::Pending;
-        if(e.postFinished)return BirthWindow::Closed;
-        for(auto event:{Event::Credited,Event::Score,Event::RunFailed,Event::ObjectiveFailed,Event::Complete,
-                        Event::Abandoned,Event::PostFlow,Event::Retirement,Event::Hideout,Event::Statistics})
-            if(e.points[static_cast<unsigned>(event)].count)return BirthWindow::Closed;
+        if(e.postFinished||birthClosed_.load()==count_)return BirthWindow::Closed;
         return active_==count_?BirthWindow::Open:BirthWindow::Pending;
     }
     bool OpenForBirths(Id sequence,Id sub,Id attempt)const{
@@ -187,6 +191,7 @@ public:
         if((kind==Event::CompleteBanner||kind==Event::FailedBanner)&&
            returning&&!At(e,Event::FirstReturnBanner).count)
             Record(At(e,Event::FirstReturnBanner),s);
+        if(EndsBirths(kind))birthClosed_=token;
         Record(At(e,kind),s);
         if(kind==Event::Credited&&e.joinedGuest&&!returning&&!e.creditedAt&&s.tick&&
            room.host&&room.guest&&room.host!=room.guest&&room.encounter&&room.run==e.sequence&&s.liveSequence==e.sequence){

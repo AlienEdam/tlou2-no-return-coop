@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "boss_setup.hpp"
+#include "motion_snapshot.hpp"
 
 namespace standalone::boss_setup {
 // The authenticated Start binds this value to the board digest, photo,
@@ -31,35 +32,49 @@ struct Request {
 };
 struct Decision {
     Agreement rules{};
-    bool matched{};
+    bool matched{},pending{};
     const char* reason{"no signed start"};
+};
+struct Start {
+    Key key{};
+    Choice choice{};
+    Id at{};
 };
 class Entry {
     struct Observation {
-        Key key{};
-        Choice choice{};
-        Id at{};
+        Start start{};
         Request first{};
         Decision answer{};
     };
-    mutable std::mutex mutex_;
-    Observation current_{},last_{};
+    // Only the network worker publishes the signed start. The VM must
+    // never confuse an in-progress copy with "no agreement".
+    MotionSnapshot<Start> live_;
+    MotionSnapshot<Observation> observed_;
+    std::atomic_flag recording_{};
+    Start current_{};
 public:
-    // The worker publishes before exposing the sequence to the script. A
-    // retry needs a new signed start. A late lease never revises this one.
-    void Publish(Key key,Id word,Id now){
+    template<class Publish>
+    void PublishWith(Key key,Id word,Id now,Publish publish){
         const auto choice=Choice::Decode(word);
         key.sub=choice.sub;
         if(!key)key={};
-        std::lock_guard guard(mutex_);
         if(current_.key==key)return;
-        if(current_.first.tick)last_=current_;
-        current_={};
-        if(key&&now)current_={key,choice,now};
+        current_=key&&now?Start{key,choice,now}:Start{};
+        live_.StoreWith(current_,publish);
+    }
+    void Publish(Key key,Id word,Id now){PublishWith(key,word,now,[]{});}
+    bool Read(Start& start)const{
+        if(!live_.stamp.load()){start={};return true;}
+        return live_.Read(start)!=0;
+    }
+    static Decision Busy(){
+        Decision d{};d.pending=true;d.reason="publishing signed start";return d;
     }
     Decision Resolve(Request r){
-        std::lock_guard guard(mutex_);
-        auto& o=current_;
+        Start start{};
+        return Read(start)?Resolve(start,r):Busy();
+    }
+    Decision Resolve(const Start& o,Request r){
         Decision result{};
         result.rules.key=r.key;
         if(!o.key)result.reason="no signed start";
@@ -70,20 +85,25 @@ public:
             result.reason=o.choice.agreed?"signed host settings":"stock without agreement";
             result.rules={r.key,0,o.choice.health,o.choice.count,false,true};
         }
-        if(!o.first.tick){o.first=r;o.answer=result;}
+        if(o.key&&!recording_.test_and_set()){
+            if(observed_.Load().start.key!=o.key)observed_.Store({o,r,result});
+            recording_.clear();
+        }
         return result;
     }
     Choice Current(Key key)const{
-        std::lock_guard guard(mutex_);
-        return key&&key==current_.key?current_.choice:Choice{};
+        Start start{};
+        return Read(start)&&key&&start.key==key?start.choice:Choice{};
     }
     void Json(std::ostream& out)const{
-        Observation o;
-        {std::lock_guard guard(mutex_);o=current_.first.tick||current_.key?current_:last_;}
+        auto o=observed_.Load();
+        Start live{};
+        if(Read(live)&&live.key&&live.key!=o.start.key)o={live};
+        const auto& start=o.start;
         const auto& r=o.first;
-        out<<",\"bossEntry\":{\"signedAt\":"<<o.at<<",\"expectedSub\":"<<o.key.sub
-           <<",\"start\":"<<o.key.start<<",\"attempt\":"<<o.key.attempt<<",\"agreed\":"<<o.choice.agreed
-           <<",\"health\":"<<o.choice.health<<",\"count\":"<<o.choice.count<<",\"firstRequest\":";
+        out<<",\"bossEntry\":{\"signedAt\":"<<start.at<<",\"expectedSub\":"<<start.key.sub
+           <<",\"start\":"<<start.key.start<<",\"attempt\":"<<start.key.attempt<<",\"agreed\":"<<start.choice.agreed
+           <<",\"health\":"<<start.choice.health<<",\"count\":"<<start.choice.count<<",\"firstRequest\":";
         if(!r.tick)out<<"null";
         else out<<"{\"tick\":"<<r.tick<<",\"hostBoot\":"<<r.key.host<<",\"guestBoot\":"<<r.key.guest
                 <<",\"start\":"<<r.key.start<<",\"attempt\":"<<r.key.attempt<<",\"node\":"<<r.node

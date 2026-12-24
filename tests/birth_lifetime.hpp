@@ -287,6 +287,8 @@ inline void Theater(){
     encounter_join::Digest secret{};secret[0]=9;encounter_join::Signer signer(secret);
     auto start=[&](bool host,unsigned factor){
         th::State s;s.scope=host?86:25;s.room=room;s.host=host;s.factor=factor;
+        s.path=host?th::Path::Repeat:th::Path::Committed;
+        s.peer=host?th::Path::Committed:th::Path::Repeat;
         s.until=ticks[5]+10000;s.peerAt=ticks[0];return s;
     };
     for(unsigned factor=1;factor<=8;++factor){
@@ -315,7 +317,7 @@ inline void Theater(){
                 h.Constructed({ticket,3,0,id,th::Types[type],gen,0,0,0,true});
                 const bool more=h.Finish(h.scope,request,id,true,40,now);
                 Check(!h.Finish(h.scope,request,id,true,40,now),"duplicate append cannot commit twice");
-                th::Update send{room,true,++h.serial,factor,h.committed},got{};
+                th::Update send{room,true,++h.serial,factor,h.committed,th::Path::Repeat},got{};
                 auto packet=th::Encode(signer,send);
                 packet.back()^=1;
                 Check(!th::Decode(signer,packet,got),"unsigned decision rejected");packet.back()^=1;

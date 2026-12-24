@@ -125,12 +125,74 @@ inline constexpr Id HoldoutScope=Sid("nr-holdout-scope"),HoldoutGoal=Sid("nr-hol
 inline constexpr std::array Commands{arcade::Select,arcade::Gate,arcade::Begin,arcade::Before,arcade::Append,theater::Open,theater::Before,theater::Append,boss_setup::Setup,boss_setup::Readback,HoldoutScope,HoldoutGoal,HoldoutProgress,HoldoutSuccess,HoldoutWait,HoldoutTarget,HoldoutGroup,Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
 inline float Float(Id bits){return std::bit_cast<float>(static_cast<std::uint32_t>(bits));}
 inline HuntedClock clock;
-inline std::mutex clockLock,bossLock;
+inline std::mutex clockLock;
+inline std::atomic<bool> resetClock{};
+inline std::atomic_flag bossEditing{};
+struct BossEdit {
+    bool entered{!bossEditing.test_and_set()};
+    ~BossEdit(){if(entered)bossEditing.clear();}
+};
 inline bool huntedWasScaled{};
+inline void ApplyClockReset(){
+    if(resetClock.exchange(false)){clock={};huntedWasScaled=false;}
+}
+enum class RatStep : unsigned {Main=1,Carried,Detached,Split,Damage};
+constexpr Id RatMain=Sid("npc-ratking-bloater-1"),RatCarried=Sid("npc-superstalker-3"),RatDetached=Sid("npc-superstalker-2");
+struct Life {
+    Id slot{},generation{};
+    explicit operator bool()const{return slot&&generation;}
+    bool operator==(const Life&)const=default;
+};
+struct Bodies {Life main{},carried{},detached{};};
 struct Fight {
     unsigned factor{};
     std::array<unsigned,2> scaledMaximum{};
     boss_setup::Key owner{};
+    Bodies bound{};
+    bool mainVerified{},carriedVerified{};
+    boss_setup::Key retired{};
+    // These are actual stock setter readbacks, tied to the handles seen
+    // before the calls. A split poll or a new body cannot create proof.
+    void Verify(Id target,Life life,Id maximum,Id hp,float seenMaximum,float seenHp){
+        if(owner.sub!=boss_setup::Rat||!life||!maximum||!hp||hp>maximum||
+           seenMaximum!=float(maximum)||seenHp!=float(hp))return;
+        if(target==RatMain&&bound.main==life)mainVerified=true;
+        if(target==RatCarried&&bound.carried==life)carriedVerified=true;
+    }
+    unsigned RatFactor(const boss_setup::Decision& d,Id departed,Bodies b,RatStep step){
+        const bool setup=step==RatStep::Main||step==RatStep::Carried;
+        const bool signedRoom=d.matched&&d.rules.key.sub==boss_setup::Rat;
+        if(signedRoom&&owner!=d.rules.key&&retired!=d.rules.key)*this={};
+        if(owner&&owner.sub==boss_setup::Rat){
+            const auto replaced=[](Life prior,Life now){return prior&&now&&prior!=now;};
+            if(replaced(bound.main,b.main)||replaced(bound.carried,b.carried)||replaced(bound.detached,b.detached)){
+                const auto key=owner;*this={};retired=key;
+            }
+        }
+        if(signedRoom&&!setup&&!owner)return retired==d.rules.key?1:d.rules.health;
+        if(signedRoom&&setup){
+            ForRoom(d);
+            if(step==RatStep::Main&&b.main)bound.main=b.main;
+            if(step==RatStep::Carried&&b.carried)bound.carried=b.carried;
+        }
+        if(!signedRoom){
+            if(!owner||owner.sub!=boss_setup::Rat||!departed||departed!=owner.attempt){
+                if(departed&&departed!=owner.attempt)*this={};
+                return 1;
+            }
+            if(setup||!mainVerified||!carriedVerified||!bound.main||!bound.carried||
+               bound.main.slot==bound.carried.slot||b.main!=bound.main)return 1;
+            // A released passenger can disappear. Transfer its role only
+            // at the detached setter and keep checking that generation.
+            if(step==RatStep::Split&&b.carried!=bound.carried)return 1;
+            if(step==RatStep::Damage&&(bound.detached?b.detached!=bound.detached:b.carried!=bound.carried))return 1;
+        }
+        if(step==RatStep::Detached){
+            if(!b.detached||b.detached.slot==b.main.slot)return 1;
+            if(owner&&owner.sub==boss_setup::Rat)bound.detached=b.detached;
+        }
+        return factor?factor:1;
+    }
     unsigned ForRoom(const boss_setup::Decision& decision){
         if(!decision.matched)return 1;
         if(decision.rules.key!=owner){

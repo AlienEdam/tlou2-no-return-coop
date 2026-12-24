@@ -93,23 +93,51 @@ inline Id BossRoute(Id manager){
 }
 // Both pinned setters end in five moves, the original setter and a return.
 // Observe the actual target and difficulty-adjusted pair before the first move.
+// A busy publication is neither a multiplier nor a setter refusal.
+// Re-enter at the observation, before any write or stock side effect.
+inline void AwaitBoss(Code c,unsigned at,unsigned result){
+    c.Sym(43,theater::Pending);c.Op(Equal,43,result,43);
+    auto decided=c.JumpTo(IfNot,43);
+    c.Call(Sid("wait-one-frame"),46,{});c.JumpTo(Branch,0,at);
+    c.Here(decided);
+}
 inline bool SetupBoss(Code c,unsigned count,Id route){
     if(count<8||c.pool.size()<2||c.pool[0]!=Sid("set-health-parameters")||c.pool[1]!=boss_setup::Target(route)||
        c.body[0]!=Ins(Lookup)||c.body[1]!=Ins(Symbol,1,1)||c.body[count-2]!=Ins(FastCall,0,0,5))return false;
     for(unsigned i=0;i<5;++i)if(c.body[count-7+i]!=Ins(Move,49+i,1+i))return false;
     auto stock=c.Redirect(count-7);
+    const auto again=c.Pc();
     c.Mode(30);c.Sym(32,route);c.Call(Sid("npc-alive?"),33,{1});
     c.Event(boss_setup::Setup,31,{32,30,1,4,5,33});
+    AwaitBoss(c,again,31);
     auto duplicate=c.JumpTo(IfNot,31);
     c.Op(3,4,4,31);c.Op(3,5,5,31);c.Resume(count-7,stock);
     c.Here(duplicate);c.Op(U16,0);c.Op(Ret);
     const auto ret=c.Redirect(count-1);
     c.Call(Sid("get-object-max-health"),34,{1});c.Call(Sid("get-object-health"),35,{1});
-    c.Event(boss_setup::Readback,46,{32,1,4,5,34,35});c.body.push_back(ret);
+    const auto record=c.Pc();
+    c.Event(boss_setup::Readback,46,{32,1,4,5,34,35});AwaitBoss(c,record,46);c.body.push_back(ret);
     return true;
 }
-inline void Boss(Code c,Edit edit,unsigned count){
-    auto factor=[&]{c.Mode(30);c.Event(es::Boss,31,{30});};
+inline void Boss(Code c,const Route& route,unsigned count){
+    const auto edit=route.edit;
+    using Step=es::RatStep;
+    const bool main=route.moduleId==Sid("ss-t2r-med-ratking-fight-lower-phase");
+    const bool rat=main||route.moduleId==Sid("ss-t2r-med-ratking-split");
+    const auto step=main?Step::Main:edit==Edit::Attached?Step::Carried:edit==Edit::Detached?Step::Detached:
+        edit==Edit::Split?Step::Split:Step::Damage;
+    auto factor=[&]{
+        const auto again=c.Pc();c.Mode(30);
+        if(rat){c.Op(U16,37,static_cast<unsigned>(step));c.Event(es::Boss,31,{30,37});}
+        else c.Event(es::Boss,31,{30});
+        AwaitBoss(c,again,31);
+    };
+    auto verify=[&](unsigned target,unsigned maximum,unsigned hp){
+        c.Sym(37,boss_setup::Rat);c.Call(Sid("get-object-max-health"),38,{target});
+        c.Call(Sid("get-object-health"),39,{target});
+        const auto again=c.Pc();
+        c.Event(boss_setup::Readback,46,{37,target,maximum,hp,38,39});AwaitBoss(c,again,46);
+    };
     auto health=[&](unsigned pc,std::initializer_list<unsigned> regs,bool fp){
         auto stock=c.Redirect(pc);factor();if(fp)c.Op(26,31,31);
         for(auto reg:regs)c.Op(fp?7:3,reg,reg,31);
@@ -117,26 +145,31 @@ inline void Boss(Code c,Edit edit,unsigned count){
     };
     switch(edit){
     case Edit::Reset:{
-        auto stock=c.Redirect(count-1);c.Event(es::ResetBoss,46);c.body.push_back(stock);break;
+        auto stock=c.Redirect(count-1);const auto again=c.Pc();
+        c.Event(es::ResetBoss,46);AwaitBoss(c,again,46);c.body.push_back(stock);break;
     }
-    case Edit::Health:health(count-7,{4,5},false);break;
+    case Edit::Health:
+        health(count-7,{4,5},false);
+        if(main){const auto ret=c.Redirect(count-1);verify(1,4,5);c.body.push_back(ret);}
+        break;
     case Edit::Garage:health(11,{2},false);break;
     case Edit::Split:health(15,{1},true);break;
     case Edit::Attacked:health(5,{1},true);health(17,{1},true);break;
     case Edit::Inactive:health(5,{1},true);health(12,{1},true);health(23,{7},true);break;
     case Edit::Attached:case Edit::Detached:{
-        auto stock=c.Redirect(count-1);factor();c.Op(U16,32,1);c.Op(30,32,31,32);
+        auto stock=c.Redirect(count-1);const auto again=c.Pc();factor();c.Op(U16,32,1);c.Op(30,32,31,32);
         std::vector<unsigned> skip{c.JumpTo(IfNot,32)};
         c.Sym(33,edit==Edit::Attached?Sid("npc-superstalker-3"):Sid("npc-superstalker-2"));
         c.Call(Sid("npc-alive?"),32,{33});skip.push_back(c.JumpTo(IfNot,32));
         c.Call(Sid("get-object-max-health"),34,{33});c.Call(Sid("get-object-health"),35,{33});
-        c.Op(U16,36,edit==Edit::Detached);c.Event(es::Secondary,32,{36,34,35});skip.push_back(c.JumpTo(IfNot,32));
+        c.Op(U16,36,edit==Edit::Detached);c.Event(es::Secondary,32,{36,34,35,31});AwaitBoss(c,again,32);skip.push_back(c.JumpTo(IfNot,32));
         // Scale the original floating health before converting to the native
         // integral HP arguments. A wounded secondary retains its health fraction.
         c.Op(26,31,31);c.Op(7,34,34,31);c.Op(7,35,35,31);
         c.Op(25,34,34);c.Op(25,35,35);c.Op(U16,32,1);c.Op(32,36,35,32);
         auto positive=c.JumpTo(IfNot,36);c.Op(U16,35,1);c.Here(positive);
         c.Float(32,0);c.Call(Sid("set-health-parameters"),46,{33,32,32,34,35});
+        if(edit==Edit::Attached)verify(33,34,35);
         for(auto j:skip)c.Here(j);c.body.push_back(stock);break;
     }
     default:break;
@@ -166,7 +199,7 @@ inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Progr
         if(!Producer(schema,producer)||!Arrivals(c,route.edit==Edit::FirstArrivals?1u:2u,producer))return false;
     }else if(const auto sub=BossRoute(route.moduleId)){
         if(!SetupBoss(c,fn.count,sub))return false;
-    }else Boss(c,route.edit,fn.count);
+    }else Boss(c,route,fn.count);
     fn.count=c.Pc();out.body.insert(out.body.end(),symbols.begin(),symbols.end());
     fn.code=reinterpret_cast<Id>(out.body.data());fn.symbols=fn.code+8ULL*fn.count;
     fn.size=12+4ULL*out.body.size();out.fn=fn;return true;

@@ -74,18 +74,65 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
         *out=enemies::ArcadeEvent(a,now,context);return true;
     }
     if(cmd==theater::Open||cmd==theater::Before||cmd==theater::Append){
-        *out=enemies::TheaterEvent(a,now,cmd==theater::Open?actors::CurrentPlace(nj::Scene::Encounter):nj::Place{});return true;
+        if(cmd==theater::Open&&(!nj::shared.actorAllowed||nj::practiceProfile||!theater::installed))return true;
+        auto place=cmd==theater::Open?actors::CurrentPlace(nj::Scene::Encounter):nj::Place{};
+        if(cmd==theater::Open&&readySequence.load()!=place.start)place={};
+        *out=enemies::TheaterEvent(a,now,place);return true;
     }
-    if(cmd==boss_setup::Setup||cmd==boss_setup::Readback){
-        if(a.size()!=7){*out=cmd==boss_setup::Setup;return true;}
-        if(cmd==boss_setup::Setup&&a[2]==4)es::ObserveMode(enemies::scopeVersion.load(),4);
-        const auto decision=BossEntry(a[1],cmd==boss_setup::Setup?a[2]:4,now);
-        const auto& agreement=decision.rules;
-        if(cmd==boss_setup::Setup){
-            boss_setup::Sample sample{agreement.key,now,a[1],a[2],a[3],a[4],a[5]};
-            sample.alive=a[6]!=0;
-            *out=es::history.Setup(sample,agreement,decision.matched);
-        }else es::history.Readback(agreement.key,a[1],a[2],a[3],a[4],es::Float(a[5]),es::Float(a[6]),now);
+    if(cmd==boss_setup::Setup||cmd==boss_setup::Readback||cmd==es::Boss||cmd==es::Secondary||cmd==es::ResetBoss){
+        es::BossEdit writing;
+        if(!writing.entered){*out=theater::Pending;return true;}
+        if(cmd==es::ResetBoss){
+            if(a.size()==1){es::fight={};es::history.ResetSetup();es::resetClock=true;}
+            return true;
+        }
+        if(cmd==boss_setup::Setup||cmd==boss_setup::Readback){
+            if(a.size()!=7){*out=cmd==boss_setup::Setup;return true;}
+            if(cmd==boss_setup::Readback&&a[1]==boss_setup::Rat){
+                if(es::fight.owner.sub==boss_setup::Rat)es::fight.Verify(a[2],RatLife(a[2]),a[3],a[4],es::Float(a[5]),es::Float(a[6]));
+                return true;
+            }
+            if(cmd==boss_setup::Setup&&a[2]==4)es::ObserveMode(enemies::scopeVersion.load(),4);
+            const auto decision=BossEntry(a[1],cmd==boss_setup::Setup?a[2]:4,now);
+            if(decision.pending){*out=theater::Pending;return true;}
+            const auto& agreement=decision.rules;
+            if(cmd==boss_setup::Setup){
+                boss_setup::Sample sample{agreement.key,now,a[1],a[2],a[3],a[4],a[5]};
+                sample.alive=a[6]!=0;
+                *out=es::history.Setup(sample,agreement,decision.matched);
+            }else es::history.Readback(agreement.key,a[1],a[2],a[3],a[4],es::Float(a[5]),es::Float(a[6]),now);
+            return true;
+        }
+        const bool secondary=cmd==es::Secondary;
+        if(secondary?(a.size()!=5||a[1]>1):(a.size()!=2&&a.size()!=3))return true;
+        const auto mode=secondary?4:a[1];
+        if(mode==4)es::ObserveMode(enemies::scopeVersion.load(),4);
+        const bool rat=secondary||a.size()==3;
+        const auto decision=BossEntry(rat?boss_setup::Rat:0,mode,now);
+        if(decision.pending){*out=theater::Pending;return true;}
+        unsigned factor=1;
+        if(!rat)factor=es::fight.ForRoom(decision);
+        else if(mode==4&&!nj::practiceProfile){
+            using Step=es::RatStep;
+            const auto departed=nj::shared.flow.SurvivingAttempt();
+            const auto place=actors::CurrentPlace(nj::Scene::Encounter);
+            const auto& owner=es::fight.owner;
+            const bool local=departed&&owner.attempt==departed&&place.node==boss_rooms::Boss&&
+                place.sub==boss_setup::Rat&&(!place.start||place.start==owner.start);
+            if(decision.matched||local){
+                const auto step=secondary?(a[1]?Step::Detached:Step::Carried):static_cast<Step>(a[2]);
+                const es::Bodies bodies{RatLife(es::RatMain),RatLife(es::RatCarried),RatLife(es::RatDetached)};
+                factor=es::fight.RatFactor(decision,local?departed:0,bodies,step);
+            }else if(owner.sub==boss_setup::Rat&&
+                     (departed||nj::shared.actorAttempt.load()!=owner.attempt||place.sub!=boss_setup::Rat))es::fight={};
+        }
+        if(secondary){
+            if(factor>1&&factor==a[4])
+                *out=es::fight.Secondary(static_cast<unsigned>(a[1]),es::Float(a[2]),es::Float(a[3]));
+        }else{
+            *out=factor;
+            if(mode==4)es::history.BossFactor(factor,now);
+        }
         return true;
     }
     // The host returns its current factor at request time. Keep this second
@@ -116,7 +163,6 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
         const auto scope=enemies::scopeVersion.load();
         if(cmd==es::Cap||cmd==es::Rate||cmd==es::Tick)es::ObserveMode(scope,1);
         else if(cmd==es::Width&&a.size()==2&&a[1]<=4)es::ObserveMode(scope,static_cast<unsigned>(a[1]));
-        else if(cmd==es::Boss&&a.size()==2&&a[1]==4)es::ObserveMode(scope,4);
     }
     auto s=es::effective.At(now);
     if(cmd==es::Rate||cmd==es::Cap||cmd==es::CapFactor||cmd==es::Tick||cmd==es::RecheckCap||cmd==es::Admit)
@@ -124,12 +170,12 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
     if(cmd==es::Near&&a.size()==7){*out=es::SameDoor({es::Float(a[1]),es::Float(a[2]),es::Float(a[3])},
                                                       {es::Float(a[4]),es::Float(a[5]),es::Float(a[6])});return true;}
     if(cmd==es::Rate&&a.size()==1){
-        if(s.rate==1){std::lock_guard g(es::clockLock);es::clock={};}
+        if(s.rate==1){std::lock_guard g(es::clockLock);es::ApplyClockReset();es::clock={};}
         es::history.Consume(es::Consumer::Rate,s.rate,1,s.rate,now);
         *out=std::bit_cast<std::uint32_t>(s.rate);return true;
     }
     if(cmd==es::RecheckCap&&a.size()==2){
-        std::lock_guard g(es::clockLock);
+        std::lock_guard g(es::clockLock);es::ApplyClockReset();
         const bool scaled=s.cap!=1||s.rate!=1;
         *out=a[1]&&(scaled||es::huntedWasScaled);
         if(scaled||a[1])es::huntedWasScaled=scaled;
@@ -152,25 +198,9 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
         es::history.Consume(es::Consumer::Cap,double(factor),double(a[1]),double(*out),now);return true;
     }
     if(cmd==es::Tick&&a.size()==4){
-        std::lock_guard g(es::clockLock);*out=es::clock.Tick(es::Float(a[1]),s.rate,
+        std::lock_guard g(es::clockLock);es::ApplyClockReset();*out=es::clock.Tick(es::Float(a[1]),s.rate,
             a[2]<=INT_MAX?static_cast<int>(a[2]):0,a[3]==1);
         es::history.Consume(es::Consumer::Clock,s.rate,double(a[2]),double(*out),now);return true;
-    }
-    if(cmd==es::Boss||cmd==es::Secondary||cmd==es::ResetBoss){
-        const auto decision=cmd==es::ResetBoss?boss_setup::Decision{}:
-            BossEntry(0,cmd==es::Boss&&a.size()==2?a[1]:4,now);
-        std::lock_guard g(es::bossLock);
-        if(cmd==es::ResetBoss&&a.size()==1){
-            es::fight={};es::history.ResetSetup();
-            std::lock_guard clockGuard(es::clockLock);es::clock={};es::huntedWasScaled=false;
-        }
-        if(cmd==es::Boss&&a.size()==2){
-            *out=es::fight.ForRoom(decision);
-            if(a[1]==4)es::history.Consume(es::Consumer::Boss,double(*out),1,double(*out),now);
-        }
-        if(cmd==es::Secondary&&a.size()==4&&a[1]<2&&decision.matched&&decision.rules.key==es::fight.owner)
-            *out=es::fight.Secondary(static_cast<unsigned>(a[1]),es::Float(a[2]),es::Float(a[3]));
-        return true;
     }
     const auto link=enemies::channel.Raw();
     const auto scope=enemies::WaveScope(link);

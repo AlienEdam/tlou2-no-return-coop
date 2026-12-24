@@ -676,14 +676,21 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                                             expiry,settings.boss,settings.assault,false});
             const auto choice=boss_setup::entry.Current(boardKey);
             if(bossSession&&bossMap==boss_rooms::Theater&&choice.sub==bossMap&&attempt==boundAttempt&&
-               link.Fresh(now)&&theater::installed){
+               link.Fresh(now)&&theater::installed&&session->SupportsTheaterDecision()){
                 // A pending entry or a suspended journal is not an end event.
                 // Only a current, matching live lease may authorize repeats.
                 using Window=encounter_outcome::Journal::BirthWindow;
+                const auto token=encounter_outcome::journal.Active();
                 const auto window=encounter_outcome::journal.Births(link.run,bossMap,attempt);
                 const bool open=window==Window::Open&&choice.agreed&&choice.count==settings.assault&&choice.health==settings.boss;
-                theater::arrivals.Link({link.hostBoot,link.joinBoot,link.run,link.encounter},enemies::scopeVersion.load(),
-                                       link.host,choice.count,open?expiry:0,window==Window::Closed,attempt);
+                const auto scope=enemies::scopeVersion.load();
+                std::array<theater::Proof,3> members{};
+                if(open&&theater::arrivals.Requested())
+                    for(unsigned i=0;i<members.size();++i)
+                        members[i]=enemies::TheaterProof(link,scope,theater::Sources[i],now);
+                const auto freshUntil=(std::min)(expiry,link.at+nr_enemy::LinkFreshMs);
+                theater::arrivals.Link({link.hostBoot,link.joinBoot,link.run,link.encounter},scope,
+                    link.host,choice.count,open?freshUntil:0,window==Window::Closed,attempt,token,members);
                 theater::arrivals.SendDue(*signer,now,send);
             }else theater::arrivals.Link({},0,false,1,0,true);
             if(bossSession&&boss_rooms::Uses(bossMap,boss_rooms::Arrivals::Original)&&arcade::installed&&attempt){

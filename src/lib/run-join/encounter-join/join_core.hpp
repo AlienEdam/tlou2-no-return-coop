@@ -66,6 +66,7 @@ inline constexpr std::uint8_t HelloEncounterSpawn=0x04;
 // advertised board count for nonzero. Never set this bit on an unknown board.
 // Start has no progress sample. Its signed spawn field carries the frozen choice.
 // A peer that understands only the audio pair still needs untagged trails.
+inline constexpr std::uint32_t TheaterDecision=0x02000000u;
 inline constexpr std::uint32_t BossStartSettings=0x04000000u;
 inline constexpr std::uint32_t HuntedPreparation=0x08000000u;
 inline constexpr std::uint32_t ShotTrails=0x10000000u;
@@ -419,7 +420,7 @@ class Session {
     // that bit and an accepting Reply echoes it. Older peers leave it clear.
     std::uint64_t stagePeer_{};
     bool localSharedResources_{},peerSharedResources_{};
-    bool peerBossStart_{};
+    bool peerBossStart_{},peerTheater_{};
     bool cloudsReady_{},peerCloudsReady_{};
     std::uint64_t cloudPeer_{};
     using CloudBoundary=void(*)(std::uint64_t,std::uint64_t,std::uint32_t,bool,bool);
@@ -466,6 +467,7 @@ public:
         if(capable!=localEncounterScaling_){localEncounterScaling_=capable;helloSent_=false;}
     }
     bool SupportsEncounterScaling()const{return peerEncounterScaling_;}
+    bool SupportsTheaterDecision()const{return peerTheater_;}
     bool SupportsBossStart()const{return peerBossStart_;}
     std::uint64_t BossSettings()const{
         if(!total_||!peerBoot_)return 0;
@@ -568,7 +570,7 @@ public:
             hello.sharedResources=localSharedResources_;
             if(board.known)hello.board=board.digest;
             hello.index=board.known?board.encounters:0;
-            if(hello.index&&peerBoot_)hello.index|=ShotPairing|ShotTrails|BossStartSettings|(localPrep_?HuntedPreparation:0u);
+            if(hello.index&&peerBoot_)hello.index|=ShotPairing|ShotTrails|BossStartSettings|TheaterDecision|(localPrep_?HuntedPreparation:0u);
             if(localPairReady_&&role_==Role::Join&&hello.index&&peerBoot_)hello.index|=PairReady;
             if(role_==Role::Join&&cloudsReady_&&hello.index&&peerBoot_)hello.index|=CloudReady;
             hello.seq=progress.seq;hello.loaded=progress.loaded;hello.spawn=progress.spawn;hello.rulesId=rulesId_;
@@ -599,7 +601,7 @@ public:
         sameRole_=false;
         switch(m.type) {
         case Type::Hello:
-            if(peerBoot_!=m.sender){extendedWaveClaims_=false;stagePeer_=0;peerPrep_=peerBossStart_=false;}
+            if(peerBoot_!=m.sender){extendedWaveClaims_=false;stagePeer_=0;peerPrep_=peerBossStart_=peerTheater_=false;}
             extendedWaveClaims_|=m.reroute;
             peerDirectionalMarks_=m.directionalMarks;
             peerEncounterSpawn_=m.encounterSpawn&&m.receiver==boot_;
@@ -607,11 +609,12 @@ public:
             peerBoot_=m.sender;peerSeen_=now;peerActive_=m.active;peerEncounterScaling_=m.reroute;
             peerBoard_={};
             peerPairReady_=m.receiver==boot_&&(m.index&PairReady)!=0;
-            peerBoard_.encounters=m.index&~(CloudReady|PairReady|ShotPairing|ShotTrails|HuntedPreparation|BossStartSettings);
+            peerBoard_.encounters=m.index&~(CloudReady|PairReady|ShotPairing|ShotTrails|HuntedPreparation|BossStartSettings|TheaterDecision);
             // A board-less heartbeat carries no capabilities. Keep the last
             // explicit choice for this boot until the next addressed board.
             if(m.receiver==boot_&&peerBoard_.encounters){
                 peerPrep_=(m.index&HuntedPreparation)!=0;
+                peerTheater_=(m.index&TheaterDecision)!=0;
                 peerBossStart_=(m.index&BossStartSettings)!=0;
             }
             peerShotPairing_=m.receiver==boot_&&peerBoard_.encounters&&(m.index&ShotPairing)!=0;

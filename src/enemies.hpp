@@ -373,7 +373,7 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
         return r97_look::Call(nullptr,original,out,count,argv,context);
     const auto ticket=TheaterTicket(source);
     const bool optional=ticket&&ticket.row.request.copy;
-    if(optional&&!TheaterAllowed(ticket)){*out=0;return out;}
+    if(optional&&!TheaterAllowed(ticket,scope)){*out=0;return out;}
     if(!scope.connected||!scope.enabled){
         // Presence can lapse while a previously requested wave is in flight.
         // The disconnected path bypasses GuestWave and has no host assignment.
@@ -445,9 +445,7 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     // Do not consume a script ordinal on a failed optional allocation. A
     // skipped extra cannot turn a later original into its network identity.
     const auto type=theater::Source(initial[0]);
-    const bool unpaired=type<3&&theater::arrivals.With([&](const auto& s){
-        return s.scope==version&&s.quarantined[type];
-    });
+    const bool unpaired=type<3&&theater::arrivals.Quarantined(version,type);
     const bool tracked=ticket&&!wave&&source==initial[0]&&ticket.scope==version;
     if(optional&&!tracked){*out=0;return out;}
     if(unpaired&&!optional)return r97_look::Call(nullptr,original,out,count,argv,context);
@@ -475,7 +473,7 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
     const bool claimOffered=placement.impose;
     placement.authoredOnly=authored;
     r97_look::Spawn look;r97_look::Begin(look,LookKey(request.key,scope,version),ordered?&placement:nullptr,!scope.host&&wave?request.hostId:0);
-    if(optional&&!TheaterAllowed(ticket)){
+    if(optional&&!TheaterAllowed(ticket,scope)){
         r97_look::Commit(look,false,0,false);*out=0;return out;
     }
     auto* result=r97_look::Call(&look,original,out,count,argv,context);
@@ -525,7 +523,7 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
         if(wave&&practice::ActiveRoom())practice::room.Remember(initial[0],process,game.faulted?0:id,base);
     }
     if(tracked&&(!result||!*result||!request.key.run))
-        theater::arrivals.With([&](auto& s){s.Constructed({ticket,n,initial[1]});});
+        theater::arrivals.Constructed({ticket,n,initial[1]});
     if(ordered&&scope.host&&result&&*result){
         const auto s=WaveScope(scope);const auto state=assault_director::director.Current(s);
         if(state&&state->ordinal)waveMembers.Returned(s,state->ordinal,hostSlot,initial[0],VmWaveBody(*result),game.Tick(),

@@ -1014,20 +1014,20 @@ void ReleaseAssault(const assault_director::Release& item,void* context){
 // Travel can still be draining the hideout partner when setup runs. Verify
 // the actual encounter task and the issued board start independently of it.
 boss_setup::Decision BossEntry(std::uint64_t route,std::uint64_t mode,std::uint64_t now){
+    if(!nj::shared.actorAllowed||nj::practiceProfile)return {};
+    boss_setup::Start start{};
+    if(!boss_setup::entry.Read(start))return boss_setup::Entry::Busy();
     const auto place=actors::CurrentPlace(nj::Scene::Encounter);
-    const auto link=enemies::channel.Raw();
-    std::uint64_t attempt{};
-    bool active{};
-    {
-        std::lock_guard guard(nj::shared.mutex);
-        const auto& seat=nj::shared;
-        attempt=seat.flow.Attempt();
-        active=seat.flow.Paired()&&seat.actorAllowed&&!seat.leavePending&&!seat.resetPending&&
-            seat.local.readyStart==place.start;
-    }
-    const boss_setup::Key key{link.hostBoot,link.joinBoot,place.start,attempt,place.sub};
-    return boss_setup::entry.Resolve({key,place.node,route?route:place.sub,mode,now,
-        active&&link.run==place.start&&!nj::practiceProfile&&encounter_scaling::CanApplyRules()});
+    const auto attempt=nj::shared.actorAttempt.load();
+    const boss_setup::Key key{start.key.host,start.key.guest,place.start,attempt,place.sub};
+    return boss_setup::entry.Resolve(start,{key,place.node,route?route:place.sub,mode,now,
+        nj::shared.actorAllowed&&readySequence.load()==place.start&&encounter_scaling::CanApplyRules()});
+}
+encounter_scaling::Life RatLife(std::uint64_t id){
+    const auto body=peer_death_damage::Resolve(gameBase,id);
+    const auto who=peer_death_damage::Identify(body,id);
+    if(!who.body||!who.Same()||peer_death_damage::Resolve(gameBase,id)!=body)return {};
+    return {who.actor.handle.slot,who.actor.handle.generation};
 }
 #include "encounter_scaling_events.inl"
 #include "coop_time_events.inl"
@@ -1173,7 +1173,7 @@ std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const
                         if(!nj::shared.flow.Paired()||!nj::shared.local.boardKnown||!nj::shared.boardsMatch||
                            !departure.Begin(nj::shared.flow.Attempt(),actors::encounterStart,0,GetTickCount64(),
                                             decoded.index,decoded.reroute,static_cast<std::uint32_t>(count))){*out=0;return out;}
-                        actors::departing=true;assault_director::director.EndCount();nj::shared.local.readyStart=0;
+                        actors::departing=true;assault_director::director.EndCount();nj::shared.local.readyStart=0;readySequence=0;
                         postedBoard.known=true;postedBoard.digest=nj::shared.local.board;
                         ObserveStart(hooks,decoded,caller,run,GetTickCount64(),0);
                     }
