@@ -176,6 +176,9 @@ struct State : Peer {
     Paths path{};
     // A guest's promise to copy this track survives its request to stop.
     std::array<bool,2> promised{};
+    // This source made an original without its signed row, so its own later
+    // numbers no longer match the plan. The other sources still follow it.
+    std::array<bool,3> unlisted{};
     unsigned successes{},extras{},reserved{},capped{},refused{},timeouts{},spent{},abandoned{};
     Plan local{};
     std::array<Ticket,3> armed{};
@@ -219,9 +222,9 @@ struct State : Peer {
         if(!w.expired){w.expired=true;++abandoned;}
         // Give up this body only. Every other announced copy keeps its turn.
         if(committed.Find(r))return r.copy?Spend:Construct;
-        // No list at all. The host stopped adding copies long ago, and later
-        // numbers cannot be inferred, so release the later thresholds too.
-        for(unsigned i=t;i<promised.size();++i)promised[i]=false;
+        // No list yet. Release this one enemy. The list can still arrive in
+        // time for every other source, so the promise to follow it stands.
+        unlisted[Source(r.source)]=true;
         return fallback;
     }
     // A committed copy without a body still owns its number. Use it up, or
@@ -260,6 +263,7 @@ struct State : Peer {
         if(!p.current||p.ordinal<used||armed[i])return wait();
         Row row{r,p.ordinal,0,ScriptId(r.source,static_cast<std::uint16_t>(p.ordinal))};
         if(!host){
+            if(unlisted[i]&&decision&&decision->ordinal>p.ordinal)return fallback;
             if(!decision||decision->ordinal>p.ordinal)return wait();
             if(decision->ordinal!=p.ordinal||decision->id!=row.id){Stop(r);return fallback;}
             row=*decision;

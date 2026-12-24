@@ -759,12 +759,45 @@ inline void Backstop(const ej::Signer& signer){
         p.Begin(1);
         p.silent=true;
         const auto start=p.now;
-        auto r=p.At(0,0);
-        th::Choice c=th::Wait;
-        while(c==th::Wait&&p.now-start<20000){p.Pass();c=th::Choice(p.g.Member(25,r,p.now,true,0,p.Live));}
+        for(unsigned j=0;j<3;++j){
+            p.Guest(j);
+            Check(!p.g.Member(25,p.At(j,0),p.now,false,1,p.Live),"an unlisted original earns no copies");
+        }
         const auto s=p.g.Snapshot();
-        Check(c==th::Construct&&!p.g.TicketFor(0)&&p.now-start<8500&&!s.promised[0]&&!s.promised[1],"no list, ordinary wave");
+        Check(p.bodies==3&&!s.local.count&&s.abandoned==3&&p.now-start<8100+2*2700,"no list, ordinary wave after one long wait");
+        // The last original closed the first wave.
         Check(!p.Open(false,2,p.now),"second wave is ordinary too");
+    }
+    // The list arrives just after the first enemy was given up. Only the
+    // copies of that enemy are lost. Every later one keeps its number.
+    for(unsigned phase:{1u,2u})for(unsigned after:{0u,1u,20u}){
+        Follower p(signer);
+        const unsigned first=(phase-1)*3;
+        if(phase==2){
+            p.Begin(1);
+            for(unsigned j=0;j<3;++j)p.Host(j);
+            for(unsigned j=0;j<3;++j)p.Guest(j);
+        }
+        p.Begin(phase);
+        const auto had=p.bodies;
+        p.silent=true;
+        for(unsigned j=0;j<3;++j)p.Host(first+j);
+        p.Guest(first);
+        Check(p.bodies==had+1&&p.g.Snapshot().abandoned==1,"one enemy given up");
+        p.g.Member(25,p.At(first,0),p.now,false,1,p.Live);
+        for(unsigned i=0;i<after;++i)p.Pass();
+        p.silent=false;
+        for(unsigned j=1;j<3;++j)p.Guest(first+j);
+        const auto a=p.h.Snapshot(),b=p.g.Snapshot();
+        unsigned expected=had+1;
+        for(unsigned i=0;i<a.local.count;++i){
+            const auto& row=a.local.rows[i];
+            if(row.request.phase!=phase||!row.request.index)continue;
+            ++expected;
+            const auto* mine=b.local.Find(row.request);
+            Check(mine&&*mine==row,"later enemy keeps the host's number");
+        }
+        Check(p.bodies==expected&&b.abandoned==1&&!b.spent,"a late list still brings every later enemy");
     }
     // A paused script returns to the same question.
     Follower q(signer);
