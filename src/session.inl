@@ -243,6 +243,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     out<<",\"processActivity\":";process_activity::Write(out,process_activity::Latest());
     if(role==Role::Host){out<<",\"hostFrameCosts\":";host_frame::journal.Write(out,GetTickCount64());}
     if(role==Role::Host){out<<",\"hostHangWatchdog\":";host_hang::watchdog.WriteStatus(out);}
+    if(role==Role::Host){out<<",\"humanFireDecisions\":";human_fire::journal.Write(out);}
     if(human_state::enabled.load(std::memory_order_relaxed)){
         out<<",\"humanTargetChoices\":"<<runner_approach::humanTargets.Json(true);
         out<<",\"humanTargetDecisions\":";

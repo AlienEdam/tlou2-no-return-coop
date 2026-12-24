@@ -37,8 +37,12 @@ Capture still uses the stock display. With wave tracing enabled, captureEvents r
 
 ## Human target selection
 
-The host now records verified preferences and the next selected actor.
-Check ignored preferences and aimed-at shots in paired play before enabling a retry.
+The host uses the selected partner's direction input and captive controller in
+two human fire checks when both the current contact and the checked actor agree.
+Paired play still needs to confirm whether either check explains missing shots.
+Compare both seat orders with one visible player at a time before either fires,
+then after one controlled hit each. Check P1, cover and captive protection as
+controls. Preference retries remain off.
 
 ## Boss encounters
 

@@ -324,6 +324,9 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
         if(registered(rva)!=enabled)return 88;
     for(const auto& pin:standalone::retail::paired_kill::Pins)if(registered(pin.rva)!=enabled)return 200;
     if(!registered(standalone::coop_revive_interact::SetVisible))return 201;
+    for(const auto rva:{0x4e82e0,0x4e8be0,0x6b9f40,0x694dd5,0x6d2485,0x6d2588,0x4e869c,0x4e884c,
+                        0x4e8860,0x4e8876,0x4e8917,0x4e8c36,0x4e8e5d,0x4e892a})
+        if(!registered(rva))return 202;
     // The parry guard shares the VM dispatch site with the optional rescue trace.
     if(!registered(standalone::retail::rescue_capture::RescueVmDispatch.rva))return 88;
     for(const auto& p:standalone::retail::rescue_capture::EventCalls)if(registered(p.rva)!=enabled)return 88;
@@ -684,6 +687,11 @@ int wmain(int argc,wchar_t** argv) {
             if(!RejectAltered(base,rva,&standalone::VerifyEnemyDeathPresentation))return 89;
         constexpr std::array<std::uintptr_t,9> shotPins{0x118cef0,0x4e2be0,0x117db50,0x1183570,0x1161a40,0x4e48fb,0x11a0ac0,0x2da3df0+0xc68,0x2dae510+0xc68};
         for(const auto at:shotPins)if(!RejectAltered(base,at,&standalone::VerifyEnemyShots))return 99;
+        for(const auto& p:standalone::retail::human_fire::Pins)
+            if(!RejectAltered(base,p.rva,&standalone::VerifyEnemyShots))return 99;
+        for(const auto at:{0x6d2485,0x6d2588,0x4e869c,0x4e884c,0x4e8860,0x4e8876,0x4e8917,0x4e8c36,0x4e8e5d,0x4e892a})
+            if(!RejectAltered(base,at,&standalone::VerifyEnemyShots))return 99;
+        std::cout<<"PASS r812 human search, aim and fire pins and altered call sites\n";
         constexpr std::array<std::uintptr_t,8> weaponPins{0x4f29b0,0x6810f0,0x4f1a6a,0x1d62620,0x1d505f0,0x2badd30+0xd38,0x2b9e658+0xd38,0x2bd3050+0x1b0};
         for(const auto at:weaponPins)if(!RejectAltered(base,at,&standalone::VerifyEnemyWeapons))return 97;
         constexpr std::array<std::uintptr_t,8> timerPins{0x1e221a0,0x1e22280,0x1e2230d,0x1e2233d,0x1574c00,0x1e1b020,0x2af562c,0x1e222b7};

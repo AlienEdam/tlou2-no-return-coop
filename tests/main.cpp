@@ -334,6 +334,7 @@ static void PartnerWaitDiagnostics() {
 #include "melee.hpp"
 #include "off_guard.hpp"
 #include "enemy_evaluation.hpp"
+#include "human_fire.hpp"
 #include "combat_coordinator.hpp"
 #include "pair_alignment.hpp"
 #include "enemy_candidates.hpp"
@@ -571,6 +572,7 @@ static void Units() {
     join_outfit_tests::Run();r24_enemy_appearance_tests::Run();R24EnemyEventTests();R24MeleeOwnerTests();R22EnemyCandidateTests();R24EnemyLeafUnits();R23EnemyClipTests();r23_partner_appearance_tests::Run();r23_native_draw_fixture::Run();R22RepeatMeleeUnits();R23RepeatMeleeUnits();R21PairAlignmentUnits();
     R20OffGuardUnits();R17MeleeUnits();HumanCloseTargetTests();R17EnemyPerceptionUnits();R17ContactUnits();R17ContactGeometryUnits();
     HumanPreferenceTests();
+    human_fire_fixture::Run();
     R15ScriptContextUnits();
     R16LobbyDifficultyUnits();R16ActiveDifficultyUnits();R16LobbyReportUnits();
     PacketHashAndCostUnits();
@@ -1986,7 +1988,11 @@ int main(int argc,char** argv){
             }
             return std::cin.eof()?0:1;
         }
+        if(argc==2&&std::string_view(argv[1])=="human-fire-replay"){
+            human_fire_fixture::Replay(std::cin);return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="human-target-choice"){
+            human_fire_fixture::Run();
             HumanCloseTargetTests();R17EnemyPerceptionUnits();HumanPreferenceTests();
             std::cout<<"PASS r466 human host proximity, stock sight and preference ownership\n";return 0;
         }
