@@ -1,5 +1,6 @@
 #pragma once
-#include "../src/human_fire_contacts.hpp"
+#include "../src/human_fire_native.hpp"
+#include "host_hits.hpp"
 
 namespace human_fire_fixture {
 using namespace standalone::human_fire;
@@ -8,7 +9,7 @@ namespace fixture=r21_enemy_evaluation_fixture;
 using fixture::Store;
 struct World {
     fixture::Body npc{33,11},p1{ev::PlayerId,7},p2{ev::PartnerId,9};
-    std::vector<std::uint8_t> tables=std::vector<std::uint8_t>(0x68000);
+    std::vector<std::uint8_t> tables;
     Ptr base=reinterpret_cast<Ptr>(tables.data())-0x2b7bbd0;
     std::array<Ptr,100> component{},appraiser{};
     std::array<Ptr,256> first{},second{};
@@ -27,7 +28,7 @@ struct World {
         Store(n+0x598,std::array<Tick,5>{Never,11,13,10,Never});
         Store(n+0x5c8,std::array<Tick,2>{12,17});Store(n+0x620,std::array<Tick,2>{40,30});
     }
-    World(){
+    explicit World(std::size_t tableBytes=0x68000):tables(tableBytes){
         Store(npc.address,base+0x2b9c020);Store(base+0x2b9c020+0x1480,base+0x4894d0);
         Store(base+0x2b9c020+0x1490,base+0x489510);
         Store(npc.address+0x3038,perception);Store(perception,base+0x2b7bbd0);
@@ -106,8 +107,54 @@ inline void Recorder(){
         Check(json.find(field)!=std::string::npos,"bounded stage counts, refusal detail and independent final handle");
 
 }
+inline void SelectionMatrix(){
+    auto w=std::make_unique<World>();const auto& who=w->who;
+    const auto host=who.host.body,partner=who.partner.body;
+    const Ptr bodies[]{0,host,partner,who.enemy.body};
+    const Id names[]{0,who.host.id,who.partner.id,who.enemy.id};
+    unsigned cases{},changed{},guards{};
+    for(unsigned stage=0;stage<unsigned(FireStage::Count);++stage){
+        auto d=w->Sample(FireStage(stage));
+        for(auto stock:bodies)for(auto operand:bodies)
+        for(int selected=-1;selected<=3;++selected)for(int contact=-1;contact<=3;++contact)
+        for(auto name:names)for(bool verified:{false,true}){
+            d.selected=selected;d.contactTarget=contact;d.target=name;
+            const bool replace=(d.stage==FireStage::Motion||d.stage==FireStage::Gate)&&stock==host&&operand==partner&&
+                selected==2&&contact==2&&name==who.partner.id&&verified;
+            const auto chosen=Participant(stock,who,who,d,operand,verified);
+            Check(chosen==(replace?partner:stock),"only the two verified reads may substitute P2");
+            ++cases;changed+=chosen!=stock;
+        }
+    }
+    for(auto stage:{FireStage::Motion,FireStage::Gate}){
+        auto d=w->Sample(stage);d.selected=d.contactTarget=2;d.target=who.partner.id;
+        const auto refuse=[&](const ev::Subject& entered,const ev::Subject& current){
+            Check(Participant(host,entered,current,d,partner,true)==host,"changed fire identity keeps P1");
+            ++guards;
+        };
+        const auto clear=[&](auto& field,auto test){const auto saved=field;field={};test();field=saved;};
+        auto now=who;
+        const auto changedNow=[&]{refuse(who,now);};
+        clear(now.epoch,changedNow);clear(now.revision,changedNow);
+        clear(now.hostSeat,changedNow);clear(now.partnerSeat,changedNow);
+        for(auto* actor:{&now.host,&now.partner,&now.enemy}){
+            clear(actor->body,changedNow);clear(actor->generation,changedNow);clear(actor->id,changedNow);
+        }
+        const auto badRow=[&]{refuse(who,who);};
+        auto& l=d.life;
+        clear(l.host,badRow);clear(l.hostBoot,badRow);clear(l.guestBoot,badRow);clear(l.run,badRow);
+        clear(l.encounter,badRow);clear(l.book,badRow);clear(l.spawner,badRow);clear(l.hostId,badRow);clear(l.guestId,badRow);
+        clear(d.generation,badRow);clear(d.at,badRow);clear(d.frame,badRow);
+        clear(d.p1.generation,badRow);clear(d.p2.generation,badRow);clear(d.p1.id,badRow);clear(d.p2.id,badRow);
+        const auto badSeats=[&]{refuse(now,now);};
+        clear(now.hostSeat,badSeats);clear(now.partnerSeat,badSeats);now.partnerSeat=now.hostSeat;badSeats();
+    }
+    Check(cases==19200&&changed==2&&guards==64,"complete guard matrix");
+    std::cout<<"PASS r812 human fire 19200 selection cases, two replacements and 64 rejected identity changes\n";
+}
+#include "human_fire_publication.inl"
 inline void Run(){
-    ContactsAndScope();Recorder();
+    ContactsAndScope();Recorder();SelectionMatrix();PublicationTests();
     std::cout<<"PASS r812 human fire operand, contact clocks, identity changes, search veto and no-shot decisions\n";
 }
 

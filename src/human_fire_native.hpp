@@ -19,23 +19,45 @@ inline std::atomic<Id> attempts{};
 
 struct Frame {
     ev::Subject who{};
+    animation::PlayerIdentity players{};
+    Id publication{};
+    bool missed{};
     Contacts contacts{};
     Decision row{};
     Ptr operand{},appraiser{},searchNode{};
     Candidate* candidate{};
     unsigned visited{};
+    bool Miss(){
+        if(!missed)journal.Miss();
+        missed=true;
+        return false;
+    }
+    // A suspended job must not accept a replacement, even with identical
+    // handles. Check the original publication without retrying or repinning.
+    bool CurrentPlayers(){
+        if(missed)return false;
+        if(!publication||!players.start||animation::playerIdentity.stamp.load()!=publication)return Miss();
+        return true;
+    }
+    ev::Subject Subject(Ptr npc,Id now)const{
+        return ev::ReadSubject(npc,now,[this](mem::Handle seat,Ptr body,unsigned run){
+            return players.Matches(seat,body,run);
+        });
+    }
 };
 inline ev::FiberValues<Frame*> frames;
 inline Frame* Current(Stage stage){
     const auto* slot=frames.Current();
     return slot&&*slot&&(*slot)->row.stage==stage?*slot:nullptr;
 }
-inline bool Scope(Ptr npc,Id now,ev::Subject& who,runner_approach::Subject& life){
+inline bool Scope(Frame& f,Ptr npc,Id now,ev::Subject& who,runner_approach::Subject& life){
     if(!npc||native_join::practiceProfile||!ev::roster.Version()||enemy_animation::Family(npc)!=2)return false;
     Byte flags{};
     if(!mem::Read(npc+0x9fc,flags)||(flags&2))return false;
-    who=ev::CurrentSubject(npc,now);
-    if(!who)return false;
+    if(!f.publication)f.publication=animation::playerIdentity.Read(f.players);
+    if(!f.CurrentPlayers())return false;
+    who=f.Subject(npc,now);
+    if(!f.CurrentPlayers()||!who)return false;
     const auto link=enemies::channel.TryContext(now);
     nr_enemy::View v{};Ptr health{};float hp{};
     if(!link.host||!link.Fresh(now)||!enemies::book.TryObserveLocal(who.enemy.id,v)||!r15_awareness::Paired(v,link)||
@@ -46,18 +68,19 @@ inline bool Scope(Ptr npc,Id now,ev::Subject& who,runner_approach::Subject& life
 }
 inline bool Begin(Frame& f,Ptr npc,Stage stage){
     auto& d=f.row;d.at=GetTickCount64();d.stage=stage;
-    if(!Scope(npc,d.at,f.who,d.life)){
-        if(f.who)journal.Miss();
+    if(!Scope(f,npc,d.at,f.who,d.life)){
+        if(f.who)f.Miss();
         return false;
     }
     d.generation=f.who.enemy.generation;d.frame=enemies::WaveFrame();
     f.contacts=Snapshot(mem::game,f.who,d);
-    if(!d.Valid()){journal.Miss();return false;}
-    return true;
+    return d.Valid()?f.CurrentPlayers():f.Miss();
 }
 inline void Complete(Frame& f){
+    if(!f.CurrentPlayers())return;
     if(!f.who||enemies::WaveFrame()!=f.row.frame||
-       ev::CurrentSubject(f.who.enemy.body,GetTickCount64())!=f.who){journal.Miss();return;}
+       f.Subject(f.who.enemy.body,GetTickCount64())!=f.who){f.Miss();return;}
+    if(!f.CurrentPlayers())return;
     journal.Record(f.row);
 }
 inline void Poll(Ptr npc,const runner_approach::HumanPoll& sample){
@@ -81,19 +104,20 @@ inline bool HolderAvailable(Ptr player){
     return (held.state==shield_trace::Yes||held.state==shield_trace::No)&&
         hs::Method(mem::game+0x2d1d550,0x70,mem::game+0xea9870);
 }
-inline bool Recheck(const Frame& f,ev::Subject& current){
+inline bool Recheck(Frame& f,ev::Subject& current){
+    if(!f.CurrentPlayers())return false;
     const auto& who=f.who;
     if(f.operand!=who.partner.body||f.row.selected!=2||f.row.contactTarget!=2||
        coop_revive_target::active.load(std::memory_order_acquire)||enemies::WaveFrame()!=f.row.frame)return false;
     if(f.row.stage==Stage::Motion?!InputAvailable(who.partner.body):!HolderAvailable(who.partner.body))return false;
     runner_approach::Subject life{};
-    return Scope(who.enemy.body,GetTickCount64(),current,life)&&life==f.row.life&&current==who&&
-        StillSelected(mem::game,who,f.contacts)&&enemies::WaveFrame()==f.row.frame;
+    return Scope(f,who.enemy.body,GetTickCount64(),current,life)&&life==f.row.life&&current==who&&
+        StillSelected(mem::game,who,f.contacts)&&enemies::WaveFrame()==f.row.frame&&f.CurrentPlayers();
 }
 // Only these two direct calls consume a local player's state for the chosen
 // target. The context provider, its null check, and all other callers stay stock.
-template<Stage S> Ptr __fastcall Context(){
-    const auto stock=reinterpret_cast<Ptr(__fastcall*)()>(mem::game+0xdabea0)();
+template<Stage S> Ptr ReadContext(Ptr(__fastcall* get)()){
+    const auto stock=get();
     const auto error=GetLastError();Ptr chosen=stock;
     if(auto* f=Current(S)){
         ev::Subject current{};
@@ -103,6 +127,9 @@ template<Stage S> Ptr __fastcall Context(){
         (S==Stage::Motion?f->row.input:f->row.shield)=SeatAt(f->who,chosen);
     }
     SetLastError(error);return chosen;
+}
+template<Stage S> Ptr __fastcall Context(){
+    return ReadContext<S>(reinterpret_cast<Ptr(__fastcall*)()>(mem::game+0xdabea0));
 }
 inline Ptr __fastcall MotionTarget(Ptr body){
     const auto actor=reinterpret_cast<Ptr(__fastcall*)(Ptr)>(mem::game+0x1ce5c80)(body);
@@ -188,21 +215,25 @@ struct SearchCall {
         reinterpret_cast<void(__fastcall*)(Ptr,unsigned,Ptr,Ptr,Ptr)>(mem::game+0x6d2220)(c.appraiser,c.count,c.costs,c.keys,c.extra);
     }
 };
-inline void __fastcall Appraise(Ptr appraiser,unsigned count,Ptr costs,Ptr keys,Ptr extra){
+inline void SearchContacts(SearchCall& call,ev::FiberValues<Frame*>::Job run){
     const auto error=GetLastError();
-    SearchCall call{appraiser,count,costs,keys,extra};
+    const auto appraiser=call.appraiser;
     Frame f{};Frame* active=&f;mem::Handle actor{};Ptr component{};
     const bool live=ev::roster.Version()&&appraiser&&mem::Read(appraiser,actor)&&Begin(f,mem::Resolve(actor),Stage::Search)&&
         mem::Read(f.who.enemy.body+0x3060,component)&&component==appraiser;
-    f.appraiser=appraiser;f.row.count=count;
+    f.appraiser=appraiser;f.row.count=call.count;
     if(f.contacts.complete)f.row.p1.search=f.row.p2.search=Search::Absent;
-    SetLastError(error);frames.Within(live?&active:nullptr,&SearchCall::Run,&call);
+    SetLastError(error);frames.Within(live?&active:nullptr,run,&call);
     const auto last=GetLastError();
     if(live){
-        if(f.visited!=count)f.row.p1.search=f.row.p2.search=Search::Unknown;
+        if(f.visited!=call.count)f.row.p1.search=f.row.p2.search=Search::Unknown;
         Complete(f);
     }
     SetLastError(last);
+}
+inline void __fastcall Appraise(Ptr appraiser,unsigned count,Ptr costs,Ptr keys,Ptr extra){
+    SearchCall call{appraiser,count,costs,keys,extra};
+    SearchContacts(call,&SearchCall::Run);
 }
 struct CheckCall {
     Ptr npc{};Byte mode{};Stage stage{};unsigned result{};
