@@ -99,6 +99,7 @@ template<Stage S> Ptr __fastcall Context(){
         ev::Subject current{};
         const bool ok=stock==f->who.host.body&&Recheck(*f,current);
         chosen=Participant(stock,f->who,current,f->row,f->operand,ok);
+        f->row.context=SeatAt(f->who,stock);
         (S==Stage::Motion?f->row.input:f->row.shield)=SeatAt(f->who,chosen);
     }
     SetLastError(error);return chosen;

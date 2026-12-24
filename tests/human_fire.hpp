@@ -3,6 +3,7 @@
 
 namespace human_fire_fixture {
 using namespace standalone::human_fire;
+using FireStage=standalone::human_fire::Stage;
 namespace fixture=r21_enemy_evaluation_fixture;
 using fixture::Store;
 struct World {
@@ -35,7 +36,7 @@ struct World {
         RecordAt(n1,one,p1.Target(),n2);RecordAt(n2,two,p2.Target(),perception+0x260);
         Store(n2+0x598,Tick{19});Store(n2+0x620,Tick{28});Store(n2+0x75d,std::uint8_t{32});
     }
-    Decision Sample(Stage kind=Stage::Gate)const{
+    Decision Sample(FireStage kind=FireStage::Gate)const{
         Decision d{};d.life={41,82,npc.id,73,2,5,3,1,true,81};d.generation=npc.gen;d.at=123;d.frame=42;d.stage=kind;
         d.p1={p1.id,p1.gen};d.p2={p2.id,p2.gen};return d;
     }
@@ -50,7 +51,7 @@ inline void ContactsAndScope(){
         return Participant(stock,w.who,current,d,operand,valid&&StillSelected(w.base,current,c));
     };
     auto a=w.p1.address,b=w.p2.address;
-    for(auto stage:{Stage::Motion,Stage::Gate}){
+    for(auto stage:{FireStage::Motion,FireStage::Gate}){
         d.stage=stage;
         Check(choose(a,w.who,b)==b&&choose(a,w.who,a)==a&&choose(a,w.who,b,false)==a&&
             choose(0,w.who,b)==0&&choose(b,w.who,b)==b&&choose(w.npc.address,w.who,b)==w.npc.address,
@@ -61,7 +62,7 @@ inline void ContactsAndScope(){
         current=w.who;++current.partner.generation;Check(choose(a,current,b)==a,"P2 generation change");
         current=w.who;std::swap(current.hostSeat,current.partnerSeat);Check(choose(a,current,b)==a,"seat change");
     }
-    d.stage=Stage::Poll;Check(choose(a,w.who,b)==a,"a poll is never authority");d.stage=Stage::Gate;
+    d.stage=FireStage::Poll;Check(choose(a,w.who,b)==a,"a poll is never authority");d.stage=FireStage::Gate;
     Store(w.perception+0xc8,w.one);Check(choose(a,w.who,b)==a,"target changed after entry");
     auto held=w.Sample();Snapshot(w.base,w.who,held);
     Check(held.selected==1&&held.preference==2&&held.target==w.p1.id,"selection and preference stay separate");
@@ -80,7 +81,7 @@ inline void ContactsAndScope(){
 }
 inline void Recorder(){
     auto w=std::make_unique<World>();Journal<2> log;
-    auto gate=w->Sample();auto emit=w->Sample(Stage::Emit);emit.serial=0;
+    auto gate=w->Sample();auto emit=w->Sample(FireStage::Emit);emit.serial=0;
     Aimed(w->who,w->p1.Target(),emit);Check(log.Record(emit),"zero serial is a weapon call");
     Check(gate.SameFrame(emit),"same frame and life");
     for(unsigned i=0;i<5;++i){
@@ -89,17 +90,19 @@ inline void Recorder(){
         else if(i==3)++other.life.occurrence;else ++other.p2.generation;
         Check(!gate.SameFrame(other),"reject unrelated observation");
     }
-    gate.result=4;Check(log.Record(gate),"eligible without weapon");
+    gate.selected=2;gate.context=1;gate.shield=2;gate.result=4;Check(log.Record(gate),"eligible without weapon");
+    gate.context=gate.shield=-2;
     gate.result=7;gate.threshold=0;Check(log.Record(gate),"refusal without attempt");
     gate.result=9;gate.obstruction=1;gate.threshold=-2;Check(log.Record(gate),"early refusal");
-    auto attempt=w->Sample(Stage::Attempt);attempt.result=1;attempt.emissions=0;Check(log.Record(attempt),"success byte alone is insufficient");
-    auto search=w->Sample(Stage::Search);search.p1.Rate(-(std::numeric_limits<float>::max)());search.p2.Rate(17.25f);Check(log.Record(search),"search outcomes");
+    auto attempt=w->Sample(FireStage::Attempt);attempt.result=1;attempt.emissions=0;Check(log.Record(attempt),"success byte alone is insufficient");
+    auto search=w->Sample(FireStage::Search);search.p1.Rate(-(std::numeric_limits<float>::max)());search.p2.Rate(17.25f);Check(log.Record(search),"search outcomes");
     search.p1.Rate(std::numeric_limits<float>::quiet_NaN());Check(search.p1.search==Search::Unknown,"nonfinite rating stays unknown");
     gate.life.host=false;Check(!log.Record(gate),"guest refused");gate.life.host=true;gate.frame=0;Check(!log.Record(gate),"unknown frame refused");
     std::ostringstream text;log.Write(text);const auto json=text.str();
     for(auto field:{"\"total\":6","\"evicted\":1","\"missed\":2","\"weaponCalls\":1","\"shot\":0","\"aimedSeat\":1",
                     "\"attemptsWithoutWeapon\":1","\"eligibilityChecks\":3","\"threshold\":0","\"obstructed\":1",
-                    "\"search\":\"veto\"","\"rating\":17.25","\"gateCodes\":[0,0,0,0,1,0,0,1,0,1"})
+                    "\"search\":\"veto\"","\"rating\":17.25","\"gateCodes\":[0,0,0,0,1,0,0,1,0,1",
+                    "\"p2ShieldReads\":1","\"p1Totals\":{\"weaponCalls\":1","\"p2Totals\":{\"weaponCalls\":0,\"gateCodes\":[0,0,0,0,1,0,0,1,0,1"})
         Check(json.find(field)!=std::string::npos,"bounded stage counts, refusal detail and independent final handle");
 
 }
@@ -137,7 +140,7 @@ inline void Replay(std::istream& in){
         }else{
             Check(kind=='W',"weapon record");
             unsigned seat{};in>>d.life.hostId>>d.generation>>d.at>>d.serial>>seat;
-            d.stage=Stage::Emit;d.finalSeat=int(seat)+1;
+            d.stage=FireStage::Emit;d.finalSeat=int(seat)+1;
             Check(d.finalSeat==1&&d.result==-2&&d.selected==-1&&!d.SameFrame(d),"gunfire seat zero is P1 and carries no gate");
             ++shots;if(!d.serial)++unrelayed;
         }

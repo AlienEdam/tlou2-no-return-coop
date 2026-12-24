@@ -20,8 +20,10 @@ preference request runs only in offline tests.
 
 The host also records `humanFireDecisions` regardless of the optional human
 state trace. Compare only the same life and frame, including both player
-generations. Each of six stages retains its last 96 observations. The counters
-include evicted rows. Missing or expired evidence cannot establish a refusal.
+generations. Each of six stages retains its last 96 observations. Seat totals
+retain search outcomes, gate codes by selection and actual aimed calls after
+eviction. Compare the original context player with the input or shield player
+used. Missing or expired evidence cannot establish a refusal.
 The poll gives the pre-request selection and the preference at completion.
 Search records the coordinator's own contact checks and ratings. Motion and
 fire checks report their native results. Code 4 allows normal dispatch. An

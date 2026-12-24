@@ -39,7 +39,7 @@ struct Decision {
     Candidate p1{},p2{};
     // -2 skipped, -1 unavailable. A non-player target is 3. Results are native values,
     // so obstruction and forced miss are vetoes while visibility and facing are passes.
-    int selected{-1},preference{-1},contactTarget{-1},checked{-2},input{-2},shield{-2},finalSeat{-2},canonical{-2};
+    int selected{-1},preference{-1},contactTarget{-1},checked{-2},context{-2},input{-2},shield{-2},finalSeat{-2},canonical{-2};
     int obstruction{-2},visibility{-2},threshold{-2},forced{-2},facing{-2},result{-2},emissions{-2};
     bool Valid()const{
         return life.host&&life.hostBoot&&life.guestBoot&&life.hostBoot!=life.guestBoot&&life.run&&life.encounter&&
@@ -113,7 +113,7 @@ inline void WriteDecision(std::ostream& out,const Decision& d){
     if(d.stage==Stage::Poll)out<<",\"move\":"<<d.move;
     if(d.stage==Stage::Search)out<<",\"candidateCount\":"<<d.count;
     if(d.stage==Stage::Gate||d.stage==Stage::Motion){
-        out<<",\"mode\":"<<d.mode<<",\"checked\":"<<d.checked<<",\"result\":"<<d.result;
+        out<<",\"mode\":"<<d.mode<<",\"checked\":"<<d.checked<<",\"result\":"<<d.result<<",\"contextPlayer\":"<<d.context;
         if(d.stage==Stage::Motion)out<<",\"inputPlayer\":"<<d.input;
         else out<<",\"fire\":\""<<GateName(d.result)<<"\",\"obstructed\":"<<d.obstruction<<",\"visibility\":"<<d.visibility
                 <<",\"threshold\":"<<d.threshold<<",\"forcedMiss\":"<<d.forced<<",\"facing\":"<<d.facing<<",\"shieldPlayer\":"<<d.shield;
@@ -125,6 +125,20 @@ inline void WriteDecision(std::ostream& out,const Decision& d){
     out<<'}';
 }
 
+// Preserve seat-specific losses after the detailed rows have rotated out.
+// A gate belongs to its selected seat. A weapon call belongs to its aimed seat.
+struct Totals {
+    std::array<Id,16> gates{};
+    std::array<Id,unsigned(Search::Ambiguous)+1> searches{};
+    Id weapons{};
+    void Write(std::ostream& out)const{
+        out<<"{\"weaponCalls\":"<<weapons<<",\"gateCodes\":[";
+        for(unsigned i=0;i<gates.size();++i){if(i)out<<',';out<<gates[i];}
+        out<<"],\"search\":{";
+        for(unsigned i=0;i<searches.size();++i){if(i)out<<',';out<<'"'<<SearchName(Search(i))<<"\":"<<searches[i];}
+        out<<"}}";
+    }
+};
 // One partition per stage so a busy search or a per-frame veto cannot erase
 // weapon calls. Never infer a shot from a successful predicate or from time.
 template<std::size_t N=96> class Journal {
@@ -133,6 +147,7 @@ template<std::size_t N=96> class Journal {
     std::array<std::array<Decision,N>,Stages> data_{};
     std::array<Id,Stages> counts_{};
     std::array<Id,16> gates_{};
+    Totals p1_{},p2_{};
     Id total_{},input_{},shield_{},noCall_{};
     std::atomic<Id> missed_{};
 public:
@@ -144,18 +159,32 @@ public:
         d.order=++total_;
         const auto stage=unsigned(d.stage);
         data_[stage][counts_[stage]++%N]=d;
-        if(d.stage==Stage::Gate)++gates_[unsigned(d.result)<15?unsigned(d.result):15];
+        if(d.stage==Stage::Gate){
+            const unsigned index=unsigned(d.result)<15?unsigned(d.result):15;
+            ++gates_[index];
+            if(d.selected==1)++p1_.gates[index];
+            if(d.selected==2)++p2_.gates[index];
+        }
+        if(d.stage==Stage::Search){
+            ++p1_.searches[unsigned(d.p1.search)];++p2_.searches[unsigned(d.p2.search)];
+        }
+        if(d.stage==Stage::Emit){
+            if(d.finalSeat==1)++p1_.weapons;
+            if(d.finalSeat==2)++p2_.weapons;
+        }
         if(d.stage==Stage::Attempt&&!d.emissions)++noCall_;
-        if(d.input==2)++input_;
-        if(d.shield==2)++shield_;
+        if(d.context==1&&d.input==2)++input_;
+        if(d.context==1&&d.shield==2)++shield_;
         return true;
     }
     void Write(std::ostream& out){
         std::vector<Decision> rows;rows.reserve(N*Stages);
         decltype(counts_) counts{};decltype(gates_) gates{};Id total{},missed{},input{},shield{},noCall{};
+        Totals first{},second{};
         {
             std::lock_guard lock(mutex_);
             counts=counts_;gates=gates_;total=total_;missed=missed_.load();input=input_;shield=shield_;noCall=noCall_;
+            first=p1_;second=p2_;
             for(unsigned i=0;i<Stages;++i)
                 for(Id j=0;j<(std::min)(Id{N},counts[i]);++j)rows.push_back(data_[i][j]);
         }
@@ -165,7 +194,8 @@ public:
            <<",\"attempts\":"<<counts[4]<<",\"weaponCalls\":"<<counts[5]<<",\"attemptsWithoutWeapon\":"<<noCall
            <<",\"p2InputReads\":"<<input<<",\"p2ShieldReads\":"<<shield<<",\"gateCodes\":[";
         bool comma=false;for(auto n:gates){if(comma)out<<',';out<<n;comma=true;}
-        out<<"],\"rows\":[";comma=false;for(const auto& row:rows){if(comma)out<<',';WriteDecision(out,row);comma=true;}
+        out<<"],\"p1Totals\":";first.Write(out);out<<",\"p2Totals\":";second.Write(out);
+        out<<",\"rows\":[";comma=false;for(const auto& row:rows){if(comma)out<<',';WriteDecision(out,row);comma=true;}
         out<<"]}";
     }
 };
