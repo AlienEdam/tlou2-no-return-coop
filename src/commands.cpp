@@ -2,6 +2,7 @@
 #include "playback_life.hpp"
 #include "enemy_command_trace.hpp"
 #include "partner_clip_details.hpp"
+#include "health_writes.hpp"
 #include <iomanip>
 #include "host_motion.hpp"
 #include "host_motion_timing_api.hpp"
@@ -460,7 +461,12 @@ void EnableDeathPresentation(std::uintptr_t base,bool ordinary){
     nr_census::StandaloneEnemyFrame hook=[](unsigned i,std::uintptr_t actor,std::uint64_t epoch,std::uint64_t now,nr_census::EnemyJob event){
         using enum nr_census::EnemyJob;
         if(event==Before||event==BeforeMoved)return deathFrames.UseNative(i,actor,epoch,now,
-            [](const enemy_death::Identity& identity){return enemy_death::retail::Read(lifeBase,identity);},event==BeforeMoved);
+            [now](const enemy_death::Identity& identity){
+                const auto life=enemy_death::retail::Read(lifeBase,identity);
+                if(life==enemy_death::Life::Dead)health_writes::journal.Dead(now,identity.guestId,identity.hostId,identity.generation,
+                    identity.actor,[](std::uintptr_t at,auto& value){return native_join::native::Read(at,value);});
+                return life;
+            },event==BeforeMoved);
         const bool observedStock=event==Native||(event==NativeFallback&&nr_replay::twinReceivers[i].Live(actor,epoch));
         if(observedStock&&visible[i].epoch.load()==epoch&&visible[i].ordinaryVictim){
             const auto& v=visible[i];const auto frame=ordinary_transition::Frame();

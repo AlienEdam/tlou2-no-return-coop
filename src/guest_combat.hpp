@@ -27,6 +27,7 @@
 #include "hostage_release.hpp"
 #include "encounter_scoreboard.hpp"
 #include "dog_release.hpp"
+#include "health_writes.hpp"
 
 namespace standalone::guest_combat {
 using Native=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
@@ -755,6 +756,49 @@ inline std::uintptr_t __fastcall ThrowHook(std::uint64_t type,std::uintptr_t own
 inline constexpr encounter_start_pin::Target HealthDamageMethod{"health-component-damage",0x1feb9a0,0x3c2,0x76af021a9fb78e24ULL};
 inline constexpr encounter_start_pin::Target HealthPredictMethod{"health-component-predict",0x1feb7d0,0x1cb,0xa1ff1e6034a2f6f9ULL};
 inline constexpr encounter_start_pin::Target HealthSetMethod{"health-component-set",0x1fecf70,0x84,0x7ee5e383e411e79bULL};
+// Watches the four stock writers that the debit and set hooks do not cover.
+// Every argument, result and error passes through unchanged.
+using HealthWriter=std::uintptr_t(__fastcall*)(void*,std::uintptr_t,std::uintptr_t,std::uintptr_t);
+inline std::array<HealthWriter,health_writes::MethodCount> stockWriters{};
+template<unsigned M> inline std::uintptr_t __fastcall WriterHook(void* component,std::uintptr_t a,std::uintptr_t b,std::uintptr_t c){
+    namespace hw=health_writes;
+    const auto entered=GetLastError();
+    hw::Write w{};w.component=reinterpret_cast<std::uintptr_t>(component);
+    const bool living=native::Read(w.component+0x40,w.before)&&hw::Living(w.before);
+    SetLastError(entered);
+    const auto result=stockWriters[M](component,a,b,c);
+    const auto left=GetLastError();
+    hw::journal.calls[M].fetch_add(1,std::memory_order_relaxed);
+    if(living&&native::Read(w.component+0x40,w.after)&&hw::Empty(w.after)){
+        w.tick=GetTickCount64();w.method=static_cast<hw::Method>(M);w.amount=static_cast<int>(a);
+        void* from[8]{};const auto n=RtlCaptureStackBackTrace(1,8,from,nullptr);
+        for(unsigned i=0;i<n;++i)w.callers[i]=reinterpret_cast<std::uintptr_t>(from[i]);
+        hw::journal.Note(w);
+    }
+    SetLastError(left);return result;
+}
+// A recorder never stops the mod from starting. A mismatch leaves it off.
+inline void WatchHealthWriters(std::uintptr_t base){
+    namespace hw=health_writes;
+    const bool slots=tw_player_locator::MatchImagePointers(base,[base](std::uintptr_t code){
+        for(const auto& e:hw::Entries){
+            std::uintptr_t method{};
+            if(!native::Read(base+HealthVtable+e.slot,method)||method!=code+e.rva)return false;
+        }
+        return true;
+    });
+    if(!slots)return;
+    for(unsigned i=0;i<hw::MethodCount;++i){
+        const auto& e=hw::Entries[i];
+        if(!enemies::Matches(base,encounter_start_pin::Target{hw::Names[i],e.rva,static_cast<std::uint32_t>(e.bytes),e.hash}))return;
+    }
+    const std::array<HealthWriter,hw::MethodCount> hooks{&WriterHook<0>,&WriterHook<1>,&WriterHook<2>,&WriterHook<3>};
+    bool all=true;
+    for(unsigned i=0;i<hw::MethodCount;++i)
+        all&=MH_CreateHook(reinterpret_cast<void*>(base+hw::Entries[i].rva),reinterpret_cast<void*>(hooks[i]),
+                           reinterpret_cast<void**>(&stockWriters[i]))==MH_OK;
+    hw::journal.hooked=all;
+}
 inline bool HealthMethodsMatch(std::uintptr_t base){
     return tw_player_locator::MatchImagePointers(base,[base](std::uintptr_t code){
         std::uintptr_t damage{},predict{},set{};
@@ -802,6 +846,7 @@ inline bool Install(std::uintptr_t base) {
     if(!HealthMethodsMatch(base)||!player_throw_impact::Verify(base)||!player_throw_native::Install(base))return false;
     if(MH_CreateHook(reinterpret_cast<void*>(base+player_throw_impact::Target),reinterpret_cast<void*>(&player_throw_impact::Hook),
                      reinterpret_cast<void**>(&player_throw_impact::stock))!=MH_OK)return false;
+    WatchHealthWriters(base);
     return MH_CreateHook(reinterpret_cast<void*>(base+retail::enemyDamageDispatch),reinterpret_cast<void*>(&DispatchHook),
         reinterpret_cast<void**>(&original))==MH_OK&&
         MH_CreateHook(reinterpret_cast<void*>(base+retail::submitDamageEvent),reinterpret_cast<void*>(&FlameSubmitHook),reinterpret_cast<void**>(&originalEventSubmit))==MH_OK&&

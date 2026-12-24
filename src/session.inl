@@ -138,6 +138,8 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"stunnedRunnerPrompt\":"<<stunned_runner_prompt::Stats()
        <<",\"playerHitFeedback\":"<<player_feedback::journal.Json();
     victim_camera::Status(out);
+    out<<",\"downedWatch\":";downed_watch::journal.Json(out);
+    out<<",\"healthWrites\":";health_writes::journal.Json(out,native_join::native::game);
     impact::Status(out);
     camera_history::Status(out);
     solo_rescue::Status(out);
