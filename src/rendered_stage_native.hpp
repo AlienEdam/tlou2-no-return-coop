@@ -228,6 +228,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
         animation::Matrix rigMatrix{};
         if(animation::TraceSkeletonWith(actor,rig,[](auto address,auto& value){return mem::Read(address,value);},&rigMatrix)){
             d.rig=ordinary_transition::Position(rig.position);
+            d.rigRotation=rig.rotation;
             if(!s.host&&(!human||host_timing::humanEnabled.load()))drawnRoot=host_motion::Pose{*d.rig,rig.rotation};
             {
                 const auto& q=rig.rotation;
@@ -269,6 +270,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
             }
         }
     }
+    if(d.alive)d.motionPair=enemy_motion::CurrentPair(d.actor);
     Id rigAgain{},modelAgain{};
     if(s.frame==enemies::WaveFrame()&&b.scope==enemies::scopeVersion.load()&&Current({actor,h.slot,h.generation},b.id)&&
        mem::Read(actor+0x1c0,rigAgain)&&rigAgain==b.rig&&mem::Read(actor+0x1b0,modelAgain)&&modelAgain==b.model){

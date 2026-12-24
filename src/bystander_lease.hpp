@@ -123,6 +123,7 @@ struct ReturnLocator {
     const char* before{"unobserved"};
     const char* after{"unobserved"};
 };
+inline void (*observeEnemyReturn)(const ReturnLocator&){};
 inline double UptimeMs(){return static_cast<double>(GetTickCount64());}
 inline void WriteStage(std::ostream& out,const Stage& s,Id wire){
     out<<",\"signedWire\":"<<wire<<",\"playerWire\":"<<s.ticket.playerWire<<",\"infectedWire\":"<<s.ticket.infectedWire
@@ -306,6 +307,7 @@ public:
                 }else if(first)tracker.DrawDecision(Refusal::None);
             }
             const bool blending=s->glide.Draw(target,now,shown,s->finisher.has_value(),s->escape?&*s->escape:nullptr);
+            if(first&&destination!=Destination::PlayerStream&&observeEnemyReturn)observeEnemyReturn(*s);
             if(s->finisher&&first)
                 finisher_release::measurements.First(*s->finisher,*stream,now,s->glide.metres,s->glide.from,blending?shown:target);
             if(blending){

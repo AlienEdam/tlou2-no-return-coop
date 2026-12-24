@@ -1419,7 +1419,28 @@ inline Id GuestCases(impact_release_tests::Contact& c,Id pool,gc::PhysicalBlow& 
     guest.Link(0,false);
     return poller.now;
 }
+inline void MotionPairs(){
+    namespace m=standalone::enemy_motion;
+    using Proof=m::MotionPair;
+    for(bool host:{false,true})for(unsigned seat:{0u,1u}){
+        impact_release_tests::Contact c(host,seat);
+        const auto action=c.Play(0,seat);
+        const auto& p=c.pair;const auto h=p.defender.handle;
+        m::Actor a{{1,2,3,4},p.enemy.spawner,p.defender.id,p.defender.id,0,h.generation,m::Human,host,
+                   p.defenderBody,h.slot,0,0,1};
+        const auto read=[&]{return gc::paired_hit::MotionParticipants(a);};
+        const auto result=read();
+        Require(result.seat==(host==(seat==0)?Proof::Host:Proof::Guest)&&result.instance==action.instance&&
+                result.move==action.name&&result.player==p.attacker.id&&!result.enemyFirst,"actual registered player and confirmed allocation");
+        Put(action.instance+0x1108,h);Put(action.instance+0x1118,p.attacker.handle);
+        Require(read().enemyFirst,"registered enemy attack retains role order");
+        ++a.generation;Require(read().seat==Proof::Unknown,"no inherited pair on recycled handle");--a.generation;
+        c.s.NpcAction({});Require(read().seat==Proof::Free,"verified release on null action");
+    }
+    std::puts("PASS r798 registered pair roles, host and guest owner, generation turnover and release");
+}
 inline void Run(){
+    MotionPairs();
     const bool priorHost=gc::activeHost,priorGuest=gc::activeGuest,practice=native_join::practiceProfile.exchange(false);
     const auto debit=std::exchange(gc::originalHealth,&Debit);
     const auto setter=std::exchange(gc::originalSet,&Set);

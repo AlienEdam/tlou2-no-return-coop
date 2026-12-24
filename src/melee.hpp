@@ -197,7 +197,10 @@ class PhaseWindow {
     VisualPhase phase_{};
     mutable Id seen_{};
     mutable std::atomic<std::uintptr_t> candidate_{};
-    void CloseLocked()const{seen_=0;candidate_.store(0,std::memory_order_release);}
+    void CloseLocked()const{
+        if(seen_&&released)released(phase_);
+        seen_=0;candidate_.store(0,std::memory_order_release);
+    }
     bool ReadLocked(bool host,Id scope,Id now,VisualPhase& out)const{
         if(!scope||phase_.scope!=scope||phase_.host!=host||!seen_||!now)return false;
         if(LocalObservationAge(now,seen_)>=Life){CloseLocked();return false;}
@@ -207,6 +210,7 @@ public:
     // Serialized publishers report accepted edges after dropping the window
     // lock. Repeated observations and stale ends have no effect.
     void (*edge)(const VisualPhase&,bool opening){};
+    void (*released)(const VisualPhase&){};
     bool Any()const{return candidate_.load(std::memory_order_acquire)!=0;}
     bool MayOwn(std::uintptr_t actor)const{return actor&&candidate_.load(std::memory_order_acquire)==actor;}
     static constexpr Id Life=350;
@@ -225,6 +229,7 @@ public:
         }
         const bool opening=edge&&(!seen_||phase_.scope!=phase.scope||phase_.host!=phase.host||phase_.episode!=phase.episode);
         const auto prior=opening&&seen_?phase_:VisualPhase{};
+        if(prior.scope&&released)released(prior);
         phase_=phase;seen_=now;candidate_.store(phase.enemyActor,std::memory_order_release);
         if(opening){
             guard.unlock();
@@ -242,7 +247,7 @@ public:
         const auto prior=phase_;CloseLocked();guard.unlock();
         if(edge&&!prior.host)edge(prior,false);
     }
-    void Reset(){std::lock_guard guard(mutex_);phase_={};CloseLocked();}
+    void Reset(){std::lock_guard guard(mutex_);CloseLocked();phase_={};}
     bool Read(bool host,Id scope,Id now,VisualPhase& out)const{
         std::lock_guard guard(mutex_);
         return ReadLocked(host,scope,now,out);

@@ -4,8 +4,13 @@ inline bool SignedSuccessor(const Move& previous,const Move& next){
         previous.phase.index!=UINT32_MAX&&next.phase.index==previous.phase.index+1&&next.phase.previous==previous.name&&
         melee::SameVictimEpisode(previous,next);
 }
-struct ReceivedStage {Id scope{};Move move{};Pair pair{};Id arrival{};};
+struct ReceivedStage {Id scope{};Move move{};Pair pair{};Id arrival{};bool human{};};
 inline ReceivedStage receivedStage,unplayedStage;
+inline bool CurrentHumanEnd(const ReceivedStage& receipt,Id scope,const Move& end,const Pair& pair){
+    const auto& m=receipt.move;
+    return scope&&receipt.scope==scope&&receipt.pair==pair&&!m.ended&&end.ended&&end.serial>m.serial&&
+        m.witnessedPair==end.witnessedPair&&m.name==end.name&&m.phase==end.phase&&melee::SameVictimEpisode(m,end);
+}
 inline bool EndOfUnplayedEpisode(const ReceivedStage& receipt,const Mirror& play,Id scope,const Move& end,const Pair& pair){
     const auto& last=receipt.move;
     return scope&&receipt.scope==scope&&receipt.pair==pair&&!(play.scope==scope&&play.episode==end.episode)&&
@@ -58,12 +63,26 @@ inline bool LiveSignedDefender(void* context,const nr_enemy::Link& link,Id scope
     if(v.key!=p.enemy||!vr::SameEnemy(m,v,link.host))return false;
     const auto mapped=enemies::Resolve(context,v.key);
     return ResolvedSignedDefender(p,m,link,v,mapped,mem::Player(0))&&
-           (r20_off_guard::Infected(p.defenderBody)||(link.host&&SignedHumanTarget(p.defenderBody,scope)))&&
+           (r20_off_guard::Infected(p.defenderBody)||SignedHumanTarget(p.defenderBody,scope))&&
            PlayerBound(p,1,link,scope,GetTickCount64(),&m,context);
 }
-inline bool VerifyStageRelocation(const Replay& r,Id arrival){
-    return signed_stage::InWindow(arrival,GetTickCount64())&&
-           LiveSignedDefender(r.context,r.link,r.scope,r.move,r.pair)&&signed_stage::InWindow(arrival,GetTickCount64());
+inline bool VerifyStageRelocation(const Replay& r,Id arrival,const Waiting::Controllers& saved){
+    if(!signed_stage::InWindow(arrival,GetTickCount64())||
+       !LiveSignedDefender(r.context,r.link,r.scope,r.move,r.pair))return false;
+    if(r.humanTarget){
+        const auto& p=r.pair;
+        const auto player=StageController(p.attacker,p.attackerBody),target=StageController(p.defender,p.defenderBody);
+        if(!player||!target||!saved.Matches(*player,*target)||!SignedHumanTarget(p.defenderBody,r.scope))return false;
+        if(player->instance){
+            melee_query::Reading roles{};
+            const auto physical=guest_combat::Identify(mem::Player(0));
+            if(!physical.id||!NativeReading(*player,p,physical,roles)||roles.attacker!=p.attacker.id||
+               (roles.defender&&roles.defender!=p.defender.id))return false;
+        }
+        if(!PlayerBound(p,1,r.link,r.scope,GetTickCount64())||
+           StageController(p.attacker,p.attackerBody)!=player||StageController(p.defender,p.defenderBody)!=target)return false;
+    }
+    return signed_stage::InWindow(arrival,GetTickCount64());
 }
 template<class Verify>
 inline bool RefreshPlayingDefender(Mirror& play,Id scope,const Pair& fresh,Verify verify){
@@ -90,9 +109,9 @@ inline bool ReceiveBystanderStage(ReceivedStage& received,Id scope,const Waiting
     received={scope,tail,pair,stage.arrival};
     return true;
 }
-template<class Verify=decltype(&VerifyStageRelocation)>
+template<class Verify=std::nullptr_t>
 inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedStage& received,
-                               const ReceivedStage& skipped={},Verify verify=VerifyStageRelocation){
+                               const ReceivedStage& skipped={},Verify verify=nullptr){
     const auto first=melee::FirstSample(r.move,h.first);
     const bool sameScope=play.scope==r.scope;
     const bool sameEpisode=sameScope&&play.episode==first.episode;
@@ -117,6 +136,9 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
              why==ChangedAttackerBody,obs::Tag(trace.expectedBody),obs::Tag(trace.resolvedBody),trace.expectedGeneration,trace.resolvedGeneration});
         return false;
     };
+    const bool repeat=r.humanTarget&&!h.binding.scope&&receivedEpisode&&!received.move.ended&&
+        first.serial>received.move.serial&&(melee::SameSignedMove(received.move,first)||melee::RedundantSample(received.move,first))&&
+        first.partnerRelative==received.move.partnerRelative;
     const char* relocation=nullptr;
     const auto samePair=[&](const Pair& expected){
         const auto* why=PairChange(expected,r.pair);
@@ -126,7 +148,7 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
         trace.expectedGeneration=attacker?expected.attacker.handle.generation:expected.defender.handle.generation;
         trace.resolvedBody=attacker?r.pair.attackerBody:r.pair.defenderBody;
         trace.resolvedGeneration=attacker?r.pair.attacker.handle.generation:r.pair.defender.handle.generation;
-        if(why==ChangedDefenderBody&&expected.defenderBody&&r.pair.defenderBody){
+        if(why==ChangedDefenderBody&&!r.humanTarget&&expected.defenderBody&&r.pair.defenderBody){
             if(!relocation)relocation=why;
             return true;
         }
@@ -151,8 +173,7 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
             melee::ValidPlayerMelee(first)&&!PresentationFinisher(first)&&
             !melee::EnemyDirectedDodge(first.name)&&!h.trace.placement.issued&&!h.trace.placement.verified&&
             (pendingInfected||pendingOpening||orderedStrike);
-        // A new edge after the last confirmed human stage can rebind the partner.
-        // An older wait or a returned but unconfirmed action cannot adopt it.
+        // A new edge can rebind the partner after a confirmed stage.
         const bool confirmedEdge=sameEpisode&&!play.closed&&!play.terminal.ended&&play.lastSignedPlayback&&
             play.lastSignedPlayback==play.last.serial&&received.move==play.last&&!h.binding.scope&&
             SignedSuccessor(play.last,first);
@@ -164,19 +185,38 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
             melee::ValidPlayerMelee(first)&&!melee::EnemyDirectedDodge(first.name)&&
             !melee::RecordedInfectedReaction(first.name)&&!PresentationFinisher(first)&&
             !h.trace.placement.issued&&!h.trace.placement.verified&&expected.defenderBody==r.pair.defenderBody;
-        const bool humanEdge=r.humanTarget&&r.link.host&&r.unified&&r.nativePlayerAttack&&receivedEpisode&&
-            (!sameEpisode||confirmedEdge)&&first.phase.index&&first.witnessedPair&&!first.npcAttacks&&!first.partnerTarget&&
+        const bool humanEdge=r.humanTarget&&r.unified&&r.nativePlayerAttack&&!repeat&&!h.observeOnly&&
             !h.trace.placement.issued&&!h.trace.placement.verified&&expected.defenderBody==r.pair.defenderBody&&
-            ((h.binding.scope==r.scope&&received.move==r.move&&received.arrival==h.arrival)||
-             (!h.binding.scope&&SignedPredecessor(received.move,first)));
+            ((h.binding.scope==r.scope&&h.binding.first.serial&&(!first.phase.index||trace.receivedPredecessorSerial))||
+             (!h.binding.scope&&((receivedEpisode&&SignedSuccessor(received.move,first))||
+                (!receivedEpisode&&sameEpisode&&play.lastSignedPlayback==play.last.serial&&SignedSuccessor(play.last,first)))));
         if(why==ChangedAttackerBody&&expected.attackerBody&&expected.defenderBody&&r.pair.attackerBody&&r.pair.defenderBody&&
            !h.nativeStartIssued&&!h.submitted.returned.instance&&!h.returnedDodge.action.instance&&
-           (playerEdge||humanEdge||chain||RelocatableTerminalSuccessor(play,r,first))){
+           (r.humanTarget?humanEdge:(playerEdge||chain||RelocatableTerminalSuccessor(play,r,first)))){
             relocation=why;return true;
         }
         return fail(why);
     };
     if(!r.scope||!first.serial||!first.episode||first.ended||!melee::ValidPlayerAction(first))return fail("invalid signed action");
+    if(sameScope&&h.binding.scope==r.scope&&play.lastSignedPlayback>r.move.serial)return fail(ConfirmedSuccessor);
+    if(r.humanTarget){
+        const auto& p=r.pair;
+        if(!melee::ValidPlayerMelee(first)||InfectedFirst(first)||!p.attacker.id||!p.defender.id||
+           !p.attacker.handle.slot||!p.defender.handle.slot||!p.attacker.handle.generation||!p.defender.handle.generation||
+           p.attacker.id==p.defender.id||p.attacker.handle.slot==p.defender.handle.slot||
+           !p.attackerBody||!p.defenderBody||p.attackerBody==p.defenderBody||
+           p.enemy.spawner!=first.spawner||p.enemy.occurrence!=first.ordinal||p.defender.id!=p.enemy.id||
+           p.enemy.id!=(r.link.host?first.hostId:first.guestId)||p.peer!=(r.link.host?first.guestId:first.hostId))
+            return fail("human stage target or ordered performers changed");
+        if(h.binding.scope&&(!h.binding.human||h.binding.host!=r.link.host||h.arrival!=h.binding.arrival||
+           first.serial!=h.binding.first.serial||!melee::SameSignedMove(h.binding.first,first)||
+           first.partnerRelative!=h.binding.first.partnerRelative))return fail("pending human action changed");
+        if(sameEpisode&&(!melee::SameVictimEpisode(play.last,first)||InfectedFirst(play.last)))
+            return fail("human fight changed");
+        if(receivedEpisode&&(received.move.ended||!melee::SameVictimEpisode(received.move,first)||InfectedFirst(received.move)))
+            return fail("human receipt changed");
+        if(!h.binding.scope&&receivedEpisode&&first.phase==received.move.phase&&!repeat)return fail("human repeat changed");
+    }
     if(first.partnerRelative&&!h.binding.scope){
         const auto& prior=receivedEpisode?received.move:play.last;
         if((receivedEpisode||sameEpisode)&&prior.serial<first.serial&&prior.partnerRelative){
@@ -192,13 +232,12 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
     if(sameEpisode&&play.closed&&finisher_draw::returned==DrawKey(r.scope,first,r.pair)){
         if(play.terminal.ended||!SignedPredecessor(returnedFinisherStage,first))return fail("out of order after finisher handback");
         trace.receivedPredecessorSerial=returnedFinisherStage.serial;
-        h.binding={r.scope,r.pair};received={r.scope,r.move,r.pair,h.arrival};
+        h.binding={r.scope,r.pair,first,h.arrival,r.humanTarget,r.link.host};received={r.scope,r.move,r.pair,h.arrival,r.humanTarget};
         return true;
     }
     if(h.binding.scope&&h.binding.scope!=r.scope)return fail("pending encounter scope changed");
     if(h.binding.scope&&!samePair(h.binding.pair))return false;
     if(h.returnedDodge.action.instance&&!samePair(h.returnedDodge.pair))return false;
-    if(sameScope&&h.binding.scope&&play.lastSignedPlayback>r.move.serial)return fail(ConfirmedSuccessor);
     if(sameScope&&(first.episode<play.episode||r.move.serial<=play.last.serial))return fail("stage precedes or duplicates playback");
     if(sameEpisode){
         if(play.terminal.ended)return fail("mirror terminal ended");
@@ -214,11 +253,15 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
             return fail("signed receipt is out of order");
         if(receivedEpisode&&!samePair(received.pair))return false;
         if(first.phase.index||receivedEpisode||(sameEpisode&&play.last.serial)){
-            if(haveReceipt&&SignedPredecessor(received.move,first)){
+            if(repeat){
+                if(!received.arrival)return fail("missing original human receipt time");
+                arrival=(std::min)(arrival,received.arrival);
+                trace.receivedPredecessorSerial=received.move.serial;
+            }else if(haveReceipt&&SignedPredecessor(received.move,first)){
                 trace.receivedPredecessorSerial=received.move.serial;
             }else if(!receivedEpisode&&sameEpisode&&SignedPredecessor(play.last,first)){
                 trace.receivedPredecessorSerial=play.last.serial;
-            }else if(skippedEdge){
+            }else if(skippedEdge&&!r.humanTarget){
                 // A pre-script expiry has no local bodies. Only an already bound,
                 // consecutive edge of this episode can identify that wire receipt.
                 if(receivedEpisode&&skipped.move.serial<=received.move.serial)return fail("skipped predecessor precedes received order");
@@ -248,17 +291,22 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
     if(relocation){
         // The existing live proof resolves the roster enemy and the currently leased
         // partner in seat 1. StageActors still arbitrates P1's physical fight.
-        const bool movedCopy=relocation==ChangedAttackerBody&&!r.humanTarget;
-        if((movedCopy&&h.copyRelocated)||!verify(r,arrival))return fail(relocation);
+        const bool movedCopy=relocation==ChangedAttackerBody;
+        const auto live=[&]{
+            if constexpr(std::is_same_v<Verify,std::nullptr_t>)return VerifyStageRelocation(r,arrival,h.controllers);
+            else return verify(r,arrival);
+        };
+        if((movedCopy&&h.copyRelocated)||!live())return fail(relocation);
         if(movedCopy)h.copyRelocated=true;
         if(sameEpisode)play.pair=r.pair;
         if(receivedEpisode&&(OnlyDefenderMoved(received.pair,r.pair)||
            (relocation==ChangedAttackerBody&&PairChange(received.pair,r.pair)==ChangedAttackerBody)))received.pair=r.pair;
         if(h.returnedDodge.action.instance)h.returnedDodge.pair.defenderBody=r.pair.defenderBody;
     }
-    h.arrival=arrival;h.opensPlacement=opensPlacement;h.binding={r.scope,r.pair};
+    h.arrival=arrival;h.opensPlacement=opensPlacement;h.binding={r.scope,r.pair,first,arrival,r.humanTarget,r.link.host};
+    h.observeOnly|=repeat;
     // A coalesced waiting entry can receive a newer tail while retaining its original edge and clock.
-    if(!haveReceipt||r.move.serial>received.move.serial)received={r.scope,r.move,r.pair,h.arrival};
+    if(!haveReceipt||r.move.serial>received.move.serial)received={r.scope,r.move,r.pair,h.arrival,r.humanTarget};
     const bool leftEpisode=sameScope&&first.episode>play.episode&&play.signedEvasionAt;
     const bool leftEvasion=sameEpisode&&((!first.witnessedPair&&first.name==melee::DodgeBackCounter)||
         (melee::EnemyDirectedDodge(play.last.name)&&!melee::EnemyDirectedDodge(first.name)));
@@ -290,7 +338,7 @@ template<class Verify>
 inline bool EndSignedInfected(Mirror& play,Id scope,const Move& end,const Pair& pair,Verify verify){
     if(play.episode!=end.episode)return false;
     if(play.closed&&finisher_draw::returned==DrawKey(scope,end,pair))return ReceiveStreamEnd(play,scope,end,pair);
-    if(play.pair==pair)return play.End(scope,end,pair);
+    if(play.pair==pair)return end.serial>play.last.serial&&play.End(scope,end,pair);
     if(play.scope!=scope||!play.lastSignedPlayback||end.serial<=play.last.serial||
        !OnlyDefenderMoved(play.pair,pair)||!verify()||!play.End(scope,end,play.pair))return false;
     play.pair.defenderBody=pair.defenderBody;
@@ -470,6 +518,7 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     if(s.soloReach&&!admission.firstSolo)admission.firstSolo=checkedAt;
     if(s.reachPassed)admission.Passed("waiting for bound contact reach",checkedAt);
     if(s.rolesVerified)h.trace.Read(s.reads,clock());
+    if(r.humanTarget&&s.rolesVerified&&!h.controllers.sampled)h.controllers={true,s.player,s.enemy};
     if(d.branch==StageBranch::Preserve){r.refusal=d.reason;return preserve();}
     if(d.branch==StageBranch::Wait&&!h.returnedDodge.action.instance){
         RecordStage(h,d,clock(),"waited");
@@ -478,6 +527,10 @@ inline Result PlaySignedStage(Mirror& play,Waiting& h,Replay& r,Sample sample,Su
     }
     if(signed_stage::Start(d.branch)&&!admission.firstReady)admission.firstReady=checkedAt;
     if(!h.submitted.returned.instance){
+        if(r.humanTarget&&(h.observeOnly||h.nativeStartIssued)&&d.branch!=StageBranch::A){
+            RecordStage(h,{StageBranch::Wait,"waiting for the original human start"},checkedAt,"waited");
+            return Result::Wait;
+        }
         if(d.branch==StageBranch::A&&!h.returnedDodge.action.instance){
             h.submitted={s.playing,clock(),s.soloReach};h.submittedAs=StageBranch::A;
         }else{

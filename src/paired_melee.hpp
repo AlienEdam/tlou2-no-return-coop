@@ -101,9 +101,11 @@ class Channel {
 public:
     std::atomic<std::uint64_t> captures{},sent{},accepted{},ended{},protectedFrames{},hostFrames{};
     void (*jointOpened)(const Local&){};
+    void (*jointReleased)(const Local&){};
     void Observe(const Local& state){
         std::unique_lock guard(lock_);
         const bool changed=!SameVictim(state,local_)||state.observed!=local_.observed||state.host!=local_.host;
+        if(changed&&jointReleased&&local_.observed&&local_.pair)jointReleased(local_);
         if(changed)++revision_;
         if(state.observed)knee_reaction::OwnershipScan::Arrival(
             {state.version,state.pair.spawner,state.pair.ordinal,state.pair.hostId,state.pair.guestId});
@@ -115,7 +117,9 @@ public:
         }
     }
     void Reset(){
-        std::lock_guard guard(lock_);local_={};captureOwner_={};received_={};previous_={};receiver_={};
+        std::lock_guard guard(lock_);
+        if(jointReleased&&local_.observed&&local_.pair)jointReleased(local_);
+        local_={};captureOwner_={};received_={};previous_={};receiver_={};
         capturedAt_=receivedAt_=sentAt_=receivedVersion_=0;ends_=0;++revision_;guestActor_=0;hostSample_=false;hostActor_=0;
     }
     Local Current(){std::lock_guard guard(lock_);return local_;}

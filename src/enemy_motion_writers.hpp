@@ -102,7 +102,7 @@ template<class Read=NativeRead> struct Probe {
                 call.actor.kind==static_cast<unsigned>(infected_archetype::Kind::Stalker)))
             call.setterState=enemies::SampleRootState(call.actor,now,true,ownership,call.firstFrame);
     }
-    void Begin(Id receiver,Input kind,const char* label,Id returnAddress,Id input,bool deferState=false){
+    void Begin(Id receiver,Input kind,const char* label,Id returnAddress,Id input,bool deferState=false,bool overrideWrite=false){
         if(!receiver||!enemies::worldActive||native_join::practiceProfile)return;
         const bool matrix=kind==Input::Matrix;
         Id rig{};
@@ -114,7 +114,7 @@ template<class Read=NativeRead> struct Probe {
         if(!a.handle&&human_melee_trace::enabled.load(std::memory_order_relaxed)){
             a=enemy_motion::journal.TraceRig(rig);traceOnly=a.handle!=0;
         }
-        if(!a.handle||(a.host&&a.kind!=enemy_motion::Human))return;
+        if(!a.handle)return;
         const auto start=Read::Time();
         const auto originalBinding=a;
         const auto refuse=[&](const char* reason){
@@ -157,7 +157,8 @@ template<class Read=NativeRead> struct Probe {
         call.otherAtEntry=Position(!matrix);
         const auto value=Position(matrix);
         if(!value||!Bound()){refuse("refused: entry readback");return;}
-        if(a.kind==enemy_motion::Human){
+        if(overrideWrite)call.humanOrigin="host stream";
+        else if(a.kind==enemy_motion::Human){
             const auto now=GetTickCount64();
             if(enemy_motion::streamBody==a.bodyAddress)call.humanOrigin="host stream";
             else if(r97_melee::Owns(scope,a.guestId,now)||playback_options::Holds(a.bodyAddress,now))
@@ -165,12 +166,15 @@ template<class Read=NativeRead> struct Probe {
             else call.humanOrigin=call.callerRva?"native local":"refused: unknown caller";
         }
         call.before=*value;call.beginUs=start;
+        call.pairBefore=enemy_motion::CurrentPair(a);
+        if(overrideWrite||a.host)return;
         if constexpr(requires { Read::Uptime(); })SampleState(Read::Uptime(),!deferState);
         else SampleState(GetTickCount64(),!deferState);
     }
-    void End(){
+    void End(bool observationOnly=false){
         if(!call.beginUs)return;
         const auto position=Bound()?Position(call.matrix):std::nullopt;
+        if(position)call.pairAfter=enemy_motion::CurrentPair(call.actor);
         call.lastFrame=Read::Frame();
         call.endUs=Read::Time();
         if(!position||!Bound()||call.lastFrame<call.firstFrame||call.endUs<call.beginUs){
@@ -185,7 +189,7 @@ template<class Read=NativeRead> struct Probe {
         }
         call.after=*position;
         if(traceOnly){enemy_motion::Journal::TraceWriter(call);return;}
-        enemies::host_root::ObservedWrite(call);
+        if(!observationOnly)enemies::host_root::ObservedWrite(call);
         enemy_motion::journal.Writer(call);
     }
 };
@@ -276,11 +280,14 @@ template<unsigned I,class Stock> bool HostTransform(Id actor,const void* input,I
         [&](const auto& pose,const auto& current){
             HostArgument prepared{};
             const auto selected=PrepareHostArgument<I>(prepared,input,pose,actor,[&](const auto& original){hr::Proposal(body,original);});
+            Probe<> probe;
+            if(selected)probe.Begin(actor,Input::None,"host transform override",caller,0,false,true);
+            probe.call.disposition="host body setter";probe.call.replaced=true;
             if(!selected||!current()||!root_write::Current(HostWriters[I],mem::Resolve({map.handle,map.generation,0})==actor,actor))return false;
             SetLastError(saved);
             result=TraceSetter<I>("host override",actor,caller,reinterpret_cast<Id>(input),reinterpret_cast<Id>(selected),
                 [&]{return stock(actor,selected);});
-            after=GetLastError();return true;
+            after=GetLastError();probe.End(true);return true;
         });
     SetLastError(wrote?after:saved);(void)caller;return wrote;
 }
@@ -307,11 +314,15 @@ inline void AroundMatrix(Id destination,Id source,bool invalidate,Id caller,Stoc
             if(!mem::Read(source,matrix)||!root_write::Pose(root_write::Writer::EnemyRig,player_math::DecomposeAffine(matrix,local),map.actor))return false;
             local.rigid={pose.position,pose.rotation};
             matrix=player_math::MatrixFromAffine(local);
+            Probe<Read> probe;
+            probe.Begin(destination,Input::Matrix,"host matrix override",caller,reinterpret_cast<Id>(&matrix)+0x30,false,true);
+            probe.call.disposition="host rig matrix";probe.call.replaced=true;
             if(!root_write::Pose(root_write::Writer::EnemyRig,animation::ValidRoot(matrix)&&player_math::UsableRigRoot(matrix),map.actor)||!current()||
                !root_write::Current(root_write::Writer::EnemyRig,mem::Resolve({map.handle,map.generation,0})==map.actor&&
                    mem::Read(map.actor+0x1c0,rig)&&rig==destination-0x40,map.actor))return false;
             shield_trace::Call call(map.actor,7,reinterpret_cast<BYTE*>(&matrix)+0x30);
-            SetLastError(saved);stock(destination,reinterpret_cast<Id>(&matrix),invalidate);after=GetLastError();call.End();return true;
+            SetLastError(saved);stock(destination,reinterpret_cast<Id>(&matrix),invalidate);after=GetLastError();call.End();
+            probe.End(true);return true;
         })){SetLastError(after);return;}
         SetLastError(saved);
     }

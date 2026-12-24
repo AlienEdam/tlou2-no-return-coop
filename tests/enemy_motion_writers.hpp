@@ -103,6 +103,38 @@ inline void WriterReplay(){
     Check(journal.writerChanges[1]==changed&&journal.writerInvalid==invalid+1,"a recycled handle cannot sign the matrix readback");
     flush(journal,"PC1");
     Check(!journal.WatchedRig(instance).handle,"closing a room retires the writer enrollment");
+    // Exercise the actual setter and matrix wrappers with the optional human trace off.
+    set(actor+0x94,body.handle.generation);
+    const auto optionalTrace=standalone::human_melee_trace::enabled.exchange(false);
+    for(bool onHost:{false,true})for(unsigned family:{motion::Human,2u}){
+        who.host=onHost;who.kind=family;animEnemy::host=onHost;
+        set(actor+0x130,LanRoot);set(instance+0x40,initial);
+        journal.SetRoom(room);ReplayRead::us+=20000;++ReplayRead::frame;
+        journal.Observe({who,ReplayRead::frame,ReplayRead::Time(),LanRoot,{},-1,true,true});
+        ++ReplayRead::frame;unsigned calls=0;
+        SetLastError(17);
+        const auto result=writes::AroundBody<ReplayRead>(actor,Input::World,"fixture world",native::game+234,
+            reinterpret_cast<Id>(&PcLanding),[&]{
+                Check(GetLastError()==17,"unchanged setter input");++calls;set(actor+0x130,PcLanding);SetLastError(18);return Id{87};
+            });
+        Check(result==87&&GetLastError()==18,"unchanged body result");
+        writes::AroundMatrix<ReplayRead>(instance+0x40,reinterpret_cast<Id>(landing.data()),false,native::game+235,
+            [&](Id dest,Id src,bool dirty){
+                Check(GetLastError()==18&&!dirty&&dest==instance+0x40&&src==reinterpret_cast<Id>(landing.data()),"unchanged matrix inputs");
+                ++calls;set(dest,landing);SetLastError(19);
+            });
+        Check(GetLastError()==19&&calls==2&&ReplayRead::Position(actor,true)==PcLanding,"stock writes run once");
+        journal.Observe({who,ReplayRead::frame,ReplayRead::Time(),PcLanding,{},-1,true,true});
+        journal.SetRoom({});std::string evidence;
+        journal.Drain([&](const std::string& batch){evidence=batch;return true;});
+        const auto position=evidence.find("\"pairMotion\":[");
+        Check(position!=std::string::npos&&evidence.find("\"callerRva\":234",position)!=std::string::npos&&
+              evidence.find("\"callerRva\":235",position)!=std::string::npos&&
+              evidence.find("\"event\":\"next visible\"",position)!=std::string::npos,"always-on body and matrix evidence reaches the next visible draw");
+    }
+    standalone::human_melee_trace::enabled=optionalTrace;
+    who.kind=2;
+    std::puts("PASS r798 body and rig writers on host and guest human and infected actors with optional trace disabled");
     motion::Journal host;host.SetRoom(room);host.Timing(true,100,151);host.Timing(true,2100,2151);
     who.host=true;who.generation=37598;
     for(unsigned i=0;i<7;++i)host.Observe({who,20000+i,1018000+i*16000,ReadEvaluated(LanRoot),{},-1,true,true});

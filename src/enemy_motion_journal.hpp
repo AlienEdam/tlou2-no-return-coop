@@ -113,6 +113,18 @@ struct RootSample {
     RootAction owner{RootAuthority::Unreadable};
     const char* solver="unobserved on this frame";
 };
+// Only registered actors count. A nominated target is not evidence of a pair.
+struct MotionPair {
+    enum Seat : unsigned { Unknown, Free, Host, Guest } seat{};
+    Id slot{},generation{},instance{},move{},player{},playerGeneration{};
+    bool enemyFirst{};
+    bool Paired()const{return seat==Host||seat==Guest;}
+    bool operator==(const MotionPair&)const=default;
+};
+inline MotionPair (*readMotionPair)(const Actor&){};
+inline MotionPair CurrentPair(const Actor& a){
+    return readMotionPair&&a.handle&&a.kind!=Dog?readMotionPair(a):MotionPair{};
+}
 struct Draw {
     Actor actor{};
     Id frame{},us{};
@@ -142,6 +154,8 @@ struct Draw {
     std::optional<std::array<float,2>> rootJointHeights;
     std::optional<std::array<float,2>> rigPostureHeights;
     const char* torsoRefusal{};
+    std::optional<std::array<float,4>> rigRotation;
+    MotionPair motionPair{};
 };
 struct WriterCall {
     Actor actor{};
@@ -157,6 +171,7 @@ struct WriterCall {
     const char* disposition="observed stock writer";
     bool replaced{};
     const char* humanOrigin{};
+    MotionPair pairBefore{},pairAfter{};
 };
 inline constexpr char RootLocalSetter[]="UpdateRootLocator local pose";
 inline constexpr char JobMatrixStore[]="animation job 0x40 matrix commit";
@@ -221,6 +236,7 @@ inline void WriteRoom(std::ostream& out,const Room& r){
 inline void WritePoint(std::ostream& out,const Point& p){
     out<<'['<<p[0]<<','<<p[1]<<','<<p[2]<<']';
 }
+#include "pair_motion_trace.inl"
 struct Batch {
     struct Boundary {Room room;bool opened;Id draws,drops,segment;};
     std::vector<Boundary> boundaries;
@@ -230,11 +246,12 @@ struct Batch {
     std::vector<Glide> glides;
     std::vector<Relocation> relocations;
     std::vector<WriterCall> writers;
+    std::vector<MotionEvent> pairMotion;
     human_melee_trace::Batch humanTrace;
     enemy_command_trace::Batch commands;
     paired_kill::Batch kills;
-    bool Empty()const{return draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty()&&writers.empty()&&glides.empty()&&!humanTrace.present&&commands.Empty()&&kills.Empty();}
-    void Clear(){draws.clear();clocks.clear();relocations.clear();boundaries.clear();writers.clear();glides.clear();humanTrace.Clear();commands.Clear();kills.Clear();}
+    bool Empty()const{return pairMotion.empty()&&draws.empty()&&clocks.empty()&&relocations.empty()&&boundaries.empty()&&writers.empty()&&glides.empty()&&!humanTrace.present&&commands.Empty()&&kills.Empty();}
+    void Clear(){pairMotion.clear();draws.clear();clocks.clear();relocations.clear();boundaries.clear();writers.clear();glides.clear();humanTrace.Clear();commands.Clear();kills.Clear();}
     std::string Encode(Id seq)const{
         std::ostringstream out;
         out.imbue(std::locale::classic());out.precision(std::numeric_limits<float>::max_digits10);
@@ -428,6 +445,11 @@ struct Batch {
             if(!draws[i].drawState)continue;
             if(comma)out<<',';comma=true;writeState(i,*draws[i].drawState);out<<']';
         }
+        out<<"],\"pairMotion\":[";comma=false;
+        for(const auto& e:pairMotion){
+            if(comma)out<<',';comma=true;
+            e.Write(out);
+        }
         out<<"],\"actors\":[";comma=false;
         for(const auto& a:actors){
             if(comma)out<<',';comma=true;
@@ -456,6 +478,7 @@ class Journal {
     Room room_{};
     Id roomDraws_{},roomDrops_{},segment_{};
     Batch active_,writing_; // Only the status writer touches writing_ after the swap.
+    MotionTrace movement_;
     std::vector<Relocation> detail_;
     std::atomic<Id> observed_{},dropped_{},saved_{},errors_{},batches_{},relocations_{};
     // Backpressure only. Successfully drained batches have no encounter-length limit.
@@ -466,6 +489,7 @@ class Journal {
     struct WatchRow {Actor actor{};std::optional<Point> lastRig;Id frame{};
         const char* bodyWriter{};const char* visualWriter{};Id bodyFrame{},matrixFrame{},acceptedFrame{};
         Point destination{},matrixPosition{};bool setterMatch{},matrixMatch{};
+        MotionLife motion{};
     };
     std::map<Id,WatchRow> watched_;
     // The ordinary watcher can be busy on another actor. Keep a private,
@@ -507,22 +531,53 @@ class Journal {
     static auto RigBit(Id rig){return ((rig>>4)^(rig>>12)^(rig>>20))&255;}
     void Watch(const Draw& d){
         const auto& a=d.actor;
-        if((a.host&&a.kind!=Human)||!a.rigAddress||!a.handle||!a.guestId||!a.hostId)return;
+        if((a.host&&a.kind==Dog)||!a.rigAddress||!a.handle||!a.guestId||!a.hostId)return;
         auto it=watched_.find(a.rigAddress);
         if(a.kind==Human&&human_melee_trace::enabled.load(std::memory_order_relaxed))TraceBinding(a,d.us);
         if(!d.alive){
-            if(it!=watched_.end()&&it->second.actor.handle==a.handle&&it->second.actor.generation==a.generation)watched_.erase(it);
+            if(it!=watched_.end()&&SameMotionLife(it->second.actor,a)){
+                movement_.Retire(active_.pairMotion,it->second.motion,it->second.actor,d.frame,d.us,"death");
+                watched_.erase(it);
+            }
             return;
         }
         if(it==watched_.end()&&watched_.size()>=DetailLimit){++writerDrops;return;}
         auto& watch=it==watched_.end()?watched_[a.rigAddress]:it->second;
-        if(watch.actor.handle!=a.handle||watch.actor.generation!=a.generation||watch.actor.room!=a.room)watch={};
+        if(!SameMotionLife(watch.actor,a)){
+            if(watch.actor.handle)movement_.Retire(active_.pairMotion,watch.motion,watch.actor,d.frame,d.us,"replacement");
+            watch={};
+        }
         watch.actor=a;watch.actor.segment=segment_;watch.frame=d.frame;watch.lastRig=d.visible?d.rig:std::nullopt;
+        if(a.kind!=Dog)movement_.Drawn(active_.pairMotion,watch.motion,watch.actor,d);
         const auto bit=RigBit(a.rigAddress);
         if(!(rigBits_[bit/64].load(std::memory_order_relaxed)&(Id{1}<<(bit%64))))
             rigBits_[bit/64].fetch_or(Id{1}<<(bit%64),std::memory_order_relaxed);
     }
 public:
+    Journal(){
+        active_.pairMotion.reserve(MotionTrace::Limit);
+        writing_.pairMotion.reserve(MotionTrace::Limit);
+    }
+    // Movement callbacks can hold the owner lock. Never wait for the journal.
+    void PairEdge(Id id,Id handle,unsigned generation,Id frame,Id us,const char* event,const char* writer,
+                  Id action,Id move=0,Id peer=0,Id spawner=0,unsigned ordinal=0,Id body=0){
+        if(!id||!generation)return;
+        std::unique_lock guard(lock_,std::try_to_lock);
+        if(!guard){++movement_.busy;return;}
+        WatchRow* found=nullptr;
+        for(auto& [rig,row]:watched_){
+            const auto& a=row.actor;
+            if(a.kind==Dog||a.generation!=generation||id!=(a.host?a.hostId:a.guestId)||
+               (handle&&a.handle!=handle)||(peer&&peer!=(a.host?a.guestId:a.hostId))||
+               (spawner&&(spawner!=a.spawner||ordinal!=a.occurrence))||(body&&body!=a.bodyAddress))continue;
+            if(found){++movement_.unbound;return;}
+            found=&row;
+        }
+        if(!found){++movement_.unbound;return;}
+        const auto live=CurrentPair(found->actor);
+        movement_.Edge(active_.pairMotion,found->motion,found->actor,frame,us,event,writer,action,move,live);
+        movement_.Sample(active_.pairMotion,found->motion,found->actor,frame,us,live,writer);
+    }
     std::atomic<Id> rosterBusy{},unstableReads{};
     std::array<std::atomic<Id>,2> writerCalls{},writerChanges{},writerMetreSteps{};
     std::atomic<Id> rootLocalMetreSteps{},jobMatrixMetreSteps{};
@@ -636,7 +691,8 @@ public:
             if(delta>1.f)++infectedRoots[w.actor.kind].matrixOver1m;
         }
         const bool proposal=w.stockProposal&&w.otherAtEntry&&Distance(*w.stockProposal,*w.otherAtEntry)>.30f;
-        if(delta<=.001f&&!proposal&&!(w.site==RootLocalSetter&&w.setterState))return;
+        const bool quiet=delta<=.001f&&!proposal&&!(w.site==RootLocalSetter&&w.setterState);
+        if(quiet&&w.pairBefore.seat==MotionPair::Unknown&&w.pairAfter.seat==MotionPair::Unknown)return;
         if(delta>.001f)++writerChanges[channel];
         if(delta>1.f){
             ++writerMetreSteps[channel];
@@ -644,13 +700,16 @@ public:
             if(w.site==JobMatrixStore)++jobMatrixMetreSteps;
         }
         std::unique_lock g(lock_,std::try_to_lock);
-        if(!g){++writerDrops;return;}
+        if(!g){if(!quiet)++writerDrops;++movement_.busy;return;}
         const auto& a=w.actor;
         const auto it=watched_.find(a.rigAddress);
         if(a.room!=room_||a.segment!=segment_||it==watched_.end()){++writerInvalid;return;}
         const auto& live=it->second.actor;
         if(live.handle!=a.handle||live.generation!=a.generation||live.spawner!=a.spawner||
            live.occurrence!=a.occurrence||live.guestId!=a.guestId||live.hostId!=a.hostId){++writerInvalid;return;}
+        if(a.kind!=Dog&&w.firstFrame==w.lastFrame&&w.lastFrame&&SameMotionLife(live,a))
+            movement_.Written(active_.pairMotion,it->second.motion,w,delta);
+        if(quiet)return;
         if(active_.writers.size()>=QueueLimit){++writerDrops;return;}
         active_.writers.push_back(w);
     }
@@ -659,6 +718,7 @@ public:
         if(room_==r)return;
         if(human_melee_trace::enabled.load(std::memory_order_relaxed))
             human_melee_trace::journal.Room({r.hostBoot,r.guestBoot,r.run,r.encounter});
+        for(auto& [rig,row]:watched_)movement_.Retire(active_.pairMotion,row.motion,row.actor,row.frame,0,"room closed");
         watched_.clear();for(auto& s:traceRigs_)if(s.current.handle)s.Set({});
         for(auto& bits:rigBits_)bits.store(0,std::memory_order_relaxed);
         if(room_)active_.boundaries.push_back({room_,false,roomDraws_,roomDrops_,segment_});
@@ -739,7 +799,8 @@ public:
     std::string Status(){
         std::vector<Relocation> detail;
         Id count;
-        {std::lock_guard g(lock_);detail=detail_;count=relocations_.load();}
+        MotionTrace::Summary motion;
+        {std::lock_guard g(lock_);detail=detail_;count=relocations_.load();motion=movement_.summary;}
         std::ostringstream out;out.imbue(std::locale::classic());
         out<<"{\"sampleEveryFrames\":1,\"observations\":"<<observed_<<",\"savedDraws\":"<<saved_
            <<",\"batches\":"<<batches_<<",\"queueDrops\":"<<dropped_<<",\"writeFailures\":"<<errors_
@@ -773,7 +834,7 @@ public:
                <<",\"cause\":"<<std::quoted(e.cause)<<",\"navigation\":"<<std::quoted(e.nav)<<",\"navigationFrame\":"<<e.navFrame
                <<",\"bodyGapBeforeM\":"<<Distance(e.before,e.target)<<",\"bodyGapAfterM\":"<<Distance(e.after,e.target)<<'}';
         }
-        out<<"]}";return out.str();
+        out<<"],\"pairMotion\":";movement_.Status(out,motion);out<<'}';return out.str();
     }
 };
 inline Journal journal;

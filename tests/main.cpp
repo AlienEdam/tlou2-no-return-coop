@@ -1128,6 +1128,7 @@ void TestInfectedClipBanks();
 #include "partner_layer_packages.hpp"
 #include "finisher_release.hpp"
 #include "enemy_motion_writers.hpp"
+#include "pair_motion.hpp"
 #include "stalker_root_locator.hpp"
 #include "host_motion.hpp"
 #include "infected_locomotion.hpp"
@@ -1638,7 +1639,12 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="stage-priority"){stage_priority_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="pair-direction"){pair_direction_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="engaged-contact-checks"){engaged_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="human-motion-json"){pair_motion_tests::Batches(true);return 0;}
+        if(argc==2&&std::string_view(argv[1])=="human-shared-melee"){
+            human_shared_tests::Run();pair_motion_tests::Run();return 0;
+        }
         if(argc==2&&std::string_view(argv[1])=="shared-melee-checks"){
+            human_shared_tests::Run();pair_motion_tests::Run();
             shared_melee_tests::RecoveryOrders();shared_melee_tests::Roots();return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="paired-melee-hit-checks"){
@@ -2130,6 +2136,7 @@ int main(int argc,char** argv){
             r193_tests::Run();
             r194_tests::Run();
             r195_tests::Run();
+            human_shared_tests::Run();pair_motion_tests::Run();
     grab_entry_tests::Run();
             r197_tests::Run();
             r198_tests::Run();

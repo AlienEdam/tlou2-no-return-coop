@@ -2553,6 +2553,19 @@ inline bool Install(std::uintptr_t game){
     dog::validate=&dog_native::Live;
     bystander::enemyLeaseEdge=&host_root::LeaseChanged;
     paired_melee::channel.jointOpened=&host_root::JointPair;
+    paired_melee::channel.jointReleased=[](const paired_melee::Local& x){
+        const auto& p=x.pair;
+        enemy_motion::journal.PairEdge(x.host?p.hostId:p.guestId,0,x.generation,OrdinaryFrame(),enemy_animation::Micros(),
+            "joint release",p.npcAttacker?"enemy joint":"player joint",x.episode,p.move,x.host?p.guestId:p.hostId,
+            p.spawner,p.ordinal,x.actor);
+    };
+    bystander::observeEnemyReturn=[](const bystander::ReturnLocator& x){
+        enemy_motion::journal.PairEdge(x.entity,x.handle.slot,x.handle.generation,OrdinaryFrame(),enemy_animation::Micros(),
+            "hand-back",x.destination==bystander::Destination::RunnerStream?"signed stream":"native AI",
+            x.action,x.provenance.move,0,x.provenance.target.spawner,x.provenance.target.occurrence,x.body);
+    };
+    r97_melee::visual.released=[](const auto& p){host_root::TraceWindowExit(p,"visual phase");};
+    r97_melee::defense.released=[](const auto& p){host_root::TraceWindowExit(p,"defense phase");};
     r97_melee::visual.edge=[](const auto& p,bool opening){host_root::PhaseChanged(p,false,opening);};
     r97_melee::defense.edge=[](const auto& p,bool opening){host_root::PhaseChanged(p,true,opening);};
     dog::clock=&host_root::DogClock;

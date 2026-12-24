@@ -449,16 +449,24 @@ inline std::optional<Owner> Observed(const Body& b,const Map& m,Time now,PairSou
     if(owns(r97_melee::defense,phase))return window(DefenseOwner,phase,true);
     return {};
 }
+inline void TraceExit(const State& s,Time us){
+    const auto& b=s.body;const auto& a=s.pairOwner;
+    if(!s.timed.pair.held||!b.handle||b.dog)return;
+    enemy_motion::journal.PairEdge(b.key.id,b.handle,b.generation,OrdinaryFrame(),us,"root release",
+        a.writer?a.writer:"attached controller",a.action,a.move,b.peer,b.key.spawner,b.key.occurrence);
+}
 // A new owner also revokes a selection already handed to a movement writer.
 // This applies while held, after release and after the first successful write.
 inline void NewPair(State& s){
     const auto& p=s.timed.pair;
     if(!p.held&&!p.released&&!s.timed.handback.directed)return;
+    if(p.held)TraceExit(s,enemy_animation::Micros());
     s.timed.DiscardPair();s.pairOwner={};s.returnWriter=nullptr;s.timedFrame=false;
     ++s.render.serial;
 }
 inline void Release(State& s,Time us){
     if(!s.timed.pair.held)return;
+    TraceExit(s,us);
     s.timed.ReleasePair(us,s.pairOwner.authority);s.returnWriter=nullptr;++s.render.serial;
 }
 inline void WindowEdge(State& s,const r97_melee::VisualPhase& phase,bool defense,bool opening,Time now,Time us){
@@ -511,6 +519,9 @@ inline void LocalFight(Time scope,const guest_combat::Fight& f){
 }
 inline void LeaseChanged(const bystander::Lease& lease,bool opening){
     const auto& t=lease.stage.target;
+    if(!opening)enemy_motion::journal.PairEdge(lease.enemyId,lease.infectedHandle.slot,lease.infectedHandle.generation,
+        OrdinaryFrame(),enemy_animation::Micros(),"bystander release",bystander::WriterName(lease.writer),
+        lease.action,lease.enemyMove,lease.enemyId==t.host?t.guest:t.host,t.spawner,t.occurrence,lease.infected);
     WithPairBody(lease.scope,{t.spawner,t.occurrence,t.guest,t.host},
         {lease.infectedHandle.slot,lease.infectedHandle.generation,0},[&](State& s){
             if(opening)NewPair(s);
@@ -520,6 +531,10 @@ inline void LeaseChanged(const bystander::Lease& lease,bool opening){
 inline void JointPair(const paired_melee::Local& local){
     const auto& t=local.pair;
     WithPairBody(local.version,{t.spawner,t.ordinal,t.guestId,t.hostId},{0,local.generation,0},NewPair);
+}
+inline void TraceWindowExit(const r97_melee::VisualPhase& p,const char* writer){
+    enemy_motion::journal.PairEdge(p.host?p.hostId:p.guestId,0,p.enemyGeneration,OrdinaryFrame(),enemy_animation::Micros(),
+        "window release",writer,p.episode,p.name,p.host?p.guestId:p.hostId,p.spawner,p.ordinal,p.enemyActor);
 }
 inline void PhaseChanged(const r97_melee::VisualPhase& p,bool defense,bool opening){
     WithPairBody(p.scope,{p.spawner,p.ordinal,p.guestId,p.hostId},{0,p.enemyGeneration,0},[&](State& s){
@@ -705,10 +720,12 @@ inline Choice Select(State& s,Time frame,Owner owner,bool ordinary,Time present,
     if(takesRoot||terminal||owner==Owner::Dead)s.returnWriter=nullptr;
     if(terminal||owner==Owner::Dead)s.released={};
     if(terminal||owner==Owner::Dead||owner==Owner::Physics){
+        TraceExit(s,us);
         s.timed.DiscardPair();s.pairOwner={};
     }else if(pair||(!s.body.human&&owner==Owner::Attached)){
         PairFrame(s,source);
     }else if(takesRoot||owner==Owner::Space){
+        TraceExit(s,us);
         if(s.timed.pair.held||s.timed.pair.released||s.timed.handback.directed)s.timed.DiscardPair();
         s.pairOwner={};
     }else if(owner==Owner::Ordinary){
@@ -886,6 +903,9 @@ template<class Write> bool Drive(const Body& b,const Map& m,Site site,std::uint6
         std::lock_guard guard(s.mutex);
         // The native call completed before a concurrent retirement. Do not submit stock twice.
         if(s.body!=b)return true;
+        if(s.awaitOrdinary||s.returnWriter||(returning&&s.spatialEpoch==spatialEpoch&&s.render.serial==selection))
+            enemy_motion::journal.PairEdge(b.key.id,b.handle,b.generation,frame,enemy_animation::Micros(),"hand-back",
+                SiteNames[static_cast<unsigned>(site)],s.timed.pair.owner.slot,0,b.peer,b.key.spawner,b.key.occurrence);
         if(returning&&s.spatialEpoch==spatialEpoch&&s.render.serial==selection)WrittenReturn(s,us);
         if(before.active&&s.released==before&&s.spatialEpoch==spatialEpoch)s.released=after;
         if(s.writtenFrame==frame&&s.lastSite==site)++s.duplicates;
@@ -988,7 +1008,7 @@ inline void Draw(const nr_enemy::View& v,enemy_motion::Draw& d,const Pose* drawn
     if(owner==Owner::Signed)d.hostRoot.signedBy=s.render.signedBy;
     auto& metrics=d.hostRoot.timing;auto& blend=s.timed.handback;
     metrics.matched=Matched(s.body);
-    if(!d.alive){s.timed.DiscardPair();s.pairOwner={};s.returnWriter=nullptr;++s.render.serial;}
+    if(!d.alive){TraceExit(s,d.us);s.timed.DiscardPair();s.pairOwner={};s.returnWriter=nullptr;++s.render.serial;}
     const bool pairDraw=selected&&(owner==Owner::Signed||owner==Owner::Attached)&&s.timed.pair.held;
     if(!newDraw&&d.alive&&d.visible&&drawn&&pairDraw)
         s.timed.pair.Draw(frame,d.us,*drawn,writer);

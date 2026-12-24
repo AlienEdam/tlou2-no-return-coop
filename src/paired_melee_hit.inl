@@ -21,6 +21,49 @@ inline rows::Observation Participants(Id body){
     seed.controller=controller;
     return rows::ObserveRows(native::game,body,seed,true);
 }
+// Read the existing registered rows, without invoking a controller getter or
+// admitting a hit. A missing actor, partial row or stale handle proves no exit.
+inline enemy_motion::MotionPair MotionParticipants(const enemy_motion::Actor& a){
+    using Pair=enemy_motion::MotionPair;
+    using State=tw_player_paired::State;
+    const auto current=[&]{return a.bodyAddress&&native::Resolve({a.handle,a.generation,0})==a.bodyAddress;};
+    if(!current())return {};
+    const auto seen=Participants(a.bodyAddress);
+    if(seen.state==State::Unverified)return {};
+    if(seen.state==State::Ordinary){
+        if(!seen.action.live&&(seen.action.slot||seen.action.generation))return {};
+        if(seen.action.live){
+            unsigned self=0;
+            for(const auto& row:seen.rows)if(row.address){
+                if(row.process.live!=a.bodyAddress)return {};
+                ++self;
+            }
+            if(self!=1)return {};
+        }
+        if(seen!=Participants(a.bodyAddress)||!current())return {};
+        return {Pair::Free};
+    }
+    const auto& r=seen.rows;
+    if(seen.state!=State::Paired||!r[0].address||!r[1].address||r[2].address||r[3].address)return {};
+    const auto index=r[0].process.live==a.bodyAddress?0:1;
+    const auto& enemy=r[index];const auto& player=r[1-index];
+    if(enemy.process.live!=a.bodyAddress||enemy.id!=(a.host?a.hostId:a.guestId)||
+       enemy.process.slot!=a.handle||enemy.process.generation!=a.generation||!player.process.live||!player.id||
+       player.id==enemy.id||player.process.live==a.bodyAddress)return {};
+    const auto local=native::Seat(0),copy=native::Seat(1);
+    const auto matches=[&](native::Handle h){return h.slot==player.process.slot&&h.generation==player.process.generation;};
+    if(matches(local)==matches(copy))return {};
+    std::array<native::Handle,2> roles{},again{};Id definition{},move{},slot{};
+    if(!native::Read(seen.action.live+0x80,slot)||slot!=seen.action.slot||
+       !native::Read(seen.action.live+0x1108,roles)||!native::Read(seen.action.live+0xe90,definition)||
+       !definition||!native::Read(definition,move)||!move)return {};
+    const unsigned npc=matches(roles[0])?1:0;
+    if(!matches(roles[1-npc])||roles[npc].slot!=a.handle||roles[npc].generation!=a.generation||
+       seen!=Participants(a.bodyAddress)||!native::Read(seen.action.live+0x1108,again)||again!=roles||
+       native::Seat(0)!=local||native::Seat(1)!=copy||!current())return {};
+    return {a.host==matches(local)?Pair::Host:Pair::Guest,seen.action.slot,seen.action.generation,
+            seen.action.live,move,player.id,player.process.generation,npc==0};
+}
 inline bool Weapon(Id weapon){
     return !ImpactItem(weapon)&&!player_shots::IsThrownItem(weapon)&&weapon!=player_shots::TrapMineItem&&
            weapon!=player_shots::ArrowExplosion;

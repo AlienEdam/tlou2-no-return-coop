@@ -38,7 +38,7 @@ inline const char* StageAuthority(const Replay& r,Id now){
     if(!p.attacker.handle.generation||!p.defender.handle.generation||
        !PlayerBound(p,1,r.link,r.scope,now,&r.move,r.context,&why))return why?why:"signed actor binding changed";
     if(!r20_off_guard::Infected(p.defenderBody)&&
-       !(r.link.host&&SignedHumanTarget(p.defenderBody,r.scope)&&(!r.move.performers||melee::victimRoots.SupportsHumanPairs(r.scope))))
+       !((r.link.host||r.humanTarget)&&SignedHumanTarget(p.defenderBody,r.scope)&&(!r.move.performers||melee::victimRoots.SupportsHumanPairs(r.scope))))
         return "signed target class changed";
     return nullptr;
 }
@@ -174,6 +174,24 @@ inline bool MeasureStageReach(Replay& r,StageSample& s,const paired_body::Pose* 
 inline bool StageReach(Replay& r,StageSample& s,const paired_body::Pose* proposed=nullptr){
     return WithStageReach([&]{return MeasureStageReach(r,s,proposed);});
 }
+// Bind the comparison to the live enemy action, independently of the player's
+// per-phase animation allocations. Only an exact repeat can reuse a phase.
+inline stage_priority::Edge ContestEdge(const Move& move,const Pair& p,const guest_combat::Actor& physical,
+                                         const Action& enemy,bool human){
+    stage_priority::Edge edge{{p.enemy.book,p.attacker.handle.slot,p.attacker.handle.generation,
+        p.defender.handle.slot,p.defender.handle.generation,enemy.instance,enemy.generation},
+        melee::RootName(move),move.phase.previous};
+    if(human){
+        auto& id=edge.identity;
+        id.copyId=p.attacker.id;id.targetBody=p.defenderBody;
+        id.physicalSlot=physical.handle.slot;id.physicalGeneration=physical.handle.generation;id.physicalId=physical.id;
+        if(!id.copyId||!id.targetBody||!id.physicalSlot||!id.physicalGeneration||!id.physicalId||
+           !melee::ValidPlayerMelee(move)||InfectedFirst(move))return {};
+        if(const auto& t=move.performers)
+            edge.tracks={t->player.clip,t->infected.move,t->infected.clip,t->player.generation,t->infected.generation};
+    }
+    return edge;
+}
 // Join the exact stock allocation attacking the host to its accepted victim-root start.
 inline stage_priority::Verdict CompetingStart(const nr_enemy::Link& link,Id scope,const Move& move,
         const Pair& p,const guest_combat::Actor& physical,const Action& enemy,Id now){
@@ -181,7 +199,7 @@ inline stage_priority::Verdict CompetingStart(const nr_enemy::Link& link,Id scop
        !melee::playerDodges.SupportsStagePriority(scope))return {};
     const hits::Target target{move.spawner,move.ordinal,move.guestId,move.hostId};
     const bool infected=r20_off_guard::Infected(p.defenderBody);
-    if(infected&&guest_combat::paired_hit::ProtectedPartner(p.defenderBody,true)==guest_combat::paired_hit::Owner::Host){
+    if(guest_combat::paired_hit::ProtectedPartner(p.defenderBody,true)==guest_combat::paired_hit::Owner::Host){
         stage_priority::decisions.Released(scope,target);
         return {};
     }
@@ -199,8 +217,10 @@ inline stage_priority::Verdict CompetingStart(const nr_enemy::Link& link,Id scop
     const Id birth=stage_priority::births.At(scope,enemy.instance,enemy.generation);
     if(birth)start=birth;
     stage_priority::Edge edge{};
-    if(infected&&episode)edge={{p.enemy.book,p.attacker.handle.slot,p.attacker.handle.generation,
-        p.defender.handle.slot,p.defender.handle.generation,enemy.instance,enemy.generation},melee::RootName(move),move.phase.previous};
+    if(episode&&(infected||SignedHumanTarget(p.defenderBody,scope))){
+        edge=ContestEdge(move,p,physical,enemy,!infected);
+        if(!infected&&!edge.identity)return {};
+    }
     return stage_priority::decisions.Decide(scope,target,
         move.serial,move.episode,move.phase.index,move.name,episode,enemy.name,start,now,
         move.performers?move.performers->player.generation:0,edge);

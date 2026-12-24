@@ -60,10 +60,15 @@ inline constexpr Id Lifetime=500;
 // its performers across phases and body-address changes. Never send local slots.
 struct FightIdentity {
     Id book{},copySlot{},copyGeneration{},enemySlot{},enemyGeneration{},action{},generation{};
+    Id copyId{},physicalSlot{},physicalGeneration{},physicalId{},targetBody{};
     bool operator==(const FightIdentity&)const=default;
     explicit operator bool()const{return book&&copySlot&&copyGeneration&&enemySlot&&enemyGeneration&&action&&generation;}
 };
-struct Edge {FightIdentity identity{};Id root{},previous{};};
+struct Tracks {
+    Id playerClip{},targetMove{},targetClip{},playerGeneration{},targetGeneration{};
+    bool operator==(const Tracks&)const=default;
+};
+struct Edge {FightIdentity identity{};Id root{},previous{};Tracks tracks{};};
 class Decisions {
     mutable std::mutex lock_;
     Id scope_{},sequence_{},journalCount_{};
@@ -125,7 +130,7 @@ public:
             const bool same=prior.target==target&&prior.partnerEpisode==episode&&prior.enemyEpisode==enemyEpisode&&
                 prior.enemyMove==enemyMove&&edge.identity==f->edge.identity;
             if(same){
-                const bool repeat=phase==f->phase&&move==f->move&&edge.previous==f->edge.previous;
+                const bool repeat=phase==f->phase&&move==f->move&&edge.previous==f->edge.previous&&edge.tracks==f->edge.tracks;
                 const bool next=wire>f->wire&&phase==f->phase+1&&edge.previous==f->move;
                 if(edge.root!=f->edge.root||(!repeat&&!next))return {};
                 v.partnerStart=prior.partnerStart;v.enemyStart=prior.enemyStart;
