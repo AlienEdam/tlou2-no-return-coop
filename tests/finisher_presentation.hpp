@@ -64,10 +64,10 @@ template<class Death> inline void Handback(bool host,bool matched,unsigned drawG
     state->timed.handback.Draw(frame,time,visible);
     ::Check(handback()&&!handback()&&releases==1&&ends==1,"exact native action and lease end once");
     const auto nextDraw=hr::Select(*state,frame+1,owner(),true,time+16000,time+16000);
-    ::Check(nextDraw.Ready()&&nextDraw.pose==(matched&&drawGap!=4?visible:target.pose),
+    ::Check(nextDraw.Ready()&&nextDraw.pose==(matched?visible:target.pose),
             "first ordinary draw follows the selected timing after the confirmed release");
-    if(matched)::Check(drawGap==4?state->timed.handback.large==1:state->timed.handback.started==1,
-                       "matched release selects the large correction or the drawn-pose blend");
+    if(matched)::Check(drawGap==4?state->timed.handback.large==1&&state->timed.handback.glide:state->timed.handback.started==1,
+                       "matched release selects the long return or the drawn-pose blend");
     standalone::enemies::matchedTiming=priorMode;
     f.replica.slot[1]=f.actor;r.pair.attackerBody=f.actor;
     auto next=m;++next.serial;next.phase={m.phase.index?m.phase.root:m.name,m.name,m.phase.index+1};

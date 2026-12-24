@@ -101,8 +101,47 @@ inline void MeasureControls(){
     hm::Pose result{};Check(active.handback.Apply(2,116000,end,result),"blend opens before relocation");
     active.Reset();Check(!active.handback.active&&!active.handback.drawFrame&&active.handback.cut==1,"relocation or retirement cuts the blend and clears its drawn origin");
 }
+// Sizes from the last recorded session: returns after reactions and fights that
+// used to appear on the host's position in one frame.
+inline void GlideControls(){
+    const auto place=[](float x,float z){hm::Pose p{};p.position={x,0,z};p.rotation={0,0,0,1};return p;};
+    for(const float gap:{.52f,.74f,.89f,1.04f,1.78f,3.06f,3.9f})for(const unsigned stepUs:{8000u,16000u,33000u})for(const float run:{0.f,3.f,6.f}){
+        ht::Handback h;const auto from=place(gap,0);hm::Pose shown{};hm::Time now=1000000,frame=10;
+        h.Draw(frame,now,from);h.pending=true;
+        const auto host=[&](hm::Time t){return place(0,run*float(t-1000000)*1.e-6f);};
+        auto before=from;float remaining=gap+run*.034f;bool first=true;hm::Time began{};
+        for(unsigned n=0;n<400;++n){
+            now+=stepUs;++frame;const auto target=host(now);
+            Check(h.Apply(frame,now,target,shown,true),"a long return keeps a position every frame");
+            if(first){began=now;Check(shown==from&&h.large==1&&h.started==1,"a long return starts from the last displayed pose");first=false;}
+            const float left=ht::Distance(shown,target);
+            Check(left<=remaining+.0005f+(n?0.f:run*.04f),"the distance to the host never grows again");
+            if(n)Check(ht::Distance(before,shown)<=(1.5f*float(ht::Handback::GlideSpeed)+run)*float(stepUs)*1.e-6f+.002f,"no visible frame can jump");
+            remaining=left;before=shown;h.Draw(frame,now,shown);
+            if(!h.active)break;
+        }
+        Check(!h.active&&h.finished==1&&!h.cut&&shown==host(now),"the return always ends exactly on the host");
+        Check(now-began<=ht::Handback::GlideTime(gap+.3f,0)+stepUs,"a running host cannot extend the return");
+        const auto later=host(now+stepUs);Check(h.Apply(frame+1,now+stepUs,later,shown,true)&&shown==later,"ordinary motion follows the host again");
+    }
+    const auto start=[&](float gap,bool allowed){ht::Handback h;hm::Pose out{};h.Draw(10,1000000,place(gap,0));h.pending=true;const bool ok=h.Apply(11,1016000,place(0,0),out,allowed);return std::pair{h,ok};};
+    Check(!start(4.01f,true).second&&start(4.01f,true).first.large==1,"a separation beyond four metres is still corrected at once");
+    Check(!start(1.f,false).second,"callers that did not ask keep the immediate correction");
+    Check(start(.3f,true).first.glide==0&&start(.3f,true).second,"short returns keep the existing ease");
+    hm::Pose out{};
+    {auto h=start(3.f,true).first;h.Draw(11,1016000,place(3.f,0));h.Stop();h.pending=false;
+     Check(!h.glide&&!h.active&&h.cut==1&&h.Apply(12,1032000,place(0,0),out,true)&&out==place(0,0),"a new reaction or fight ends the return");}
+    {auto h=start(3.f,true).first;h.Draw(11,1016000,place(3.f,0));
+     Check(h.Apply(14,1064000,place(0,0),out,true)&&out!=place(0,0),"a few undrawn frames continue the same return");
+     Check(!h.Apply(15,1016000+hm::FreshUs+1,place(0,0),out,true)&&!h.active,"an unseen enemy does not finish an old return");}
+    {hm::History history;ht::Playback p;hm::Source s{};s.sequence=1;s.received=1000000;s.captured=5000;s.pose=place(0,0);
+     Check(history.Push(s),"host sample");p.clock.Packet(s);p.OwnerTookOver(true);p.Draw(10,1000000,place(1.5f,0),"reaction");
+     const auto c=p.SelectLocomotion(history,11,1016000,1016000);
+     Check(c.Ready()&&c.pose==place(1.5f,0)&&p.handback.glide,"an infected return after a reaction starts where it was shown");}
+    std::puts("PASS r815 long returns: 63 recorded sizes, frame rates and host speeds");
+}
 inline void Controls(){
-    Run();BlendControls();MeasureControls();
+    Run();BlendControls();GlideControls();MeasureControls();
     std::puts("PASS r363 causal shared infected clock and bounded drawn-pose handback");
 }
 // One actor per reset. Media observations and draws are fed in receiver-time
