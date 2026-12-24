@@ -5,7 +5,7 @@
 #include "coop_revive_target.hpp"
 #include "melee_query.hpp"
 #include "runner_approach.hpp"
-#include "human_fire.hpp"
+#include "human_fire_contacts.hpp"
 #include "human_state_native.hpp"
 #include "lib/method6/enemy/attack_moves.hpp"
 #include "lib/method6/enemy/stage_moves.hpp"
@@ -67,6 +67,15 @@ inline bool Available(enemies::Game& game,Id npc,const melee_query::Reading& mov
     if(ia::AttackMove(move.move)||ia::StageMove(move.move))return true;
     Id loose{};return Query(game,UnsyncedAttack,{npc},loose)&&loose==1;
 }
+// Read when this human's own contact record of P2 last heard P2.
+inline bool HeardPartner(std::uintptr_t body,const Actor& npc,const Actor& p1,const Actor& p2,std::int64_t& tick){
+    const auto identity=[](const Actor& a,std::uintptr_t at){return human_fire::ev::Identity{at,a.handle.slot,a.id,a.handle.generation};};
+    human_fire::ev::Subject who{identity(npc,body),identity(p1,NativePreference::Body(p1)),identity(p2,NativePreference::Body(p2)),1,1};
+    if(!who)return false;
+    human_fire::Contacts contacts{};human_fire::Decision row{};
+    if(!human_fire::Walk(enemies::base,who,contacts,row)||!row.p2.clocks)return false;
+    tick=row.p2.heard;return true;
+}
 struct HumanTargetSample {
     int target{-1}, seen{-1};
     Id move{};
@@ -81,6 +90,7 @@ struct EnemySense {
     std::optional<HumanTargetSample> lastHuman;
     runner_approach::HumanObservations observations{};
     HumanFollowup followup{};
+    partner_fire::Notice notice{};
     void CancelObservation(){
         observations={};followup={};
     }
@@ -232,7 +242,8 @@ public:
         };
         if(!std::isfinite(d1)||!std::isfinite(d2)){release();return finish("invalid distance");}
         if(humanPoll){poll.d1=std::lround(d1*1000.);poll.d2=std::lround(d2*1000.);}
-        if(d2>24.f&&!(closeHost&&(d1<=2.f||holdsHost))){
+        const bool human=ordinary&&family==2;
+        if(d2>SenseRange&&!human&&!(closeHost&&(d1<=2.f||holdsHost))){
             record(-1,-1,0,true);release();return finish("distance only");
         }
         Id target{},seen1{},seen2{};
@@ -275,7 +286,8 @@ public:
             }
             if(!release())return finish("release failed");
         }
-        if(d2>24.f){release();return finish("P2 distant");}
+        const float range=PartnerRange(human,seen2!=0);
+        if(d2>range){release();return finish("P2 distant");}
         const bool reach=nr_runner::FacingReach(nr_runner::Sub(players_[1],origin),yaw);
         const bool sighted=nr_runner::Runner(v.key.spawner)||family==2;
         const bool cone=sighted&&(reach||nr_runner::ViewCone(origin,players_[1],yaw));
@@ -295,8 +307,19 @@ public:
             ++submittedThisFrame_;++raySubmitted;hasRay_=true;
         }
         const unsigned independentlyAware=IndependentAwareness(aware,sharedAware);
-        const bool perceived1=Perceived(seen1!=0,false,loud_[0],(independentlyAware&1)!=0,d1);
-        const bool perceived2=Perceived(seen2!=0,clear,loud_[1],(independentlyAware&2)!=0,d2);
+        auto fire=partner_fire::Cause::None;
+        if(human){
+            std::int64_t tick{};
+            const bool read=HeardPartner(binding.actor,npc,p1,p2,tick);
+            s.notice.Heard(read,tick,now,partner_fire::shotAt.load(std::memory_order_relaxed));
+            fire=s.notice.Now(now,partner_fire::hits.At(scope_,npc.id,npc.handle.generation),(independentlyAware&2)!=0);
+            reading.fire=partner_fire::Names[unsigned(fire)];
+        }
+        const bool sensed2=Perceived(seen2!=0,clear,loud_[1],(independentlyAware&2)!=0,d2);
+        const bool fired=!sensed2&&fire!=partner_fire::Cause::None;
+        // Gunfire alone must not beat a P1 this human also knows and who is closer.
+        const bool perceived1=Perceived(seen1!=0,false,loud_[0],(independentlyAware&1)!=0,d1)||(fired&&(independentlyAware&1));
+        const bool perceived2=sensed2||fired;
         if(perceived2)++sawGuest;
         if(perceived2&&!(aware&2)&&s.threat.Alert(key,p2.id,p2.handle.generation,now,true,target==p2.id,seen1!=0,d1,d2)&&current()){
             Id result{};
@@ -307,7 +330,7 @@ public:
         if(!current())return finish("stale life");
         if(reach&&blocked){++closeOccluded;release();return finish("blocked");}
         if(close==CloseDecision::Release){release();return finish("leave close P2");}
-        if(close!=CloseDecision::PreferGuest&&nr_runner::ChooseOpponent(perceived1,perceived2,d1,d2,s.preference.component!=0)!=2){
+        if(close!=CloseDecision::PreferGuest&&nr_runner::ChooseOpponent(perceived1,perceived2,d1,d2,s.preference.component!=0,range)!=2){
             if(now>=s.preference.until)release();
             return finish(perceived2?"distance margin":"P2 undetected");
         }

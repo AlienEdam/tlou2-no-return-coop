@@ -127,7 +127,7 @@ struct HumanDecision {
     Id targetId{},move{};
     unsigned aware{},shared{},priorOwner{},owner{},requested{};
     bool closeOwned{},pendingRay{};
-    std::string_view ray{"skipped"},reason{"skipped"},retry{"skipped"};
+    std::string_view ray{"skipped"},reason{"skipped"},retry{"skipped"},fire{"none"};
     r17_perception::PreferenceAudit preference{};
     bool operator==(const HumanDecision&)const=default;
 };
@@ -207,7 +207,7 @@ public:
                <<"\",\"release\":\""<<p.release<<"\",\"replaced\":"<<p.replaced<<",\"read\":"<<p.read
                <<",\"before\":"<<p.before<<",\"readBack\":"<<p.readBack<<",\"after\":"<<p.after
                <<",\"owner\":"<<d.owner<<",\"mismatchMs\":"<<r.mismatchMs<<",\"firstMismatch\":"<<r.firstMismatch
-               <<",\"retry\":\""<<d.retry<<"\",\"next\":"<<r.next<<",\"nextId\":"<<r.nextId<<",\"elapsedMs\":"<<r.elapsed<<'}';
+               <<",\"fire\":\""<<d.fire<<"\",\"retry\":\""<<d.retry<<"\",\"next\":"<<r.next<<",\"nextId\":"<<r.nextId<<",\"elapsedMs\":"<<r.elapsed<<'}';
         }
         out<<"]}";
     }

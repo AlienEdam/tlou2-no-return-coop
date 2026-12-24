@@ -55,8 +55,8 @@ struct Key {
 template<class Link,class Target> Key TargetKey(const Link& l,const Target& t){
     return {l.hostBoot,l.joinBoot,t.identity.id,t.key.spawner,t.key.run,t.key.encounter,t.key.book,t.identity.generation,t.key.occurrence};
 }
-inline unsigned ChooseOpponent(bool hostDetected,bool peerDetected,float hostDistance,float peerDistance,bool selectedPeer){
-    if(!peerDetected||!std::isfinite(peerDistance)||peerDistance>24.f)return hostDetected?1u:0u;
+inline unsigned ChooseOpponent(bool hostDetected,bool peerDetected,float hostDistance,float peerDistance,bool selectedPeer,float range=24.f){
+    if(!peerDetected||!std::isfinite(peerDistance)||peerDistance>range)return hostDetected?1u:0u;
     if(!hostDetected||!std::isfinite(hostDistance))return 2;
     const float margin=selectedPeer?-.75f:1.25f;
     return peerDistance+margin<hostDistance?2u:1u;

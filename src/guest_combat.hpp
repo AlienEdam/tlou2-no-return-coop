@@ -27,6 +27,7 @@
 #include "hostage_release.hpp"
 #include "encounter_scoreboard.hpp"
 #include "dog_release.hpp"
+#include "partner_fire.hpp"
 
 namespace standalone::guest_combat {
 using Native=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
@@ -965,7 +966,11 @@ inline void Script(void* context,std::uint64_t now,bool held) {
             if(!p.pairedDebit&&result!=hits::Result::Refused&&p.victim)
                 lethal_contacts::Remember(e,p.victim,enemies::book.Local(e.target.hostId),true);
             if(p.issued&&game.issuedSource)p.source=game.issuedSource;
-            if(result==hits::Result::Applied)NoteDogShot(e,e.target.hostId,p.victim);
+            if(result==hits::Result::Applied){
+                NoteDogShot(e,e.target.hostId,p.victim);
+                if(clicker_reaction::Bullet(e.cause))
+                    partner_fire::hits.Note(enemies::scopeVersion.load(),e.target.hostId,p.victim.generation,GetTickCount64());
+            }
             if(runner_trace::Runner(e.target.hostId)&&result!=hits::Result::Retry){
                 runner_trace::Push(runner_trace::Kind::NetworkHit,static_cast<unsigned>(result),
                     e.target.hostId,e.target.guestId,e.serial,{e.amount,static_cast<float>(e.cause)});

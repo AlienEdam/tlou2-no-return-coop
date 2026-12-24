@@ -262,6 +262,11 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
         out<<",\"humanTargetChoices\":"<<runner_approach::humanTargets.Json(true);
         out<<",\"humanTargetDecisions\":";
         runner_approach::humanDecisions.Write(out);
+        std::uintptr_t manager{};std::int32_t preset{-1};
+        if(!nr_enemy::Read(enemies::base+0x4250bb0,manager)||!manager||
+           !nr_enemy::Read(manager+r16_difficulty::ActivePreset,preset))preset=-1;
+        out<<",\"partnerFire\":{\"difficultyPreset\":"<<preset<<",\"hits\":"<<partner_fire::hitsNoted
+           <<",\"heard\":"<<partner_fire::heardNoted<<'}';
     }
     if(runner_approach::enabled.load(std::memory_order_relaxed))out<<",\"runnerApproach\":"<<runner_approach::journal.Json();
     pin_audit::worker.Status(out,sample.pinAuditComplete);

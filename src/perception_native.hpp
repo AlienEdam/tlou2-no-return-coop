@@ -1,4 +1,5 @@
 #pragma once
+#include <limits>
 #include "lib/run-join/encounter-start/pins.hpp"
 #include "lib/enemy/native.hpp"
 #include <sstream>
@@ -106,6 +107,10 @@ struct Noise {
 inline bool Perceived(bool visible,bool clear,bool loud,bool aware,float distance){
     return visible||clear||(loud&&distance<=6.f)||(aware&&distance<=2.5f);
 }
+// The mod's own senses stop at 24 m. The game's sight check on a human has no
+// such limit, so a human that sees P2 is judged at any range.
+inline constexpr float SenseRange=24.f;
+inline float PartnerRange(bool human,bool visible){return human&&visible?(std::numeric_limits<float>::max)():SenseRange;}
 inline unsigned IndependentAwareness(unsigned observed,unsigned relayedMask){return (observed&3u)&~relayedMask;}
 enum class CloseDecision : unsigned { Original, PreferGuest, Release };
 inline CloseDecision CloseTarget(bool owned,bool eligibleTarget,bool seen,bool clear,bool obstructed,bool facingReach,

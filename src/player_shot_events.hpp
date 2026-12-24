@@ -1,5 +1,6 @@
 #pragma once
 #include "player_shot_wire.hpp"
+#include "partner_fire.hpp"
 #include "continuous_fire_trace.hpp"
 #include "gunfire_audio.hpp"
 #include "audio_identity.hpp"
@@ -355,7 +356,9 @@ public:
         const auto lane=Traffic(p.event.kind);
         if(inUsed_[lane]>=capacity[lane]){trace.stage="receive full";++full_;return false;}
         if(!windows_[lane].Take(p.serial)){trace.stage="duplicate";++duplicates_;return false;}
-        in_.push_back({p.event,p.serial,now,0,p.age});++inUsed_[lane];++Stats(p.event.kind).received;trace.stage="received";return true;
+        in_.push_back({p.event,p.serial,now,0,p.age});++inUsed_[lane];++Stats(p.event.kind).received;trace.stage="received";
+        if(p.event.kind==Kind::Fire)partner_fire::shotAt.store(now,std::memory_order_relaxed);
+        return true;
     }
     // The frame thread resolves local handles immediately before native playback.
     // Pending sound-bank attempts retain their process handle across frames. A visual
