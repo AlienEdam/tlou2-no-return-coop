@@ -157,8 +157,11 @@ inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),StackGetter
             }
             watch=(s.guestPage||s.hostPage)&&!shared.InSetupRun();
         }
+        // The host waits without a box. Stock draws only its cursor and buttons
+        // in the hideout, and Back there would end the pairing. BlockBoardStart
+        // still holds the board until the guest arrives.
         if(scene==Scene::Hub&&shared.WaitingForArrival()&&(!shared.actorAllowed||s.blockedStart)&&
-           (!s.guest||(shared.entryReturnSupported&&s.link.arrivalReturn)))wanted=Panel::WaitArrival;
+           s.guest&&shared.entryReturnSupported&&s.link.arrivalReturn)wanted=Panel::WaitArrival;
         else s.blockedStart=false;
         unwind=shared.unwindSetup;ended=!s.Active();
         if(!ended&&s.ticket!=ticket){

@@ -99,21 +99,30 @@ inline void BossDogs(){
 struct FakeActor {Id id{};bool operator==(const FakeActor&)const=default;};
 inline void DogHold(){
     namespace dr=standalone::dog_release;using dr::Look;
-    dr::Queue<FakeActor> q;unsigned aborts{};Look look=Look::Holding;bool standing=true;
-    const auto run=[&](Id scope,Id now){q.Service(scope,now,[&](const FakeActor&){return look;},[&]{return standing;},
+    const dr::Reading first{Look::Holding,{0x100,1}},second{Look::Holding,{0x100,2}},free{Look::Free};
+    dr::Queue<FakeActor> q;unsigned aborts{};dr::Reading now=first;bool standing=true;
+    const auto run=[&](Id scope,Id at){q.Service(scope,at,[&](const FakeActor&){return now;},[&]{return standing;},
         [&](const FakeActor&){++aborts;return true;});};
-    q.Note(1,1000,{5});run(1,1016);run(1,1032);
-    Check(aborts==1&&q.released==1,"one hit frees one hold once");
-    look=Look::Free;q.Note(1,2000,{5});run(1,2016);look=Look::Holding;run(1,2032);
-    Check(aborts==1,"a hit before the grab does not cancel a later one");
-    look=Look::Unreadable;q.Note(1,3000,{5});run(1,3016);look=Look::Holding;run(1,3032);
+    q.Note(1,1000,{5},first);run(1,1016);run(1,1032);
+    Check(aborts==1&&q.released==1&&q.noted==1,"one hit frees one hold once");
+    // Review 1 B2: every delay up to the limit, on a free dog and on a replaced hold.
+    for(Id delay=8;delay<=250;delay+=8){
+        q.Note(1,2000,{5},free);now=first;run(1,2000+delay);
+        q.Note(1,2000,{5},first);now=second;run(1,2000+delay);now=first;run(1,2000+delay);
+    }
+    Check(aborts==1,"a hit never cancels a grab that began after it");
+    q.Note(1,3000,{5},first);now={Look::Unreadable};run(1,3016);now=first;run(1,3032);
     Check(aborts==2,"a missed controller read is retried");
-    look=Look::Unreadable;q.Note(1,4000,{5});run(1,4016);look=Look::Holding;run(1,4300);
-    Check(aborts==2,"an expired hit is spent");
-    look=Look::Other;q.Note(1,5000,{5});run(1,5016);look=Look::Holding;run(1,5032);
-    standing=false;q.Note(1,6000,{5});run(1,6016);standing=true;run(1,6032);
-    q.Note(1,7000,{5});run(2,7016);run(1,7032);
-    Check(aborts==2,"other pairs, a downed player and an old encounter keep their action");
+    q.Note(1,4000,{5},first);now={Look::Unreadable};run(1,4016);now=first;run(1,4300);
+    q.Note(1,4500,{5},{Look::Unreadable});run(1,4516);
+    q.Note(1,5000,{5},{Look::Other});run(1,5016);
+    standing=false;q.Note(1,6000,{5},first);run(1,6016);standing=true;run(1,6032);
+    q.Note(1,7000,{5},first);run(2,7016);run(1,7032);
+    Check(aborts==2,"late hits, other pairs, a downed player and an old encounter keep their action");
+    // A killing shot is offered again on every pass until the hold ends.
+    for(Id at=8000;at<8100;at+=16)q.Note(1,at,{5},first);
+    run(1,8100);now=free;run(1,8116);
+    Check(aborts==3,"a waiting killing shot ends the hold once");
 }
 inline void Countdown(){
     namespace hp=standalone::hunted_prep;
