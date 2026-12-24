@@ -484,13 +484,14 @@ void SetActors(std::span<const Actor> actors,bool host,std::uint64_t scope,std::
     infected_playback_trace::journal.Bind(actors.first(next.count),host,scope);
     AcquireSRWLockExclusive(&lock);posted=next;ReleaseSRWLockExclusive(&lock);
 }
-bool LocalHumanOwner(std::uint64_t scope,std::uint64_t spawner,std::uint16_t ordinal,std::uint64_t now){
+bool LocalHumanOwner(std::uint64_t scope,std::uint64_t spawner,std::uint16_t ordinal,std::uint64_t now,bool* handoff){
+    if(handoff)*handoff=false;
     if(!scope||!TryAcquireSRWLockShared(&lock))return false;
     bool local=false;
     if(!posted.host&&posted.scope==scope&&!posted.roster.unavailable&&posted.at&&
        LocalObservationAge(now,posted.at)<350){
         local=HumanWithoutSlot(std::span(posted.roster.slots).first(posted.roster.count),
-                               std::span(posted.list).first(posted.count),scope,spawner,ordinal);
+                               std::span(posted.list).first(posted.count),scope,spawner,ordinal,handoff);
     }
     ReleaseSRWLockShared(&lock);
     return local;

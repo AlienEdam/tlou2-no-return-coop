@@ -46,6 +46,11 @@ inline Ptr Controller(const Actor& actor,Ptr body){
        CallObject(reinterpret_cast<GetObject>(mem::game+OwnerMethod.rva),c)!=body||!actor.Matches(body))return 0;
     return c;
 }
+inline bool OutOfFight(const enemy_animation::Map& map,Id now,enemy_shots::Gate* failure){
+    const auto fail=[&](enemy_shots::Gate reason){if(failure)*failure=reason;return false;};
+    if(enemy_animation::localMeleeOwnsRoot&&enemy_animation::localMeleeOwnsRoot(map,now))return fail(enemy_shots::Gate::LocalAction);
+    return !paired_melee::channel.Protect(map,now)||fail(enemy_shots::Gate::PairedAction);
+}
 inline bool Eligible(const Actor& actor,Ptr body,const nr_enemy::View& view,Id scope,Id now,enemy_shots::Gate* failure=nullptr){
     unsigned index{};enemy_animation::Map map{};
     using enum enemy_shots::Gate;
@@ -53,8 +58,14 @@ inline bool Eligible(const Actor& actor,Ptr body,const nr_enemy::View& view,Id s
     const bool found=enemy_animation::Find(body,0,0,index,map);
     const auto reason=enemy_shots::MapGate(found?&map:nullptr,view,scope,actor.handle.generation,false);
     if(reason!=None)return fail(reason);
-    if(enemy_animation::localMeleeOwnsRoot&&enemy_animation::localMeleeOwnsRoot(map,now))return fail(LocalAction);
-    return !paired_melee::channel.Protect(map,now)||fail(PairedAction);
+    return OutOfFight(map,now,failure);
+}
+// The handoff list is prepared before the frame's melee. A fight can start after it.
+inline bool HandoffClear(const Actor& actor,Ptr body,const nr_enemy::View& view,Id scope,Id now,enemy_shots::Gate* failure=nullptr){
+    enemy_animation::Map map{};
+    map.actor=body;map.id=view.key.id;map.peerId=view.peerId;map.spawner=view.key.spawner;map.scope=scope;
+    map.occurrence=view.key.occurrence;map.generation=actor.handle.generation;
+    return OutOfFight(map,now,failure);
 }
 inline bool Ordered(Ptr controller,Id requested){
     if(native_join::practiceProfile||!enemies::worldActive||!native_join::shared.actorAllowed)return false;

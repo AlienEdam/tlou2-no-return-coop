@@ -88,14 +88,16 @@ inline void Handoff(){
     std::array<oa::Slot,2> roster{};roster[0]={spawner,0,{oa::Life::Local,"other life"}};
     roster[1]={spawner,ordinal,{oa::Life::Bound,"host human pose during guest AI handoff"}};
     Actor a{};a.key.scope=scope;a.key.spawner=spawner;a.key.occurrence=ordinal;a.human=a.humanAiHandoff=true;
-    const auto ready=[&]{return HumanWithoutSlot(roster,std::span(&a,1),scope,spawner,ordinal);};
-    Check(ready(),"host pose during the AI handoff fires at once");
+    bool handoff{};
+    const auto ready=[&]{return HumanWithoutSlot(roster,std::span(&a,1),scope,spawner,ordinal,&handoff);};
+    Check(ready()&&handoff,"host pose during the AI handoff fires at once, subject to a live fight check");
     a.humanAiHandoff=false;Check(!ready(),"an ordinary slot keeps its own check");
     a.humanAiHandoff=true;a.human=false;Check(!ready(),"infected unchanged");a.human=true;
     a.key.scope=15;Check(!ready(),"earlier encounter");a.key.scope=scope;
     a.key.occurrence=0;Check(!ready(),"another life of the spawner");a.key.occurrence=ordinal;
     roster[1].state.life=oa::Life::Removed;a.humanAiHandoff=false;Check(!ready(),"removed body");
-    roster[1].state.life=oa::Life::Local;Check(ready(),"local playback unchanged");
+    roster[1].state.life=oa::Life::Local;Check(ready()&&!handoff,"local playback unchanged");
+    a.humanAiHandoff=true;Check(ready()&&!handoff,"explicit local playback wins");
     nr_enemy::View v{};v.key={2,1,2,spawner,9509633373190018587ULL,ordinal};v.peerId=v.key.id;
     Check(es::MapGate<Mapping>(nullptr,v,scope,236739,false)==es::Gate::Slot&&
           es::MapGate<Mapping>(nullptr,v,scope,236739,true)==es::Gate::None,"the missing slot was the only refusal");

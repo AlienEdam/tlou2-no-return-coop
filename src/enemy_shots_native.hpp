@@ -25,7 +25,7 @@ using CommitFn=void(__fastcall*)(Ptr,Ptr,bool);
 inline EmitFn stockEmit{};inline AttemptFn stockAttempt{};
 struct Context {
     Link link{};Id scope{};Binding binding{};Actor npc{};Ptr shooter{},gun{};
-    Id weapon{};std::array<Ptr,2> seats{};bool localHuman{};
+    Id weapon{};std::array<Ptr,2> seats{};bool localHuman{},aiHandoff{};
 };
 inline bool Ordinary(){return !native_join::practiceProfile&&native_join::shared.actorAllowed&&enemies::worldActive;}
 inline bool GunMethod(Ptr gun){
@@ -49,7 +49,7 @@ inline std::optional<Context> Bound(Ptr shooter,Id now,bool needGun,Gate* failur
     });
     if(life!=Gate::None)return fail(life);
     if(!target||view.key.id!=c.npc.id)return fail(Gate::LocalId);
-    c.localHuman=human&&!c.link.host&&r97_commands::LocalHumanOwner(c.scope,target.spawner,target.ordinal,now);
+    c.localHuman=human&&!c.link.host&&r97_commands::LocalHumanOwner(c.scope,target.spawner,target.ordinal,now,&c.aiHandoff);
     const bool mapped=enemy_animation::Find(shooter,0,0,slot,map);
     const auto gate=MapGate(mapped?&map:nullptr,view,c.scope,c.npc.handle.generation,c.localHuman||projectile||(human&&!c.link.host&&issuedHandoff));
     if(gate!=Gate::None)return fail(gate);
@@ -217,6 +217,14 @@ inline bool LocalCollision(Ptr shooter,Ptr event,Ptr caller,Id now){
     const auto c=Bound(shooter,now,false);
     return LocalPlayerContact(Ordinary(),c.has_value(),caller,attack,weapon);
 }
+// Local playback may fire through its own animation. The drawn AI handoff may not
+// fire through a fight that began since its list was prepared.
+inline bool MayDischarge(const Context& c,Ptr shooter,Id now,Gate* failure){
+    if(c.localHuman&&!c.aiHandoff)return true;
+    const auto view=enemies::FindActor(c.npc);
+    return c.aiHandoff?enemy_weapons::HandoffClear(c.npc,shooter,view,c.scope,now,failure):
+                       enemy_weapons::Eligible(c.npc,shooter,view,c.scope,now,failure);
+}
 struct Call {Replay frame{};const Parameters* args{};Player player{};mem::Handle victim{};Id claimedAt{};bool entered{};Gate failure{};};
 inline bool StockCopy(Ptr gun,const Parameters& params){
     const auto destination=gun+0xdb0;
@@ -270,7 +278,7 @@ inline void __fastcall Commit(void* opaque){
         else if(fresh->gun!=c.gun)call.failure=Gate::HeldChanged;
         else if(fresh->weapon!=c.weapon)call.failure=Gate::ExpectedWeapon;
         else if(call.player!=Player::World&&mem::Resolve(call.victim)!=fresh->seats[enemy_awareness::LocalSeat(false,static_cast<unsigned>(call.player))])call.failure=Gate::SeatTarget;
-        else if(!fresh->localHuman&&!enemy_weapons::Eligible(fresh->npc,c.shooter,enemies::FindActor(fresh->npc),fresh->scope,GetTickCount64(),&call.failure))return false;
+        else if(!MayDischarge(*fresh,c.shooter,GetTickCount64(),&call.failure))return false;
         else if(replay.Current()!=&call.frame)call.failure=Gate::ReplayContext;
         else if(!r15_awareness::channel.authority.GuestShotOwner(fresh->link,fresh->scope,fresh->binding,call.frame.origin,GetTickCount64()))call.failure=Gate::Authority;
         return call.failure==Gate::None;
@@ -342,7 +350,7 @@ inline void Pump(Id now){
         }
         // Only the signed weapon event can pass the local owner's animation fence.
         // This path acquires no AI, animation, movement or melee lease.
-        if(!c->localHuman&&!enemy_weapons::Eligible(c->npc,shooter,enemies::FindActor(c->npc),scope,now,&failure)){
+        if(!MayDischarge(*c,shooter,now,&failure)){
             channel.Failed(*e,failure);return;
         }
         const auto& s=e->shot;
