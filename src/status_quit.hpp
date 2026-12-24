@@ -1,4 +1,5 @@
 #pragma once
+#include "worker_deadline.hpp"
 #include <windows.h>
 #include <atomic>
 #include <thread>
@@ -10,27 +11,17 @@ namespace standalone::status_quit {
 // The network worker owns the journals. Notify it while Windows still allows
 // other threads to run. The event belongs to the process once the import is armed.
 inline HANDLE reported{},drained{};
-inline bool observeOnly{},quietReport{};
 inline const std::atomic<bool>* waitGateway{};
 inline bool Hosted(){return waitGateway&&waitGateway->load();}
-inline DWORD workerId{};
 inline decltype(&ExitProcess) originalExit{};
 inline decltype(&TerminateProcess) originalTerminate{};
 inline decltype(&CompareObjectHandles) sameObject{};
 inline std::atomic<bool> requested{};
-inline void Drain(){
+// Notify the worker. Never wait for formatting, storage or gateway cleanup
+// in a window callback, process exit import or under the loader lock.
+inline void Request(){
+    result_trace::Begin(GetTickCount64());
     requested.store(true,std::memory_order_release);
-    if(GetCurrentThreadId()==workerId)return;
-    // Only quiet mode depends on a single terminal report. In periodic
-    // mode the one drain wait covers formatting and both recorders together.
-    if(Hosted()){
-        static const auto deadline=GetTickCount64()+2000;
-        const auto now=GetTickCount64();
-        if(now<deadline)WaitForSingleObject(drained,static_cast<DWORD>(deadline-now));
-        return;
-    }
-    if(quietReport&&WaitForSingleObject(reported,10000)!=WAIT_OBJECT_0)return;
-    WaitForSingleObject(drained,500);
 }
 inline void RecordExit(UINT code,void* caller){
     if(auto* state=exit_observations::live.load())
@@ -40,7 +31,8 @@ inline void WINAPI BeforeExit(UINT code){
     const auto saved=GetLastError();
     RecordExit(code,_ReturnAddress());
     exit_receipt::Quit(code);
-    if(!observeOnly||Hosted())Drain();
+    Request();
+    result_trace::Exit("forward ExitProcess",{code});
     SetLastError(saved);
     originalExit(code);
 }
@@ -51,15 +43,21 @@ inline BOOL WINAPI BeforeTerminate(HANDLE target,UINT code){
     exit_observations::Word ticket{};
     if(state&&(pseudo||(target&&(sameObject?sameObject(target,GetCurrentProcess()):GetProcessId(target)==GetCurrentProcessId()))))
         ticket=state->Call(exit_observations::Terminate,code,_ReturnAddress());
-    // The retail CRT can end its own process directly. Preserve immediate
-    // failure exits and termination of other processes.
-    if(code==0&&pseudo){
-        exit_receipt::Quit(code);
-        if(!observeOnly||Hosted())Drain();
+    // A pseudo-handle is unambiguously our own full-access process.
+    // A real handle can be query-only. A denied call must leave play live.
+    if(pseudo){
+        Request();
+        if(!code)exit_receipt::Quit(code);
     }
+    if(pseudo||ticket)result_trace::Exit("forward TerminateProcess",{code,pseudo,ticket});
     SetLastError(saved);
     const BOOL ok=originalTerminate(target,code);
-    if(!ok&&ticket)state->Returned(ticket);
+    if(!ok&&ticket){
+        const auto error=GetLastError();
+        state->Returned(ticket);
+        result_trace::Exit("termination returned",{ticket,error});
+        SetLastError(error);
+    }
     return ok;
 }
 inline bool ReplaceImport(void** slot,void* expected,void* replacement){
@@ -71,10 +69,7 @@ inline bool ReplaceImport(void** slot,void* expected,void* replacement){
     VirtualProtect(slot,sizeof(void*),protection,&unused);
     return previous==expected;
 }
-inline bool Arm(void** exitImport,void** terminateImport,bool periodic=false,
-                bool alignment=false,bool shield=false){
-    quietReport=!periodic;
-    observeOnly=periodic&&!alignment&&!shield;
+inline bool Arm(void** exitImport,void** terminateImport,bool=false,bool=false,bool=false){
     drained=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     reported=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     if(!drained||!reported){
@@ -86,7 +81,6 @@ inline bool Arm(void** exitImport,void** terminateImport,bool periodic=false,
     std::memcpy(&sameObject,&compare,sizeof(compare));
     originalExit=&ExitProcess;
     originalTerminate=&TerminateProcess;
-    workerId=GetCurrentThreadId();
     const bool orderly=ReplaceImport(exitImport,reinterpret_cast<void*>(originalExit),reinterpret_cast<void*>(&BeforeExit));
     const bool direct=ReplaceImport(terminateImport,reinterpret_cast<void*>(originalTerminate),reinterpret_cast<void*>(&BeforeTerminate));
     if(!orderly&&!direct){CloseHandle(drained);CloseHandle(reported);drained=reported=nullptr;}
@@ -101,7 +95,14 @@ struct Completion {
 struct Workers {
     std::jthread lobby,resolver,gateway;
     Completion complete;
-    ~Workers(){if(Hosted()&&gateway.joinable()){gateway.request_stop();gateway.join();}}
+    ~Workers(){
+        if(Hosted()||result_trace::Closing())result_trace::Finish(gateway,"gateway");
+        if(result_trace::Closing()){
+            result_trace::Finish(lobby,"lobby");
+            result_trace::Finish(resolver,"resolver");
+            result_trace::Exit("network worker finished");
+        }
+    }
     bool Stopping(bool windowEnded)const{return requested.load(std::memory_order_acquire)||windowEnded;}
 };
 }

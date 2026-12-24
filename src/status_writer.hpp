@@ -1,4 +1,5 @@
 #pragma once
+#include "result_trace_file.hpp"
 #include <winsock2.h>
 #include <windows.h>
 #include "status_requests.hpp"
@@ -32,6 +33,7 @@ inline void Note(std::atomic<std::uint64_t>& last,std::atomic<std::uint64_t>& pe
     while(us>p&&!peak.compare_exchange_weak(p,us,std::memory_order_relaxed)){}
 }
 inline bool Write(const std::filesystem::path& path,const std::string& text){
+    if(result_trace::Expired())return false;
     auto temp=path;temp+=L".tmp";
     {std::ofstream out(temp,std::ios::binary|std::ios::trunc);out<<text<<'\n';out.close();if(!out)return false;}
     return MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING)!=FALSE;

@@ -7,7 +7,7 @@
 #include <thread>
 
 namespace standalone::shield_trace {
-constexpr U Limit=64000000,Magic=0x32444c45494853ULL;
+constexpr U Limit=12*1024*1024,Magic=0x32444c45494853ULL;
 struct Sink {
     HANDLE file=INVALID_HANDLE_VALUE;
     std::deque<Row> history;
@@ -87,11 +87,11 @@ struct Sink {
                 (r.kind>=Owner&&r.a!=old.a&&r.a%16==0);
             if(keep)old=r;
         }
-        if(bytes<60000000&&through&&r.tick<=through){
+        if(bytes<Limit*9/10&&through&&r.tick<=through){
             for(const auto& prior:history)Save(prior);
             history.clear();Save(r);
         }else if(keep)Save(r);
-        else if(bytes>=60000000)++filtered;
+        else if(bytes>=Limit*9/10)++filtered;
         else if(history.size()<(Detail(r)?12288u:16384u))history.push_back(r);
         else {Lose(r);++overflow;}
     }
@@ -106,11 +106,20 @@ inline void Serve(std::stop_token stop,const std::filesystem::path& folder,U bir
         sink.Checkpoint(false);enabled=!ioError;
         Row rows[8];U last{};
         for(;;){
-            const bool done=stop.stop_requested()||ioError||sink.capped;
-            if(done){enabled=false;while(producers.load())Sleep(1);}
-            while(const auto n=queue.Take(rows,8))for(size_t i=0;i<n;++i)sink.Feed(rows[i]);
+            auto& stats=result_trace::Stats(result_trace::Shield);
+            stats.retained=sink.bytes;
+            stats.lost=dropped.load()+diskLost.load();
+            if(result_trace::Expired())return;
+            const bool done=stop.stop_requested()||result_trace::Closing()||ioError||sink.capped;
+            if(done){enabled=false;while(producers.load()&&!result_trace::Expired())Sleep(1);}
+            while(const auto n=queue.Take(rows,8)){
+                if(result_trace::Expired())return;
+                for(size_t i=0;i<n;++i)sink.Feed(rows[i]);
+            }
             if(done){filtered+=sink.history.size();if(!ioError)sink.Checkpoint(true);
-                if(!FlushFileBuffers(sink.file))ioError=GetLastError();
+                if(!result_trace::Closing()&&!FlushFileBuffers(sink.file))ioError=GetLastError();
+                stats.retained=sink.bytes;stats.lost=dropped.load()+diskLost.load();
+                if(ioError)stats.Error(ioError.load());
                 return;}
             const auto now=GetTickCount64();
             if(now>=last+500){sink.Checkpoint(false);last=now;}

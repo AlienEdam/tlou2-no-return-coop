@@ -257,11 +257,15 @@ void __fastcall GameFrame(void* component) {
         const auto now=GetTickCount64();
         const bool checkMenu=actors::PublishScene(now);
         bool confirmed{};
-        if(nj::setup::enabled&&checkMenu&&
+        if((nj::setup::enabled||actors::run_end::tracked.load())&&checkMenu&&
            failed_board::returnSupported&&nj::native::CurrentScene()==nj::Scene::Menu&&
            (failed_board::return_ui::MenuTaskState()==3||failed_board::Hud::AtRunMenu())){
             std::lock_guard lock(nj::shared.mutex);
-            confirmed=nj::shared.FinishAtMenu(true);
+            if(actors::run_end::tracked.load()){
+                actors::run_end::Refuse(actors::run_end::tracked.load(),"confirmed menu");
+                actors::run_end::End("confirmed menu");
+            }
+            if(nj::setup::enabled)confirmed=nj::shared.FinishAtMenu(true);
         }
         failed_board::return_ui::Frame(now,confirmed);
         scoreboard::PanelFrame(now);
@@ -882,6 +886,7 @@ void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::u
     using Event=encounter_outcome::Event;
     // Stock can start results after disconnect has suspended the journal.
     if(encounter_outcome::LocalResult(event))nj::shared.guestExitAttempt=0;
+    const auto scoreKey=event==Event::Score?encounter_outcome::journal.ActiveKey():encounter_outcome::ReturnKey{};
     if(event==Event::RunFailed||event==Event::ObjectiveFailed||event==Event::FailedBanner||
        event==Event::Abandoned||event==Event::PostFlow)assault_director::director.EndCount();
     if(event!=Event::Count&&event!=Event::CompleteBanner&&event!=Event::FailedBanner){
@@ -900,15 +905,18 @@ void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::u
             else scoreboard::ledger.Retire(snapshot.room);
         }
     }
-    const auto token=encounter_outcome::journal.Active();
-    if(event!=Event::Count)failed_board::retirement::run_end::Event(event,token);
+    const auto token=event==Event::Score?scoreKey.token:encounter_outcome::journal.Active();
+    if(event!=Event::Score&&event!=Event::Count)actors::run_end::Event(event,token);
     if(event==encounter_outcome::Event::Count||!token)return;
     std::uint64_t issuingEvent{};
     if(assaultEventLayout){
         const auto current=assault_waves::CurrentEvent(AssaultEventFiber(),[](auto a,auto& v){return Read(a,v);});
         if(current)Read(current,issuingEvent);
     }
-    if(event==Event::Credited){
+    if(event==Event::Score){
+        const auto sample=encounter_outcome::Snapshot(actors::encounterStart.load(),symbol,argument,issuingEvent);
+        actors::run_end::Score(encounter_outcome::journal,scoreKey,sample);
+    }else if(event==Event::Credited){
         const auto link=enemies::channel.Raw();
         const auto sample=encounter_outcome::Snapshot(actors::encounterStart.load(),symbol,argument,issuingEvent);
         const auto room=!link.host?wave_trace::Of(enemies::DirectorScope(link)):wave_trace::Room{};
@@ -1863,6 +1871,7 @@ DWORD WINAPI RunWorker(void* module) {
         std::jthread faceWorker([gameDir](std::stop_token stop){r97_players::ServeFaceStreams(gameDir,stop);});
         const bool statusEnabled=LiveStatusSchedule::ReadOption(iniPath.c_str());
         NetworkLoop(transport,cfg.bridgePort,internetEnabled,statusEnabled,shieldWriter);
+        result_trace::Finish(faceWorker,"face worker");
     } catch(const std::exception&) {
         r21_combat_coordinator::admission.Clear();callbacksReady=false;State("standalone_runtime_error");
     }

@@ -16,7 +16,7 @@ struct HumanPlaybackFile {
         unsigned seal;
     };
     static_assert(sizeof(Row)==160);
-    static constexpr Id cap=64*1024*1024;
+    static constexpr Id cap=10*1024*1024;
     static constexpr Id limit=cap/sizeof(Row)*sizeof(Row);
     Id bytes{};
     bool failed{};

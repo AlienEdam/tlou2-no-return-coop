@@ -2,6 +2,9 @@
 // products with tools/evidence/test_recorder_files.py.
 #include "../src/status_requests.hpp"
 #include "status_quit.hpp"
+#include "result_trace_file.hpp"
+#include "recent_file.hpp"
+#include "combat_history_writer.hpp"
 #include "shield_file.hpp"
 #include "rescue_alignment_file.hpp"
 #include <cassert>
@@ -69,22 +72,32 @@ static void Exit(unsigned delay,bool slowRecorder,bool periodic,bool alignment,b
     void* exitSlot=reinterpret_cast<void*>(&ExitProcess);
     void* terminateSlot=reinterpret_cast<void*>(&TerminateProcess);
     q::requested=false;
+    standalone::result_trace::deadline=0;
     const auto path="score-"+to_string(delay)+".txt";
-    atomic<bool> ready{},finish{};
+    atomic<bool> ready{},finish{},entered{};
     jthread worker([&]{
         assert(q::Arm(&exitSlot,&terminateSlot,periodic,alignment,shield));
         q::originalExit=&StubExit;
         q::Completion done;
         standalone::status_writer::Requests<unsigned> reports;
         assert(reports.Start([&](unsigned score){
+            entered=true;
+            while(!finish)Sleep(1);
             Sleep(delay);
             ofstream(path+".tmp")<<score;
             filesystem::rename(path+".tmp",path);
         },[]{},[]{assert(false);}));
-        if(periodic){reports.Next()=42;reports.Publish();}
+        if(periodic){
+            reports.Next()=42;reports.Publish();
+            while(!entered)Sleep(1);
+        }
         ready=true;
-        while(!q::requested&&!finish)Sleep(1);
-        if(!periodic){reports.Next()=42;reports.Publish();}
+        while(!finish)Sleep(1);
+        if(!periodic){
+            // A consumer that first wakes after expiry must skip the build.
+            while(!standalone::result_trace::Expired())Sleep(1);
+            reports.Next()=42;reports.Publish();
+        }
         reports.Stop();reports.Stop();
         q::Completion::Reported();
         if(slowRecorder)Sleep(1200);
@@ -94,19 +107,79 @@ static void Exit(unsigned delay,bool slowRecorder,bool periodic,bool alignment,b
     const auto begin=GetTickCount64();
     q::BeforeExit(0);
     const auto elapsed=GetTickCount64()-begin;
-    if(!periodic){
-        int saved{};ifstream(path)>>saved;
-        assert(saved==42&&elapsed>=delay&&elapsed<delay+1100);
-        if(slowRecorder)assert(WaitForSingleObject(q::drained,0)==WAIT_TIMEOUT&&elapsed>=delay+480);
-    }else if(alignment||shield){
-        assert(q::requested&&elapsed>=480&&elapsed<750&&WaitForSingleObject(q::drained,0)==WAIT_TIMEOUT);
-    }else assert(!q::requested&&elapsed<100);
+    assert(q::requested&&elapsed<100&&WaitForSingleObject(q::drained,0)==WAIT_TIMEOUT);
     finish=true;
     worker.join();CloseHandle(q::reported);CloseHandle(q::drained);
+    if(periodic){
+        int saved{};ifstream(path)>>saved;
+        assert(entered&&saved==42);
+    }else assert(!entered&&!filesystem::exists(path));
     cout<<"PASS exit periodic "<<periodic<<" alignment "<<alignment<<" shield "<<shield
         <<" report delay "<<delay<<" ms recorder slow "<<slowRecorder<<" wait "<<elapsed<<" ms\n";
 }
+static void Bounded(){
+    namespace rt=standalone::result_trace;
+    rt::deadline=0;
+    auto book=make_unique<rt::Book>();
+    auto* previous=rt::current.exchange(book.get());
+    auto& stats=rt::Stats(rt::Motion);
+    standalone::recent_file::Window file(64,stats);
+    const string header="header\n";
+    for(unsigned i=1;i<=200;++i){
+        string line="batch "+to_string(i)+"\n";
+        assert(file.Append(L"recent.jsonl",line,1,header));
+        assert(file.Size()==filesystem::file_size("recent.jsonl")&&file.Size()<=64);
+    }
+    assert(file.Append(L"recent.jsonl",string(65,'x'),1,header)&&stats.oversize==1);
+    assert(file.Append(L"recent.jsonl","batch 201\n",1,header));
+    {
+        ifstream input("recent.jsonl");
+        string tag;input>>tag;
+        assert(tag=="header");
+        unsigned n{},last=static_cast<unsigned>(stats.evictedUnits.load());
+        while(input>>tag>>n){assert(tag=="batch"&&n==last+1);last=n;}
+        assert(last==201&&stats.evictedBytes>1000);
+    }
+    // A blocked replacement must leave the old window and its counters intact.
+    const auto size=file.Size(),discarded=stats.evictedUnits.load();
+    {ofstream temp("recent.jsonl.rotate");temp<<"older";}
+    assert(!file.Append(L"recent.jsonl",string(55,'x'),1,header)&&file.Size()==size&&
+           discarded==stats.evictedUnits&&filesystem::file_size("recent.jsonl.rotate")==5);
+    rt::Decision("first refusal",{6,3,6});
+    for(unsigned n=0;n<1024;++n)rt::Result("page",{6,n});
+    rt::Exit("forward TerminateProcess",{1});
+    book->results.rows[4].order=(rt::Word{1}<<63)|1025;
+    const auto text=rt::Encode(*book,123,456,789,790);
+    assert(text.find("first refusal")!=string::npos&&text.find("forward TerminateProcess")!=string::npos&&
+        text.find("\"saved\":511,\"lost\":513")!=string::npos);
+    assert(rt::Save("results.jsonl",*book,123,456,789,790));
+    cout<<"PASS r810 whole batches, oversize, failed replacement, persistent first refusal, interrupted row and independent exit lane\n";
+    struct Owner {atomic<bool> entered{},release{},finished{};};
+    auto state=make_shared<Owner>();
+    {
+        standalone::status_writer::Requests<unsigned> reports;
+        assert(reports.Start([state](unsigned){
+            state->entered=true;
+            while(!state->release)Sleep(1);
+            state->finished=true;
+        },[]{},[]{assert(false);}));
+        reports.Publish();
+        while(!state->entered)Sleep(1);
+        auto start=GetTickCount64();q::Request();
+        auto until=rt::deadline.load();
+        q::Request();
+        assert(until==rt::deadline&&rt::Closing()&&!standalone::combat_history::On());
+        assert(!reports.Stop(true));
+        const auto elapsed=GetTickCount64()-start;
+        assert(rt::Expired()&&elapsed<750&&!state->finished);
+        cout<<"PASS r810 stalled writer bounded to one deadline, elapsed "<<elapsed<<" ms\n";
+    }
+    state->release=true;
+    while(!state->finished)Sleep(1);
+    rt::current=previous;rt::deadline=0;q::requested=false;
+}
 int main(){
+    Bounded();
     Files();
     Exit(999,false,false,false,false);
     Exit(2233,true,false,true,true);

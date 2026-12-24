@@ -108,11 +108,12 @@ inline void RemoveOwned(encounter_outcome::ReturnKey result = {}) {
     partner_packages::monitor.Detach();
     partner_flashlight::Reset();
     animation::Bind({});
-    if(!owned.slot)return;
+    const auto refusedRemoval=[&]{if(result.token)run_end::Refuse(result.token,"removal seat changed");};
+    if(!owned.slot){refusedRemoval();return;}
     registeringActor=0;
     const auto body=native::Resolve(owned);
-    if(!body||native::Seat(1)!=owned){ForgetOwned();return;}
-    if(retiring||native::Seat(0)==owned)return;
+    if(!body||native::Seat(1)!=owned){refusedRemoval();ForgetOwned();return;}
+    if(retiring||native::Seat(0)==owned){refusedRemoval();return;}
     ResetBeforeRemoval();
     encounter_outcome::Observe(encounter_outcome::Event::Retirement,encounterStart.load(),owned.slot,owned.generation);
     retiring=true;
@@ -127,7 +128,7 @@ inline void RemoveOwned(encounter_outcome::ReturnKey result = {}) {
         ++cleanupRequests;++shared.removals;
     } __except(NR_FREEZE_FILTER(40, EXCEPTION_EXECUTE_HANDLER)) {
         process_activity::Note(process_activity::Event::RetireFault,op,body,life.slot,life.generation);
-        if(result.token)run_end::guard.Cancel();
+        if(result.token){run_end::Refuse(result.token,"removal fault");run_end::guard.Cancel();}
         ++refused;
     }
 }
@@ -189,7 +190,7 @@ inline bool PublishScene(std::uint64_t now) {
         shared.local.flashlight={};shared.local.flashlightAt=0;
     }
     shared.PublishFrameScene(reported,hub,sequence,now);
-    if(run_end::scored.load())run_end::SceneChanged(scene,run_end::ResultsTicket(shared.flow),sequence,encounter_outcome::journal.Active());
+    run_end::SceneChanged(scene,run_end::ResultsTicket(shared.flow),sequence,encounter_outcome::journal.Active(),reported);
     // After a quiet peer return there is no actor and no loading mask.
     return scene==Scene::Menu&&(shared.actorAllowed||shared.flow.PeerFinished());
 }
@@ -229,6 +230,7 @@ inline void Frame(std::uint64_t now,void* vm) {
     const auto light=partner_flashlight::Capture(shared.actorAllowed&&hasBody&&!departing?owner:Handle{},place,now,vm);
     Presence other;std::uint64_t ticket{},received{},disconnectedGuest{};bool paired{},boards{},authenticated{},joinedGuest{};
     std::uint64_t resultTicket{};
+    Scene published{};
     bool hereBoard{},peerBoard{},boardEqual{},rulesEqual{};
     {
         std::lock_guard lock(shared.mutex);
@@ -246,6 +248,7 @@ inline void Frame(std::uint64_t now,void* vm) {
         here.flashlight=light.state;here.flashlightAt=light.at;
         other=shared.other;received=shared.otherAt;ticket=shared.flow.Attempt();
         resultTicket=run_end::ResultsTicket(shared.flow);
+        published=here.scene;
         hereBoard=here.boardKnown;peerBoard=other.boardKnown;boardEqual=here.board==other.board;
         rulesEqual=here.rules&&here.rules==other.rules;
         joinedGuest=shared.flow.Client()&&shared.flow.State()==Stage::Joined;
@@ -276,7 +279,11 @@ inline void Frame(std::uint64_t now,void* vm) {
     const bool firstHub=scene==Scene::Hub&&!inHideout;
     const auto arrivalToken=encounter_outcome::journal.Active();
     const auto sequence=encounterStart.load();
-    run_end::SceneChanged(scene,resultTicket,sequence,arrivalToken);
+    if(firstHub)run_end::FirstHub(now,resultTicket,sequence,arrivalToken,owned,owner);
+    // A script callback may see Menu before this frame's scene publisher.
+    // Only the publisher can confirm whether that raw sample is masked.
+    run_end::SceneChanged(scene,resultTicket,sequence,arrivalToken,published,
+        scene!=Scene::Menu||published==Scene::Loading||published==Scene::Menu);
     // Expiry on this exact frame suspends the producer below. Save the local
     // arrival first, only for the copy carried by that just-ended attempt.
     if(firstHub&&!paired&&resultTicket&&resultTicket==ownedTicket&&arrivalToken&&
@@ -309,6 +316,8 @@ inline void Frame(std::uint64_t now,void* vm) {
         ForgetOwned();
     }
     ReconcileMode(vm,scene,place,owner,ticket,paired);
+    if(firstHub&&run_end::observing.load()&&(!owned.slot||!ownedPlace.start||retiring))
+        run_end::Refuse(run_end::observing.load(),retiring?"already retiring":"no owned encounter partner");
     if(run_end::observing.load()){
         run_end::guard.CheckSeats(owner,native::Seat(1));
         failed_board::ObserveRunEnd(vm,now);
@@ -335,8 +344,8 @@ inline void Frame(std::uint64_t now,void* vm) {
         case PartnerAction::Hold:partner_flashlight::Reset();animation::Bind({});return;
         case PartnerAction::Release:{
             if(returning&&!retiring)++returnReleases;
-            const auto result=run_end::FirstRelease(firstHub&&returning,retiring,resultTicket,sequence,
-                {arrivalToken,ownedTicket,ownedPlace.start},owned,owner,encounter_outcome::journal);
+            const auto result=firstHub?run_end::Release(returning,retiring,resultTicket,sequence,
+                {arrivalToken,ownedTicket,ownedPlace.start},owned,owner,encounter_outcome::journal):encounter_outcome::ReturnKey{};
             RemoveOwned(result);
             if(result.token)failed_board::ObserveRunEnd(vm,now);
             return;

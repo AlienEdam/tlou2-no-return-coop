@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "worker_deadline.hpp"
 #include "crash_archive.hpp"
 #include <shellapi.h>
 #include <thread>
@@ -196,6 +197,6 @@ struct MenuLifetime {
             });
         }catch(...){StopMenu();}
     }
-    ~MenuLifetime(){StopMenu();Retire();}
+    ~MenuLifetime(){StopMenu();Retire();result_trace::Finish(worker,"menu worker");}
 };
 }

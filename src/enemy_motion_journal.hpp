@@ -1,4 +1,5 @@
 #pragma once
+#include "result_trace.hpp"
 #include "enemy_copy_decisions.hpp"
 #include "infected_matcher_draw.hpp"
 #include "enemy_command_trace.hpp"
@@ -561,6 +562,7 @@ public:
     // Movement callbacks can hold the owner lock. Never wait for the journal.
     void PairEdge(Id id,Id handle,unsigned generation,Id frame,Id us,const char* event,const char* writer,
                   Id action,Id move=0,Id peer=0,Id spawner=0,unsigned ordinal=0,Id body=0){
+        if(result_trace::Closing())return;
         if(!id||!generation)return;
         std::unique_lock guard(lock_,std::try_to_lock);
         if(!guard){++movement_.busy;return;}
@@ -595,6 +597,7 @@ private:
     std::atomic<Id> humanWriterDrops_{};
 public:
     void HumanWriter(const Actor& a,const char* reason,bool moved=false){
+        if(result_trace::Closing())return;
         if(a.kind!=Human)return;
         std::unique_lock lock(humanWriterLock_,std::try_to_lock);
         if(!lock){++humanWriterDrops_;return;}
@@ -657,6 +660,7 @@ public:
         }
     }
     void Writer(const WriterCall& w){
+        if(result_trace::Closing())return;
         TraceWriter(w);
         const auto channel=static_cast<unsigned>(w.matrix);
         ++writerCalls[channel];
@@ -714,6 +718,7 @@ public:
         active_.writers.push_back(w);
     }
     void SetRoom(Room r){
+        if(result_trace::Closing())return;
         std::lock_guard g(lock_);
         if(room_==r)return;
         if(human_melee_trace::enabled.load(std::memory_order_relaxed))
@@ -728,6 +733,7 @@ public:
     }
     Room CurrentRoom(){std::lock_guard g(lock_);return room_;}
     void Timing(bool hostReceive,double echo,double arrival){
+        if(result_trace::Closing())return;
         const auto sent=Micros(echo),at=Micros(arrival);
         if(!sent||!at)return;
         std::lock_guard g(lock_);
@@ -736,6 +742,7 @@ public:
         active_.clocks.push_back({room_,sent,at,hostReceive,segment_});
     }
     void Observe(Draw d,bool confirmedHumanDeath=false){
+        if(result_trace::Closing())return;
         if(!d.actor.room||!d.frame||!d.us||!d.actor.generation||!d.actor.spawner)return;
         {
             std::lock_guard g(lock_);
@@ -767,12 +774,14 @@ public:
         }
     }
     void StartedGlide(const Batch::Glide& event){
+        if(result_trace::Closing())return;
         if(!event.actor.room||!event.actor.generation||!event.frame)return;
         std::unique_lock guard(lock_,std::try_to_lock);
         if(!guard||active_.glides.size()>=QueueLimit){++writerDrops;return;}
         if(event.actor.room==room_)active_.glides.emplace_back(event).actor.segment=segment_;
     }
     void Relocated(const Relocation& e){
+        if(result_trace::Closing())return;
         if(!e.actor.room||!e.actor.generation)return;
         std::lock_guard g(lock_);
         if(e.actor.room!=room_)return;
@@ -781,7 +790,8 @@ public:
         if(active_.relocations.size()>=QueueLimit){++dropped_;return;}
         active_.relocations.emplace_back(e).actor.segment=segment_;
     }
-    template<class Sink,class Extra=std::nullptr_t> void Drain(Sink sink,Extra extra=nullptr){
+    template<class Sink,class Extra=std::nullptr_t,class Events=std::nullptr_t>
+    void Drain(Sink sink,Extra extra=nullptr,Events events=nullptr){
         if(writing_.Empty()){
             {
                 std::lock_guard g(lock_);
@@ -794,6 +804,10 @@ public:
         }
         if(!sink(writing_.Encode(batches_.load()+1))){++errors_;return;}
         if constexpr(!std::is_same_v<Extra,std::nullptr_t>)extra(batches_.load()+1,writing_.draws);
+        if constexpr(!std::is_same_v<Events,std::nullptr_t>){
+            result_trace::Stats(result_trace::Motion).lost=dropped_.load()+writerDrops.load();
+            try{events(batches_.load()+1,writing_);}catch(...){++result_trace::Stats(result_trace::Motion).eventLoss;}
+        }
         saved_+=writing_.draws.size();++batches_;writing_.Clear();
     }
     std::string Status(){

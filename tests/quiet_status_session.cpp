@@ -7,11 +7,11 @@
 #include <future>
 namespace standalone { extern std::string snapshotPrefix; }
 
-extern "C" __declspec(dllexport) bool QuietSession(const wchar_t* directory,void** exitImport,void** terminateImport,bool pairEnd){
+extern "C" __declspec(dllexport) bool QuietSession(const wchar_t* directory,void** exitImport,void** terminateImport,bool pairEnd,bool stall){
     using namespace standalone;
     std::promise<bool> ready;
     auto started=ready.get_future();
-    std::thread([folder=std::filesystem::path(directory),exitImport,terminateImport,pairEnd,ready=std::move(ready)]() mutable {
+    std::thread([folder=std::filesystem::path(directory),exitImport,terminateImport,pairEnd,stall,ready=std::move(ready)]() mutable {
         FILETIME created{},exited{},kernel{},user{};
         if(!GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel,&user)){ready.set_value(false);return;}
         const snapshots::Owner id{GetCurrentProcessId(),(std::uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime};
@@ -21,9 +21,10 @@ extern "C" __declspec(dllexport) bool QuietSession(const wchar_t* directory,void
         LiveStatusSchedule schedule(LiveStatusSchedule::ReadOption((folder/L"offline.ini").c_str()));
         status_writer::Requests<LiveStatusSample> writer;
         unsigned builds{};
+        std::atomic<bool> entered{};
         if(!writer.Start([&](const LiveStatusSample& sample){
-            // Put process exit inside the pending pair-end write deterministically.
-            while(!status_quit::requested.load())Sleep(1);
+            // The immediate-exit controls deliberately outlive the test timeout.
+            if(stall){entered=true;Sleep(30000);}
             if(!status_writer::SaveTerminal(named,canonical,BuildLiveStatus(sample)))throw std::runtime_error("status write");
             ++builds;
         },[]{},[]{})||!status_quit::Arm(exitImport,terminateImport)){ready.set_value(false);return;}
@@ -38,11 +39,18 @@ extern "C" __declspec(dllexport) bool QuietSession(const wchar_t* directory,void
         schedule.Paired();
         if(schedule.Due(true,false)) {ready.set_value(false);return;}
         if(pairEnd&&schedule.Due(true,true)){publish();schedule.Published(true);}
-        ready.set_value(true);
-        while(!status_quit::requested.load())Sleep(1);
+        if(stall){
+            const auto until=GetTickCount64()+20000;
+            while(!entered&&GetTickCount64()<until)Sleep(1);
+            ready.set_value(entered.load());
+            while(!status_quit::requested.load())Sleep(1);
+        }
+        // Ordinary collection exercises a completed session checkpoint.
+        // An immediate process exit cannot promise another disk write.
         if(schedule.NeedsFinal())publish();
         writer.Stop();
         std::ofstream(folder/L"completed.txt")<<builds;
+        if(!stall)ready.set_value(builds==1);
     }).detach();
     return started.get();
 }

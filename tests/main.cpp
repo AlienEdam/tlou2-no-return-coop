@@ -1373,6 +1373,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "combat_history_decisions.hpp"
 #include "standing_preparation.hpp"
 #include "camera_history.hpp"
+#include "recorder_windows.hpp"
 #include "trace_writing.hpp"
 #include "dog_presentation.hpp"
 int main(int argc,char** argv){
@@ -1389,6 +1390,10 @@ int main(int argc,char** argv){
     }
     if((argc==2||argc==3)&&std::string_view(argv[1])=="hit-receipts"){
         try{hit_receipt_tests::Run(argc==3?argv[2]:nullptr);return 0;}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+    }
+    if(argc==4&&std::string_view(argv[1])=="recorder-windows"){
+        try{recorder_windows_tests::Run(argv[3],argv[2]);return 0;}
         catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
     if(argc>=2&&std::string_view(argv[1])=="camera-history"){

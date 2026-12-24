@@ -9,6 +9,19 @@ import session_digest as collector
 
 
 def verify(executable, root):
+    for quit_mode, code in (("direct", 37), ("return", 37), ("self-success", 0), ("self-failure", 1)):
+        folder = root / ("stalled-" + quit_mode)
+        folder.mkdir()
+        (folder / "offline.ini").write_text("[NoReturnCoop]\nStatusReport=0\n")
+        with subprocess.Popen([executable, folder, "stalled", quit_mode],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            assert child.stdout.readline().strip() == b"writer entered"
+            # Time forwarding only after the sleeping writer is in flight.
+            child.stdin.write(b"q\n")
+            child.stdin.flush()
+            assert child.wait(timeout=3) == code, (quit_mode, child.returncode)
+        assert not (folder / "completed.txt").exists()
+        print(f"PASS r810 quiet status {quit_mode} forwards exit with a stalled writer")
     for pairing in ("paired", "still-connected"):
         for quit_mode in ("direct", "return", "self-success"):
             folder = root / (pairing + "-" + quit_mode)

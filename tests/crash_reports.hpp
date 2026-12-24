@@ -31,7 +31,10 @@ inline BOOL WINAPI CountClose(HINTERNET h){
     return WinHttpCloseHandle(h);
 }
 struct LiveFrames {
-    cr::Capture state{};
+    // Real channels live in shared memory. Keep the large private record
+    // books off the fixture's default Windows thread stack as well.
+    std::unique_ptr<cr::Capture> channelStorage=std::make_unique<cr::Capture>();
+    cr::Capture& state=*channelStorage;
     native_join::NetworkActivity activity;
     cr::UploadWindow gate{state,GetCurrentProcess(),{}};
     std::jthread heartbeat;
@@ -47,12 +50,14 @@ struct LiveFrames {
     }
 };
 inline void WindowCases(){
-    cr::Capture channel{};
+    auto channelStorage=std::make_unique<cr::Capture>();
+    auto& channel=*channelStorage;
     channel.allowed=true;
     cr::UploadWindow gate{channel,GetCurrentProcess(),{}};
     Require(!gate.Alive(),"no upload before menu and session evidence");
     native_join::NetworkActivity idle,unknown;
-    cr::Capture unverified{};
+    auto unverifiedStorage=std::make_unique<cr::Capture>();
+    auto& unverified=*unverifiedStorage;
     unverified.PublishWindow(1000,unknown,1000);
     Require(!unverified.WindowOpen(1000)&&idle.Initialize(+[]{}),"unknown service refuses, initialized service idle");
     channel.PublishWindow(1000,idle,1000);
@@ -90,7 +95,8 @@ inline void LobbyCases(){
 inline void InviteCases(const fs::path& folder,const fs::path& ini,cr::Snapshot snap){
     namespace nj=native_join;
     const auto root=folder/L"invite";
-    cr::Capture channel{};
+    auto channelStorage=std::make_unique<cr::Capture>();
+    auto& channel=*channelStorage;
     auto* saved=cr::capture.exchange(&channel);
     struct Restore {
         cr::Capture* original;
@@ -221,7 +227,8 @@ inline void Run(const fs::path& folder){
     Require(cr::Ask(ini)&&cr::Consent(ini,false)&&!cr::Ask(ini)&&!cr::Enabled(ini),"decline persists once");
     auto ring=std::make_unique<fx::Shared>();
     ring->events.Put({101,77,3,4,5,6,7,8,76561198012345678ULL,10,11,12,13,2,1,2});
-    cr::Capture state{};
+    auto stateStorage=std::make_unique<cr::Capture>();
+    auto& state=*stateStorage;
     state.birth=100;state.gameHash.fill('a');state.pluginHash.fill('b');state.role=2;state.runLive=true;state.sequence=5;
     struct Image {std::wstring path;std::uint64_t base;DWORD size,timestamp;};
     const std::array<Image,2> modules{{
@@ -255,7 +262,8 @@ inline void Run(const fs::path& folder){
             "invalid event offset used a handled PC");
         const auto crash=record.ExceptionCode;
         state.ready=1;
-        cr::Capture empty{};
+        auto emptyStorage=std::make_unique<cr::Capture>();
+        auto& empty=*emptyStorage;
         empty.ready=1;empty.birth=state.birth;
         Require(fault::NeedsLookup(0,&state,state.birth)&&fault::NeedsLookup(std::nullopt,&state,state.birth)&&
             !fault::NeedsLookup(crash,&state,state.birth)&&!fault::NeedsLookup(0,nullptr,state.birth)&&

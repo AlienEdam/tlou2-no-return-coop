@@ -19,6 +19,8 @@ inline LRESULT CALLBACK Queued(int code,WPARAM w,LPARAM l){
         const auto& m=*reinterpret_cast<const MSG*>(l);
         if(m.message==WM_QUIT||(m.message==WM_CLOSE&&m.hwnd==watched.load()))
             exit_observations::Message(m.message);
+        // WM_CLOSE can be cancelled. WM_QUIT is the queue's final notice.
+        if(m.message==WM_QUIT)Request();
     }
     return CallNextHookEx(nullptr,code,w,l);
 }

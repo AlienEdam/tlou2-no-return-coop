@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "worker_deadline.hpp"
 #include <windows.h>
 #include <intrin.h>
 #include <array>
@@ -359,7 +360,7 @@ struct Spool {
         const auto target=CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(target==INVALID_HANDLE_VALUE)return false;
         DWORD written{};
-        const bool ok=WriteFile(target,data.data(),static_cast<DWORD>(data.size()),&written,nullptr)&&written==data.size()&&FlushFileBuffers(target);
+        const bool ok=WriteFile(target,data.data(),static_cast<DWORD>(data.size()),&written,nullptr)&&written==data.size()&&(result_trace::Closing()||FlushFileBuffers(target));
         CloseHandle(target);return ok;
     }
     unsigned journalFlushes{}; // writer only, observed after drain
@@ -368,21 +369,23 @@ struct Spool {
         for(;;){
             Wake().acquire();
             while(Wake().try_acquire()){}
+            if(result_trace::Expired())return;
             motion_warning::Serve(prefix);
             if(beforeWrite&&!stop.stop_requested())beforeWrite();
             for(auto& job:jobs){
+                if(result_trace::Expired())return;
                 if(!job.ready.exchange(false))continue;
                 // The incident can arrive during a warning wake. Acquire the
                 // committed job before flushing, independent of wake counts.
-                const bool mapped=FlushViewOfFile(pages,0)!=0;
-                if(!FlushFileBuffers(file)||!mapped)++errors;
+                const bool mapped=result_trace::Closing()||FlushViewOfFile(pages,0)!=0;
+                if((!result_trace::Closing()&&!FlushFileBuffers(file))||!mapped)++errors;
                 else ++journalFlushes;
                 try{if(Write(job))++files;else ++errors;}catch(...){++errors;}
                 if(job.snapshot){job.snapshot.reset();--inFlight;}
                 if(beforeComplete)beforeComplete(job.order,journalFlushes);
                 ++completed;completed.notify_all();
             }
-            if(stop.stop_requested()&&completed==queued){
+            if(stop.stop_requested()&&(completed==queued||result_trace::Closing())){
                 motion_warning::Serve(prefix);
                 return;
             }
@@ -399,19 +402,19 @@ struct Writer {
             spool=std::make_shared<Spool>();
             spool->beforeComplete=beforeComplete;
             if(!spool->Open()){++errors;return;}
-            worker=std::jthread([this,beforeWrite](std::stop_token stop){spool->Serve(stop,beforeWrite);});
+            worker=std::jthread([held=spool,beforeWrite](std::stop_token stop){held->Serve(stop,beforeWrite);});
             activeSpool.store(spool);
         }catch(...){++errors;}
     }
     ~Writer(){
         if(!worker.joinable())return;
         activeSpool.store({});
-        while(spool->producers.load())std::this_thread::yield();
+        while(spool->producers.load()&&!result_trace::Expired())std::this_thread::yield();
         {
             motion_warning::Lock lock;
             if(lock.ok)motion_warning::Finish(true);
         }
-        worker.request_stop();spool->Wake().release();worker.join();
+        worker.request_stop();spool->Wake().release();result_trace::Finish(worker,"incident writer");
     }
     static void Drain(){
         const auto target=queued.load();
@@ -473,7 +476,7 @@ struct Deferred {
     }
 };
 inline void Observe(Context c,Stage stage,const void* data,unsigned n,unsigned field=0,Id where=0){
-    if(!c.life.actor||!data||!n||n>20||(stage!=Stage::Guard&&c.epoch!=lifeNumber.load()))return;
+    if(result_trace::Closing()||!c.life.actor||!data||!n||n>20||(stage!=Stage::Guard&&c.epoch!=lifeNumber.load()))return;
     Sample r{};r.epoch=c.epoch;r.actor=c.life.actor;r.seq=c.seq;r.field=field;r.where=where;r.count=n;
     r.stream=c.stream;r.start=c.start;
     std::memcpy(r.bits.data(),data,n*4);
