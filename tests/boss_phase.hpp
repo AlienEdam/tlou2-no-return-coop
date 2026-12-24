@@ -15,9 +15,9 @@ struct Fixture {
     bp::Attempt key{11,12,6,9,bp::Split.room};
     bp::Bodies bodies{{1,16786},{2,20350},0,1};
     unsigned factor{2};
-    Id now{1};
+    Id now{1},departed{};
     unsigned Event(Step step,std::initializer_list<Id> args={}){
-        return gate.Event(key,bodies,factor,step,{args.begin(),args.size()},++now);
+        return gate.Event(key,bodies,factor,step,{args.begin(),args.size()},++now,departed);
     }
     void Main(bool verify=true){
         const Id scaled=1040*factor;
@@ -32,8 +32,20 @@ struct Fixture {
     void Listen(){Event(Step::Listener,{Sid("wait-enable")});}
     void Release(){Event(Step::Released,{Sid("setup-split")});}
     void Setup(){Main();Carried();Listen();Release();}
+    void Leave(){
+        departed=key.ticket;key={0,0,0,departed+1,key.room};factor=1;
+    }
+    unsigned Compare(float main,float other,Id state,Id listener,float maximum=0,float second=0){
+        const std::initializer_list<Id> args{Bits(main),Bits(other),state,listener};
+        const auto result=Event(Step::Poll,args);
+        if(result!=bp::ReadHealth)return result;
+        const bool read=key.room==bp::Split.room?
+            Event(Step::LiveHealth,{Bits(maximum),Bits(main),Bits(second),Bits(other)})!=0:
+            Event(Step::LiveHealth,{Bits(maximum),Bits(main)})!=0;
+        return read?Event(Step::Compare,args):0;
+    }
     unsigned Poll(float main,float other,Id listener=Sid("wait-enable")){
-        return Event(Step::Compare,{Bits(main),Bits(other),Sid("setup-split"),listener});
+        return Compare(main,other,Sid("setup-split"),listener);
     }
     bool Split(float main,float other,bool alive=true){
         if(!alive)return false;
@@ -169,5 +181,119 @@ inline void Garage(){
     }
     std::puts("PASS r806 Courthouse opening, two scaled thresholds, phase order and one clamp per phase at factors 1-8");
 }
-inline void Run(){Matrix();Lifetimes();Observations();Garage();}
+inline void MissedReadings(){
+    for(bool guest:{false,true})for(unsigned f:{2u,8u}){
+        for(unsigned lost=0;lost<5;++lost){
+            Fixture x;x.factor=f;
+            if(guest)x.bodies={{3,9234},{4,12484},0,1};
+            const auto lives=x.bodies;
+            const float m=1040.f*f,c=700.f*f;
+            x.Main(false);
+            if(lost==0)x.bodies.main={};
+            x.Event(Step::MainRead,{1040*f,1040*f,Bits(lost==1?0.f:m),Bits(m)});
+            x.bodies=lives;x.Carried(false);
+            if(lost==2)x.bodies.carried={};
+            x.Event(Step::CarriedRead,{700*f,700*f,Bits(c),Bits(c)});
+            x.bodies=lives;
+            if(lost==3)x.bodies.carried={};
+            x.Listen();x.bodies=lives;
+            auto poll=[&](float hp,float maxMain,float maxCarried){
+                return x.Compare(hp,c,Sid("setup-split"),Sid("wait-enable"),maxMain,maxCarried);
+            };
+            Check(!poll(400.f*f-1,0,0),"pending health cannot open early");
+            if(lost==4)x.bodies.main={};
+            x.Release();x.bodies=lives;
+            if(lost<=2){
+                for(unsigned i=0;i<64;++i)Check(!poll(400.f*f-1,m-1,c-1),"no timeout on a wrong maximum");
+                Check(!x.gate.Current().claimed,"a rejected poll cannot dispatch");
+            }
+            Check(poll(m,m,c)==f,"the repeating action repairs a single missing observation");
+            Check(!x.Split(400.f*f,c),"equality still waits");
+            unsigned splits{};
+            for(unsigned i=0;i<64;++i)splits+=x.Split(400.f*f-1,c);
+            Check(splits==1&&x.gate.Current().claimed==1,"one split in 64 checks after a missed read");
+            Check(x.gate.Current().main.recovered==(lost<2)&&x.gate.Current().carried.recovered==(lost==2),
+                  "only the missed health proof was recovered");
+        }
+        Fixture late;late.factor=f;late.Main(false);late.Carried(false);late.Listen();late.Release();
+        const float m=1040.f*f,c=700.f*f;
+        auto live=[&](float hp,float carried){
+            return late.Compare(hp,carried,Sid("setup-split"),Sid("wait-enable"),m,c);
+        };
+        Check(!live(NAN,0)&&!live(m+1,c+1)&&!live(0,-1),"invalid current HP cannot prove a setter");
+        Check(live(m,60.f*f-1)==f&&late.Event(Step::Claim),"damage before the first valid poll does not require healing");
+        Fixture changed;changed.factor=f;changed.Main();changed.Carried(false);changed.Listen();changed.Release();
+        Check(changed.Event(Step::Poll,{Bits(m),Bits(c),Sid("setup-split"),Sid("wait-enable")})==bp::ReadHealth,
+              "request a fresh maximum");
+        ++changed.bodies.main.generation;
+        Check(!changed.Event(Step::LiveHealth,{Bits(m),Bits(m),Bits(c),Bits(c)})&&!changed.Split(m,1),
+              "replacement between poll and readback cannot verify old health");
+    }
+    std::puts("PASS r806 missed setup readings on both seats, 64 blocked checks, strict equality and one split in 64 checks");
+}
+inline void Departures(){
+    unsigned cases{};
+    for(bool guest:{false,true})for(unsigned f:{2u,8u}){
+        Fixture x;x.factor=f;
+        if(guest)x.bodies={{3,9234},{4,12484},0,1};
+        x.Setup();
+        Check(x.Poll(1040.f*f,700.f*f)==f,"verified opening before departure");
+        x.Leave();
+        const auto saved=x.bodies;x.bodies.carried={};
+        Check(!x.Split(1040.f*f,0),"missing body after departure");
+        x.bodies=saved;
+        Check(!x.Split(400.f*f,700.f*f),"local crossing still uses strict comparison");
+        unsigned splits{};
+        for(unsigned i=0;i<64;++i)splits+=x.Split(400.f*f-1,700.f*f);
+        Check(splits==1&&x.gate.Current().factor==f&&x.gate.Current().local,"local decision survives loss exactly once");
+        ++cases;
+        for(bool between:{false,true}){
+            Fixture g;g.factor=f;g.key.room=bp::Garage.room;g.bodies.carried={};
+            if(guest)g.bodies.main={3,9234};
+            const Id maximum=1450*f;
+            const float m=float(maximum),two=m*.667f,three=m*.334f;
+            Check(g.Event(Step::Total,{4,1450,1450})==f&&g.Event(Step::Main,{4,maximum,maximum})==1,"court setup");
+            const auto life=g.bodies.main;
+            g.bodies.main={};
+            g.Event(Step::MainRead,{maximum,maximum,Bits(m),Bits(m)});
+            g.Event(Step::Thresholds,{Bits(two),Bits(three)});g.Event(Step::Released,{Sid("phase-one")});
+            g.bodies.main=life;
+            auto poll=[&](float hp,float threshold,unsigned n){
+                return g.Compare(hp,threshold,n==1?Sid("phase-one"):Sid("phase-two"),n,m);
+            };
+            Check(poll(m,two,1)==f&&g.gate.Current().main.recovered,"court live setup readback");
+            if(!between)g.Leave();
+            Check(!poll(three,three,2),"local court phases cannot skip the first clamp");
+            Check(poll(two,two,1)==f&&g.Event(Step::Claim)&&!poll(two,two,1),"one first clamp at equality");
+            if(between)g.Leave();
+            Check(poll(three,three,2)==f&&g.Event(Step::Claim)&&!poll(three,three,2)&&
+                  g.gate.Current().claimed==3&&g.gate.Current().local,"departure between clamps preserves phase order");
+            if(!between)++cases;
+        }
+    }
+    Check(cases==8,"two seats, two factors and two rooms");
+    Fixture pending;pending.Main();pending.Carried(false);pending.Listen();pending.Release();pending.Leave();
+    Check(!pending.Split(799,1400),"unverified fight is not carried over");
+    Fixture gap;gap.Setup();gap.Leave();gap.departed=0;
+    Check(!gap.Split(799,1400),"an unbound key alone is not a confirmed departure");
+    Fixture later;later.Setup();later.Leave();++later.departed;
+    Check(!later.Split(799,1400),"a later attempt cannot reuse the old ticket");
+    for(unsigned change=0;change<4;++change){
+        Fixture a;a.Setup();a.Leave();
+        Check(a.Poll(799,1400)==2,"local dispatch ready");
+        if(change==0)++a.bodies.main.generation;
+        if(change==1)++a.bodies.carried.generation;
+        if(change==2||change==3){a.key={11,change==2?12u:23u,7,11,bp::Split.room};a.departed=0;a.factor=8;}
+        Check(!a.Event(Step::Claim)&&!a.Split(799,1400)&&!a.gate.Current().claimed&&
+              !a.gate.Current().factor,"no local decision or factor transfers to a replacement or a new pairing");
+        if(change>=2){a.Setup();Check(a.Split(8320,479),"fresh setup can choose a new factor");}
+    }
+    Fixture retained;retained.Setup();++retained.bodies.main.generation;
+    const auto passenger=retained.bodies.carried;retained.bodies.carried={};retained.Main();
+    retained.bodies.carried=passenger;
+    Check(!retained.Event(Step::Carried,{4,Bits(1400),Bits(119)})&&!retained.Split(2080,119),
+          "a briefly unseen surviving passenger is not multiplied or released twice");
+    std::puts("PASS r806 eight departures, four between clamps, local life checks, new attempts and replacement isolation");
+}
+inline void Run(){Matrix();Lifetimes();Observations();Garage();MissedReadings();Departures();}
 }

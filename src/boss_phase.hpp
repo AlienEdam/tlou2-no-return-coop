@@ -20,8 +20,10 @@ inline constexpr Definition Split{Sid("t2r-ratking-fight"),Sid("npc-ratking-bloa
 inline constexpr Definition Garage{Sid("t2r-courthouse-carpark"),Sid("npc-infected-bloater-king-carpark-1"),0,"courthouse"};
 enum class Step : unsigned {
     Total,Main,Carried,MainRead,CarriedRead,Listener,Thresholds,Released,
-    Compare,Claim,Sent,Received,Protected,Entered,Restored,Clamped
+    Compare,Claim,Sent,Received,Protected,Entered,Restored,Clamped,Poll,LiveHealth
 };
+// Only Poll may request a readback. Compare always returns zero or a factor.
+inline constexpr unsigned ReadHealth=9;
 struct Attempt {
     Id host{},guest{},start{},ticket{},room{};
     bool operator==(const Attempt&)const=default;
@@ -40,7 +42,7 @@ struct Health {
     Life life{};
     Id maximum{},current{};
     float observedMax{},observedHp{};
-    bool verified{};
+    bool verified{},recovered{};
 };
 struct Sample {
     Id tick{},state{},listener{};
@@ -58,6 +60,7 @@ struct Record {
     unsigned factor{},changes{},blocked{},claimed{};
     Health main{},carried{};
     Id listener{},released{};
+    bool local{},needsSetup{};
     float second{},third{};
     Sample firstBlocked{},last{};
     const char* reason{"waiting for setup"};
@@ -81,12 +84,13 @@ class Gate {
     void Bind(Attempt key,Bodies b){
         if(key!=r_.key){Clear();r_.key=key;}
         if((first_&&b.main&&first_!=b.main)||(second_&&b.carried&&second_!=b.carried)){
-            // The multiplier belongs to the attempt. No setup, listener,
-            // release or unconsumed decision transfers to a replacement.
-            const auto factor=r_.factor,changes=r_.changes;
+            // Wait for fresh setup on a replacement even if the settings
+            // lease has expired. Its setup chooses its own multiplier.
+            const auto changes=r_.changes;
+            const bool scaled=r_.factor>1||r_.needsSetup;
             const auto carried=r_.carried.verified?r_.carried:priorCarried_;
-            Clear();r_.key=key;r_.factor=factor;r_.changes=changes+1;
-            if(carried.verified&&carried.life==b.carried)priorCarried_=carried;
+            Clear();r_.key=key;r_.needsSetup=scaled;r_.changes=changes+1;
+            if(carried.verified&&(!b.carried||carried.life==b.carried))priorCarried_=carried;
         }
         if(b.main)first_=b.main;
         if(b.carried)second_=b.carried;
@@ -98,6 +102,15 @@ class Gate {
         h.observedMax=maximum;h.observedHp=hp;
         h.verified=maximum==float(h.maximum)&&hp==float(h.current);
     }
+    static void Recover(Health& h,Id maximum,Id current){
+        if(h.verified)return;
+        const float observed=Real(maximum),hp=Real(current);
+        if(!Valid(observed)||!Valid(hp))return;
+        h.observedMax=observed;h.observedHp=hp;
+        // Damage may have landed since the setter. A missing body's zero
+        // cannot establish that its scaled health was ever present.
+        h.recovered=h.verified=observed==float(h.maximum)&&hp>0&&hp<=float(h.current);
+    }
     unsigned Block(const char* why){
         if(!r_.blocked++)r_.firstBlocked=r_.last;
         r_.reason=why;pending_=0;return 0;
@@ -108,22 +121,36 @@ public:
     const Record& Latest()const{return r_.key.room?r_:previous_;}
     // Args exclude the command, room and step. Only a setup action can
     // latch a factor. A poll during loading cannot choose the fight's scale.
-    unsigned Event(Attempt key,Bodies b,unsigned setting,Step step,std::span<const Id> a,Id now){
+    unsigned Event(Attempt key,Bodies b,unsigned setting,Step step,std::span<const Id> a,Id now,Id departed=0){
         const bool split=key.room==Split.room;
         if(!split&&key.room!=Garage.room)return 0;
         const bool setup=step==Step::Total||step==Step::Main||step==Step::Carried;
-        if(step==Step::Claim&&pending_&&r_.key!=key)return Block("attempt changed before dispatch");
         if(!key){
-            // An unbound observation cannot authorize a scaled transition
-            // or destroy the previous generation's evidence during a gap.
-            const bool scaled=r_.key.room==key.room&&r_.factor>1;
-            if(setup)return step==Step::Carried?0:1;
-            return !scaled&&setting==1&&(step==Step::Compare||step==Step::Claim);
+            const bool scaled=r_.key.room==key.room&&(r_.factor>1||r_.needsSetup);
+            if(!scaled){
+                if(step==Step::Claim&&pending_&&r_.key.room!=key.room)return Block("room changed before dispatch");
+                if(setup)return step==Step::Carried?0:1;
+                return setting==1&&(step==Step::Poll||step==Step::Compare||step==Step::Claim);
+            }
+            // Only the completed unpair of this very attempt may keep the
+            // local fight. A gap in the settings or a new join is not proof.
+            // The total is a multiplier, unlike the two skippable setters.
+            if(step==Step::Total)return departed&&departed==r_.key.ticket&&
+                r_.main.verified&&b.main==r_.main.life?r_.factor:1;
+            if(!departed||departed!=r_.key.ticket)return Block("unconfirmed departure");
+            key=r_.key;
         }
+        if(step==Step::Claim&&pending_&&r_.key!=key)return Block("attempt changed before dispatch");
         Bind(key,b);
+        if(departed){
+            if(setup)return 0;
+            if(!r_.main.verified||(split&&!r_.carried.verified))return Block("unverified local fight");
+            r_.local=true;
+        }
         if(setup){
             if(a.size()!=3)return 0;
             if(!r_.factor)r_.factor=a[0]==4&&setting>=1&&setting<=8?setting:1;
+            r_.needsSetup=false;
             const unsigned f=r_.factor;
             if(step==Step::Total){
                 if(a[1]&&a[1]<=0x7fffffffU/f)total_=a[1]*f;
@@ -159,17 +186,35 @@ public:
             }
             return 0;
         }
-        const bool same=b.main&&b.main==first_&&(!split||(b.carried&&b.carried==second_&&b.main.slot!=b.carried.slot));
-        const bool stock=(r_.factor?r_.factor:setting)==1;
-        if(step==Step::Listener&&split&&same&&a.size()==1&&
+        // The one-shot actions record what the script did even if a lookup
+        // missed a previously bound body. Bind retires these observations on
+        // any change. Both live identities are mandatory at poll and claim.
+        const bool bound=first_&&(!split||(second_&&first_.slot!=second_.slot));
+        const bool same=bound&&b.main==first_&&(!split||b.carried==second_);
+        const bool stock=!r_.needsSetup&&(r_.factor?r_.factor:setting)==1;
+        if(step==Step::Listener&&split&&bound&&a.size()==1&&
            (a[0]==Sid("wait-enable")||a[0]==Sid("check-split")))r_.listener=a[0];
-        if(step==Step::Thresholds&&!split&&same&&a.size()==2){
+        if(step==Step::Thresholds&&!split&&bound&&a.size()==2){
             const float two=Real(a[0]),three=Real(a[1]);
             if(Valid(two)&&Valid(three)&&three>0&&two>three&&two<float(r_.main.maximum)){
                 r_.second=two;r_.third=three;
             }
         }
-        if(step==Step::Released&&same&&a.size()==1&&a[0]==(split?Sid("setup-split"):Sid("phase-one")))r_.released=now;
+        if(step==Step::Released&&bound&&a.size()==1&&a[0]==(split?Sid("setup-split"):Sid("phase-one")))r_.released=now;
+        if(step==Step::Poll||step==Step::LiveHealth){
+            const bool pending=same&&r_.factor>1&&r_.main.life==b.main&&r_.main.maximum&&
+                (!split||(r_.carried.life==b.carried&&r_.carried.maximum))&&
+                (!r_.main.verified||(split&&!r_.carried.verified));
+            pending_=0;
+            if(step==Step::LiveHealth){
+                if(!pending||a.size()!=(split?4u:2u))return 0;
+                Recover(r_.main,a[0],a[1]);
+                if(split)Recover(r_.carried,a[2],a[3]);
+                return 1;
+            }
+            if(pending&&a.size()==4)return ReadHealth;
+            step=Step::Compare;
+        }
         if(step==Step::Claim){
             if(!pending_||(!stock&&!same))return Block("changed before dispatch");
             const unsigned index=pending_-1;pending_=0;
@@ -213,7 +258,7 @@ inline void Write(std::ostream& out,const Record& r){
     if(!r.key.room){out<<"null";return;}
     auto hp=[&](const Health& h){
         out<<"{\"generation\":"<<h.life.generation<<",\"expected\":["<<h.maximum<<','<<h.current
-           <<"],\"readback\":["<<h.observedMax<<','<<h.observedHp<<"],\"verified\":"<<h.verified<<'}';
+           <<"],\"readback\":["<<h.observedMax<<','<<h.observedHp<<"],\"verified\":"<<h.verified<<",\"recovered\":"<<h.recovered<<'}';
     };
     auto sample=[&](const Sample& s){
         if(!s.tick){out<<"null";return;}
@@ -222,7 +267,7 @@ inline void Write(std::ostream& out,const Record& r){
     };
     out<<"{\"room\":\""<<(r.key.room==Split.room?Split.name:Garage.name)<<"\",\"hostBoot\":"<<r.key.host
        <<",\"guestBoot\":"<<r.key.guest<<",\"start\":"<<r.key.start<<",\"attempt\":"<<r.key.ticket
-       <<",\"factor\":"<<r.factor<<",\"claimed\":"<<r.claimed<<",\"replacements\":"<<r.changes<<",\"blocked\":"<<r.blocked
+       <<",\"factor\":"<<r.factor<<",\"local\":"<<r.local<<",\"claimed\":"<<r.claimed<<",\"replacements\":"<<r.changes<<",\"blocked\":"<<r.blocked
        <<",\"reason\":\""<<r.reason<<"\",\"listener\":"<<r.listener<<",\"released\":"<<r.released<<",\"main\":";
     hp(r.main);out<<",\"carried\":";hp(r.carried);
     out<<",\"thresholds\":["<<r.second<<','<<r.third<<"],\"firstBlocked\":";sample(r.firstBlocked);

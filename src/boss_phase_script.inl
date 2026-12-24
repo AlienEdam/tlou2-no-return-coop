@@ -21,6 +21,22 @@ inline void PhaseScript(Code c,const Route& route,unsigned count){
         c.Call(Sid("get-object-max-health"),40,{who});c.Call(Sid("get-object-health"),41,{who});
         event(step,46,{maximum,hp,40,41});
     };
+    auto compare=[&](unsigned denied){
+        // Reuse the two stock operands. Only a pending setter on these same
+        // lives needs another maximum read. Never replay a health write.
+        event(Step::Poll,31,{0,1,36,35});
+        c.Op(U16,32,boss_phase::ReadHealth);c.Op(Equal,32,31,32);
+        auto done=c.JumpTo(IfNot,32);
+        c.Sym(39,def.main);c.Call(Sid("get-object-max-health"),40,{39});
+        if(garage)event(Step::LiveHealth,32,{40,0});
+        else{
+            c.Sym(39,def.carried);c.Call(Sid("get-object-max-health"),41,{39});
+            event(Step::LiveHealth,32,{40,0,41,1});
+        }
+        c.JumpTo(IfNot,32,denied);
+        event(Step::Compare,31,{0,1,36,35});
+        c.Here(done);c.JumpTo(IfNot,31,denied);
+    };
     auto observe=[&](Step step,unsigned phase=0){
         state();c.Sym(39,def.main);c.Call(Sid("get-object-health"),33,{39});
         if(garage){
@@ -76,8 +92,7 @@ inline void PhaseScript(Code c,const Route& route,unsigned count){
     case Edit::Split:{
         // r0 and r1 still hold the two fresh readings. Denial goes to the
         // original false return before FAdd, FLessThan or any side effect.
-        auto sum=c.Redirect(13);state();listener();event(Step::Compare,31,{0,1,36,35});
-        c.JumpTo(IfNot,31,36);c.Resume(13,sum);
+        auto sum=c.Redirect(13);state();listener();compare(36);c.Resume(13,sum);
         auto test=c.Redirect(15);c.Op(26,31,31);c.Op(7,1,1,31);c.Resume(15,test);
         auto send=c.Redirect(17);event(Step::Claim,32);c.JumpTo(IfNot,32,36);c.Resume(17,send);
         auto protect=c.Redirect(21);event(Step::Sent,46);c.Resume(21,protect);
@@ -87,7 +102,7 @@ inline void PhaseScript(Code c,const Route& route,unsigned count){
         for(unsigned i=0;i<2;++i){
             const unsigned pc=i?66:18;
             auto test=c.Redirect(pc);state();c.Op(U16,35,i+1);
-            event(Step::Compare,31,{0,1,36,35});c.JumpTo(IfNot,31,96);c.Resume(pc,test);
+            compare(96);c.Resume(pc,test);
             auto clamp=c.Redirect(pc+2);event(Step::Claim,32);c.JumpTo(IfNot,32,96);c.Resume(pc+2,clamp);
             auto done=c.Redirect(pc+29);observe(Step::Clamped,i+1);c.body.push_back(done);
         }

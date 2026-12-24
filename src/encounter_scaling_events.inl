@@ -79,7 +79,7 @@ boss_phase::Life PhaseBody(std::uint64_t id,int& mode){
 unsigned PhaseEvent(std::span<const std::uint64_t> a,std::uint64_t now){
     namespace es=encounter_scaling;
     using Step=boss_phase::Step;
-    if(a.size()<3||a[2]>static_cast<unsigned>(Step::Clamped))return 0;
+    if(a.size()<3||a[2]>static_cast<unsigned>(Step::LiveHealth))return 0;
     const auto step=static_cast<Step>(a[2]);
     const auto& def=a[1]==boss_phase::Split.room?boss_phase::Split:boss_phase::Garage;
     if(a[1]!=def.room)return 0;
@@ -87,15 +87,23 @@ unsigned PhaseEvent(std::span<const std::uint64_t> a,std::uint64_t now){
     if(setup&&a.size()==6&&a[3]==4)es::ObserveMode(enemies::scopeVersion.load(),4);
     auto [key,setting]=es::effective.Phase(def.room,now);
     boss_phase::Bodies bodies{};
-    if(key&&!nj::practiceProfile){
+    std::uint64_t departed{};
+    if(!nj::practiceProfile){
         bodies.main=PhaseBody(def.main,bodies.mode);
         if(def.carried)bodies.carried=PhaseBody(def.carried,bodies.otherMode);
         std::lock_guard guard(nj::shared.mutex);
-        if(key.ticket!=nj::shared.flow.Attempt()||nj::shared.leavePending||nj::shared.resetPending)key.ticket=0;
+        const auto& flow=nj::shared.flow;
+        const bool pending=nj::shared.leavePending||nj::shared.resetPending;
+        // Flow::End advances the ticket once. A new join advances it again.
+        // The network worker may already have replaced both session boots.
+        if(!pending&&!flow.Paired()&&flow.EndedStage()==nj::Stage::Joined&&
+           (flow.State()==nj::Stage::Solo||flow.State()==nj::Stage::Failed)&&flow.Attempt())
+            departed=flow.Attempt()-1;
+        if(pending||!flow.Paired()||key.ticket!=flow.Attempt())key.ticket=0;
     }else key.ticket=0;
     std::lock_guard g(es::bossLock);
     const auto prior=es::phases.Current().key;
-    const auto result=es::phases.Event(key,bodies,setting,step,a.subspan(3),now);
+    const auto result=es::phases.Event(key,bodies,setting,step,a.subspan(3),now,departed);
     if(key&&setup){
         // Later detached health and damage-sharing edits consume this same
         // choice even if the network lease expires after the opening.
