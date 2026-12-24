@@ -1,6 +1,6 @@
 #pragma once
 #include "flashlight.hpp"
-#include "r263_flashlight.hpp"
+#include "flashlight_projection.hpp"
 
 namespace r264_flashlight_tests {
 namespace light=standalone::partner_flashlight;

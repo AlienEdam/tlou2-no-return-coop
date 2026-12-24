@@ -1,6 +1,6 @@
 #pragma once
 #include "dodge_inputs.hpp"
-#include "r98_dodge_targets.hpp"
+#include "dodge_targets_authored.hpp"
 
 namespace shipyard_dodge_input_tests {
 using namespace dodge_input_tests;

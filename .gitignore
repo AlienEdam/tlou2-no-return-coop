@@ -21,3 +21,6 @@ private-evidence/
 *.log
 *.jsonl
 *.dmp
+
+# private working notes
+handoffs/

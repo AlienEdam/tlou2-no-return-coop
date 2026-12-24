@@ -2,8 +2,20 @@
 
 An unofficial plugin that lets two PCs play one **No Return** run of *The Last of Us Part II Remastered* together, each on their own screen. P1 hosts the run and the enemies; P2 joins with their own character over a direct internet connection, LAN or a private VPN.
 
-**Status:** experimental. Joining, movement, player animation, infected fights, revives and shared encounter results work; problems are listed in [docs/STATUS.md](docs/STATUS.md). Human enemies are not covered yet.
+**Status:** experimental. Infected encounters are in a great state and human encounters in a good state; dogs aren't replicated yet. Bloaters, the Infected Infestation and the Rattler's Captain are tested; other bosses aren't yet. Details and open problems: [docs/STATUS.md](docs/STATUS.md).
 **Game version:** PC 1.6.10721.105 only. You need your own copy of the game.
+
+## Features
+
+- **One run, two characters.** Standard or Custom runs; the guest picks their own character and outfit and shares the host's seed, difficulty, custom options, encounter board and hideout.
+- **See your partner.** Movement, animations, weapon switches, flashlight, inventory and footsteps, with the game's own animations and sounds.
+- **Fight together.** Infected and human encounters with guns, melee and throwables. Dodges, grabs, stuns, finishers and kills show on both screens with the game's blood and wound effects.
+- **Encounter scaling.** Encounters raise their enemy limits for two players, using the host's settings.
+- **Down and revive.** 30 seconds to revive your partner, then 20, then 10; the windows reset every encounter.
+- **Partner grab rescue.** Break an infected's grab on your partner with melee, like your AI companion does.
+- **Hostage grabs.** Your partner sees your hostage and can shoot it; a knee shot from one player can set up a grab for the other.
+- **Holdout, marking and shared pickups.** Holdout waves work in co-op, both players hear the marking callout, and a picked-up item disappears for both and goes to the player who took it.
+- **Co-op scoreboard and shared world.** The encounter results show both players' stats; doors and breaking glass match on both PCs.
 
 ## Play
 

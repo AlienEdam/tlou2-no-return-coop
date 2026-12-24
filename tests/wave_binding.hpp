@@ -142,7 +142,7 @@ struct Fixture {
     }
 };
 
-#include "r69_spawn_claims.hpp"
+#include "spawn_claims_wave.hpp"
 
 inline void Endpoint(bool guest,unsigned port,bool checkClaims=false){
     WSADATA ws{};Check(!WSAStartup(MAKEWORD(2,2),&ws),"binding WinSock");

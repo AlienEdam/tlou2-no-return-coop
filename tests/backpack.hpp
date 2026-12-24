@@ -1,5 +1,5 @@
 #pragma once
-#include "r264_inventory.hpp"
+#include "inventory_pose.hpp"
 namespace r267_backpack_tests {
 namespace bag=standalone::partner_backpack;
 namespace inv=standalone::partner_hideout;

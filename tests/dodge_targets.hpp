@@ -1,5 +1,5 @@
 #pragma once
-#include "r98_dodge_targets.hpp"
+#include "dodge_targets_authored.hpp"
 
 namespace r108_dodge_targets {
 using namespace contextual_dodge_motion_tests;
