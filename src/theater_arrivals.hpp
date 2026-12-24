@@ -48,7 +48,8 @@ struct Ticket {
     bool operator==(const Ticket&)const=default;
 };
 enum class Witness {Missing,Live,Terminal};
-enum Choice : unsigned {Skip,Construct,Wait};
+// Next asks the script for this original's following copy. Spend stays in C++.
+enum Choice : unsigned {Skip,Construct,Wait,Next,Spend};
 struct Proof {
     unsigned ordinal{},free{};
     Witness peer{};
@@ -175,10 +176,14 @@ struct State : Peer {
     Paths path{};
     // A guest's promise to copy this track survives its request to stop.
     std::array<bool,2> promised{};
-    unsigned successes{},extras{},reserved{},capped{},refused{},timeouts{};
+    unsigned successes{},extras{},reserved{},capped{},refused{},timeouts{},spent{},abandoned{};
     Plan local{};
     std::array<Ticket,3> armed{};
-    std::array<Id,2> waitAt{};
+    // One unanswered request per threshold. Only polled time counts toward
+    // giving up, so a paused script does not lose its place on return.
+    struct Pause {Request request{};Id since{},last{},polled{};bool expired{};};
+    std::array<Pause,2> waits{};
+    static constexpr Id FollowMs=8000,PatienceMs=2500;
     std::array<Receipt,MaxRows> records{};
     unsigned recorded{};
     bool Ready(unsigned phase,Id now)const{
@@ -200,6 +205,39 @@ struct State : Peer {
         }
         return false;
     }
+    Choice Hold(Request r,Id now){
+        const unsigned t=r.phase-1;
+        const auto fallback=r.copy?Skip:Construct;
+        auto& w=waits[t];
+        if(!w.since||w.request!=r||now<w.last)w={r,now,now,0,false};
+        w.polled+=(std::min)(now-w.last,Id{34});w.last=now;
+        if(now-w.since<PatienceMs)return Wait;
+        if(path[t]!=Path::Stock){++timeouts;Stop(r);}
+        if(!Following(t)||(!committed.Find(r)&&Final(t)))return fallback;
+        // After one full wait, any further silent request gets a short one.
+        if(!w.expired&&w.polled<(abandoned?PatienceMs:FollowMs))return Wait;
+        if(!w.expired){w.expired=true;++abandoned;}
+        // Give up this body only. Every other announced copy keeps its turn.
+        if(committed.Find(r))return r.copy?Spend:Construct;
+        // No list at all. The host stopped adding copies long ago, and later
+        // numbers cannot be inferred, so release the later thresholds too.
+        for(unsigned i=t;i<promised.size();++i)promised[i]=false;
+        return fallback;
+    }
+    // A committed copy without a body still owns its number. Use it up, or
+    // the next original from this source would wait for it forever.
+    template<class Use> Choice SpendCopy(Request r,Id now,Use use){
+        const auto* decision=committed.Find(r);
+        if(!decision||!use(*decision)){
+            const auto again=Hold(r,now);
+            return again==Spend?Skip:again;
+        }
+        const auto row=*decision;const unsigned t=r.phase-1;
+        waits[t]={};++spent;
+        if(!local.Push(row)||r.copy>=row.extras)return Skip;
+        ++r.copy;
+        return !Final(t)||committed.Find(r)?Next:Skip;
+    }
     Choice Prepare(Id token,Request r,Proof p,Id now){
         const auto fallback=r.copy?Skip:Construct;
         if(!r.Valid()||!token||token!=scope)return fallback;
@@ -213,13 +251,7 @@ struct State : Peer {
         // adding rows. It says nothing about rows already on their way.
         const bool follow=Following(t)&&(decision||!Final(t));
         if(path[t]==Path::Stock&&!follow)return fallback;
-        auto& waiting=waitAt[t];
-        auto wait=[&]{
-            if(!waiting)waiting=now;
-            if(now>=waiting&&now-waiting<2500)return Wait;
-            if(path[t]!=Path::Stock){++timeouts;Stop(r);}
-            return follow?Wait:fallback;
-        };
+        auto wait=[&]{return Hold(r,now);};
         if(!host&&!decision&&(follow||path[t]==Path::Committed))return wait();
         if(!follow&&!Ready(r.phase,now)){Stop(r);return fallback;}
         unsigned used{};
@@ -231,8 +263,12 @@ struct State : Peer {
             if(!decision||decision->ordinal>p.ordinal)return wait();
             if(decision->ordinal!=p.ordinal||decision->id!=row.id){Stop(r);return fallback;}
             row=*decision;
-            if(r.copy&&p.peer==Witness::Terminal){Stop(r);return Skip;}
-            if(r.copy&&p.peer!=Witness::Live)return wait();
+            if(r.copy){
+                if(p.peer==Witness::Terminal)return Spend;
+                // Free slots read as zero until all four opening infected
+                // are matched. That can be a frame away, so it is a wait too.
+                if(p.peer!=Witness::Live||p.existing||p.free<=Originals-successes)return wait();
+            }
         }else if(r.copy){
             auto parent=r;parent.copy=0;
             const auto* original=local.Find(parent);
@@ -241,7 +277,7 @@ struct State : Peer {
         }
         if(r.copy&&(p.existing||p.free<=Originals-successes)){Stop(r);return Skip;}
         if(p.ordinal>=MaxRows){Stop(r);return fallback;}
-        waiting=0;armed[i]={token,row};return Construct;
+        waits[t]={};armed[i]={token,row};return Construct;
     }
     bool Allowed(Ticket ticket,Proof p,Id now)const{
         const auto& r=ticket.row.request;
@@ -316,6 +352,9 @@ class Channel {
     MotionSnapshot<Peer> incoming_;
     Paths advertised_{};
     unsigned advertisedPending_{};
+    // The complete host list survives a change of enemy scope. A guest
+    // which already holds part of it can only accept the same list or more.
+    Plan sealed_{};
     MotionSnapshot<Report> outgoing_;
     Report local_{};
     std::atomic_flag editing_{};
@@ -422,7 +461,7 @@ public:
         const bool same=s.room==room&&s.host==host&&s.attempt==attempt;
         if(!same){
             s={};s.room=room;s.scope=scope;s.host=host;s.factor=factor;s.attempt=attempt;
-            advertised_={};advertisedPending_=0;
+            advertised_={};advertisedPending_=0;sealed_={};
         }else if(s.scope!=scope){
             if(advertised_!=Paths{}||s.peer!=Paths{})s.closed=true;
             s.scope=scope;
@@ -464,7 +503,9 @@ public:
         // passed its final check before that publication must already have
         // published its ticket. Retry a racing VM edit on the next pass.
         if(stamp!=outgoing_.stamp.load())return;
-        const bool own=s.host&&view.key==Key(s)&&view.state.room==s.room&&view.state.scope==s.scope;
+        const bool same=s.host&&view.key==Key(s)&&view.state.room==s.room&&view.state.attempt==s.attempt;
+        if(same&&view.state.local.count>sealed_.count)sealed_=view.state.local;
+        const bool own=same&&view.state.scope==s.scope;
         unsigned pending{};
         if(own)for(const auto& ticket:view.state.armed)if(ticket){
             const unsigned t=ticket.row.request.phase-1;
@@ -473,7 +514,7 @@ public:
         if((path[1]!=Path::Stock&&!s.Agreed(now))||
            (s.lastSent&&advertised_==path&&advertisedPending_==pending&&now-s.lastSent<125))return;
         s.lastSent=now;advertised_=path;advertisedPending_=pending;
-        send(Encode(signer,{s.room,s.host,++s.serial,s.factor,own?view.state.local:Plan{},path,pending}));
+        send(Encode(signer,{s.room,s.host,++s.serial,s.factor,sealed_,path,pending}));
     }
     template<class Signer> bool Receive(const Signer& signer,std::span<const std::uint8_t> bytes,Id now){
         if(!Marker(bytes))return false;
@@ -492,8 +533,10 @@ public:
     }
     // The VM never reads the roster under its lock. A worker snapshot
     // older than our own last append is pending, not an ordinal mismatch.
-    template<class Current>
-    Id Member(Id token,Request r,Id now,bool before,Id id,Current current){
+    // Use takes the next local number away from its source without a body.
+    struct Uncounted {bool operator()(const State&,const Row&)const{return true;}};
+    template<class Current,class Use=Uncounted>
+    Id Member(Id token,Request r,Id now,bool before,Id id,Current current,Use use={}){
         return Edit(before?Id{Wait}:Pending,[&](State& s,Report& view)->Id{
             const auto i=Source(r.source);
             if(r.phase<1||r.phase>2||!token||view.key!=Key(s))
@@ -511,7 +554,8 @@ public:
                     if(r.copy&&r.index==2)o.finished=true;
                     return r.copy?Skip:Construct;
                 }
-                const auto action=s.Prepare(token,r,p,now);
+                auto action=s.Prepare(token,r,p,now);
+                if(action==Spend)action=s.SpendCopy(r,now,[&](const Row& row){return use(s,row);});
                 if(action==Construct&&!r.copy&&s.armed[i].row.request!=r&&view.EarlierArrivals(t))return Wait;
                 if(action==Skip&&r.index==2)o.finished=true;
                 return action;
@@ -549,8 +593,11 @@ public:
         auto& s=report.state;
         if(s.scope!=p.scope||s.room!=room||s.attempt!=attempt||s.host!=host||s.birthToken!=p.birthToken)return Skip;
         static_cast<Peer&>(s)=p;birthToken=p.birthToken;
-        if(!host&&proof.current&&proof.peer==Witness::Missing&&ticket.row.request.copy&&!p.closed)return Wait;
-        return s.Allowed(ticket,proof,now)?Construct:Skip;
+        if(s.Allowed(ticket,proof,now))return Construct;
+        // The host's copy can die or drop out after the reservation. Return
+        // to Prepare, which waits for it or uses up its number.
+        const auto& r=ticket.row.request;
+        return proof.current&&r.copy&&s.Following(r.phase-1)?Wait:Skip;
     }
     bool Constructor(Ticket ticket,Choice choice){
         if(choice==Construct)return true;
@@ -586,7 +633,8 @@ public:
         }
         out<<",\"firstMemberTick\":"<<s.firstMember<<",\"firstSource\":"<<s.member.source
            <<",\"originals\":"<<s.successes<<",\"extras\":"<<s.extras<<",\"caps\":"<<s.capped
-           <<",\"refused\":"<<s.refused<<",\"timeouts\":"<<s.timeouts<<",\"rows\":[";
+           <<",\"refused\":"<<s.refused<<",\"timeouts\":"<<s.timeouts
+           <<",\"spent\":"<<s.spent<<",\"abandoned\":"<<s.abandoned<<",\"rows\":[";
         for(unsigned i=0;i<s.recorded;++i){
             const auto& e=s.records[i];const auto& r=e.ticket.row;
             if(i)out<<',';

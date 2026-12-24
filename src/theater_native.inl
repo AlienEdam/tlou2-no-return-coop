@@ -46,6 +46,8 @@ inline std::uint64_t TheaterEvent(std::span<const std::uint64_t> a,std::uint64_t
     const theater::Request r{a[4],unsigned(a[2]),unsigned(a[3]),unsigned(a[5])};
     return theater::arrivals.Member(a[1],r,now,before,before?0:a[6],[&](const auto& s){
         return active&&scope==s.scope&&attempt==s.attempt&&encounter_outcome::journal.BirthsCurrent(s.birthToken);
+    },[](const auto& s,const theater::Row& row){
+        return book.SpendNaturalSpawn(s.room.run,s.room.encounter,row.request.source,static_cast<std::uint16_t>(row.ordinal));
     });
 }
 // The script call may yield before c-spawn-npc. The source reservation and

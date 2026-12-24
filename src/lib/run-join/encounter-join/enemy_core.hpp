@@ -1736,6 +1736,16 @@ public:
             return slot.next<MaxEnemies?SpawnReservation{seq_,epoch_,generation_,spawner,slot.next}:SpawnReservation{};
         return {seq_,epoch_,generation_,spawner,0};
     }
+    // A signed copy which ended before its local birth keeps its number.
+    bool SpendNaturalSpawn(std::uint64_t run,std::uint64_t encounter,std::uint64_t spawner,std::uint16_t occurrence){
+        std::lock_guard guard(lock_);
+        if(role_!=Role::Join||!following_||!run||run!=seq_||!encounter||encounter!=epoch_||!spawner)return false;
+        for(auto& slot:natural_)if(slot.spawner==spawner){
+            if(slot.next!=occurrence||slot.next>=MaxEnemies)return false;
+            ++slot.next;return true;
+        }
+        return false;
+    }
     std::optional<EnemyEntry> HostWave(const SpawnReservation& key,std::uint64_t now,bool needLocation=true) const {
         std::lock_guard guard(lock_);
         if(role_!=Role::Join||!following_||!PeerLive()||!key.run||key.run!=seq_||

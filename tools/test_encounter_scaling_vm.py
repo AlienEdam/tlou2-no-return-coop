@@ -241,6 +241,7 @@ class Theater(Vm):
             assert token == 25 and phase == self.phase and self.arrays[phase][index] == source
             if cmd == sid("nr-theater-before"):
                 if self.fault == "closed" and copy: return 0
+                if self.fault == "spent" and copy == 1: return 3 if phase == 1 or index == 0 else 0
                 if (index,copy) not in self.pending:
                     self.pending.add((index,copy))
                     return 2
@@ -279,10 +280,10 @@ def theater(directory):
         solo = Theater(phase,False)
         solo.run(code,0)
         assert solo.stock == 1 and not solo.spawned
-        for fault in (None,"failed","closed"):
+        for fault in (None,"failed","closed","spent"):
             vm = Theater(phase,True,fault)
             vm.run(code,0)
-            expected = 3 if fault else 9 if phase == 1 else 7
+            expected = (6 if phase == 1 else 4) if fault == "spent" else 3 if fault else 9 if phase == 1 else 7
             assert len(vm.arrays[3]) == expected and vm.combat == 4*expected
             assert vm.clearance == 2*expected and vm.waits == len(vm.pending)+expected
             assert vm.completed == 1 and vm.stock == 0

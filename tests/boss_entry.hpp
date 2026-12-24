@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "../src/lib/join-run/flow.hpp"
+#include <bit>
 #include <thread>
 #include "../src/encounter_scaling_channel.hpp"
 #include "../src/encounter_outcome.hpp"
@@ -562,6 +563,220 @@ inline void LateCopies(const ej::Signer& signer){
     std::puts("PASS r811 Theater committed first wave after later threshold, expired lease, tampering and sealed prefix");
 }
 
+// The guest follows a host which is already ahead. Every numbered copy which
+// died first is used up without a body, using the real roster's own numbers.
+struct Follower : Copies {
+    std::unique_ptr<ej::EnemyBook> book=std::make_unique<ej::EnemyBook>();
+    std::array<th::Proof,3> guest{};
+    std::array<unsigned,3> made{};
+    unsigned dead{},missing{},bodies{},retries{};
+    bool late{},silent{};
+    Id lease{5000000},roomAt{},lifeAt{};
+    explicit Follower(const ej::Signer& s):Copies(s){
+        book->Configure(ej::Role::Join,true,ej::EnemyFollow::On);
+        book->Link(6,true);book->EnterStandaloneEncounter();
+        Pass();
+    }
+    static unsigned Extra(th::Request r){
+        const unsigned j=(r.phase-1)*3+r.index;
+        return j<4?j*2+r.copy-1:7+j-3+r.copy-1;
+    }
+    bool Has(unsigned mask,th::Request r)const{return r.copy&&(mask&(1u<<Extra(r)));}
+    void Pass(){
+        now+=16;
+        const auto plan=g.Snapshot().committed;
+        for(unsigned i=0;i<3;++i){
+            proof[i]={made[i],40,th::Witness::Live,true,false};
+            const auto next=book->PeekNaturalSpawn(th::Sources[i]).occurrence;
+            guest[i]={next,40,th::Witness::Missing,true,false};
+            if(now<roomAt)guest[i].free=0;
+            if(now>=lifeAt)for(unsigned n=0;n<plan.count;++n){
+                const auto& row=plan.rows[n];
+                if(row.request.source==th::Sources[i]&&row.ordinal==next&&!Has(missing,row.request))
+                    guest[i].peer=Has(dead,row.request)?th::Witness::Terminal:th::Witness::Live;
+            }
+        }
+        h.Link(room,18,true,2,lease,false,3,7,proof);
+        g.Link(room,25,false,2,lease,false,1,8,guest);
+        g.SendDue(signer,now,[&](const auto& b){h.Receive(signer,b,now);});
+        h.SendDue(signer,now,[&](const auto& b){if(!silent)g.Receive(signer,b,now);});
+    }
+    void Begin(unsigned phase){
+        Id a=th::Pending,b=th::Pending;
+        for(unsigned i=0;i<20&&(a==th::Pending||b==th::Pending);++i){
+            Pass();b=Open(false,phase,now);Pass();a=Open(true,phase,now);
+        }
+        Check(a==18&&b==25,"both follow one plan");
+    }
+    void Host(unsigned j){
+        for(auto r=At(j,0);;++r.copy){
+            Pass();Pass();
+            const auto t=Reserve(true,r,now);
+            if(r.copy)Check(Last(true,t,now)==th::Construct,"host may build");
+            Made(h,t);++made[th::Source(r.source)];
+            if(!h.Member(18,r,now,false,t.row.id,Live))break;
+        }
+    }
+    // Follow the emitted loop, including its same-copy retry.
+    unsigned Guest(unsigned j,unsigned limit=4000){
+        auto r=At(j,0);
+        const auto use=[&](const th::State& s,const th::Row& row){
+            Check(Has(dead,row.request)||Has(missing,row.request),"no readable living copy is used up");
+            return book->SpendNaturalSpawn(s.room.run,s.room.encounter,row.request.source,std::uint16_t(row.ordinal));
+        };
+        unsigned waits{};
+        while(waits<limit){
+            Pass();
+            const auto i=th::Source(r.source);
+            const auto killed=dead;
+            if(late&&r.copy){dead=0;Pass();}
+            const auto action=g.Member(25,r,now,true,0,Live,use);
+            if(action==th::Wait){dead=killed;++waits;continue;}
+            if(action==th::Next){++r.copy;continue;}
+            if(action==th::Skip)return waits;
+            Check(action==th::Construct,"known answer");
+            const auto t=g.TicketFor(i);
+            if(late&&r.copy){
+                dead=killed;Pass();
+                Id token{};
+                const auto last=g.Validate(t,guest[i],now,room,false,1,token);
+                if(Has(dead,r)){
+                    Check(last==th::Wait&&!g.Constructor(t,last),"a death after the reservation stops the birth");
+                    Check(g.Member(25,r,now,false,0,Live,use)==th::Wait,"the same number is asked for again");
+                    ++retries;late=false;
+                    waits+=GuestFrom(r,use);late=true;return waits;
+                }
+                Check(last==th::Construct,"living copy");
+            }
+            const auto number=book->NaturalSpawn(r.source).key.occurrence;
+            ++bodies;
+            if(!t||t.row.request!=r)return waits;
+            Check(number==t.row.ordinal,"local and signed numbers agree");
+            Made(g,t);
+            if(!g.Member(25,r,now,false,t.row.id,Live,use))return waits;
+            ++r.copy;
+        }
+        return waits;
+    }
+    template<class Use> unsigned GuestFrom(th::Request r,Use use){
+        for(unsigned waits=0;;++waits){
+            Pass();
+            const auto action=g.Member(25,r,now,true,0,Live,use);
+            if(action==th::Skip)return waits;
+            if(action==th::Next){++r.copy;continue;}
+            if(action==th::Construct){
+                const auto t=g.TicketFor(th::Source(r.source));
+                Check(book->NaturalSpawn(r.source).key.occurrence==t.row.ordinal,"next copy keeps its number");
+                ++bodies;Made(g,t);
+                if(!g.Member(25,r,now,false,t.row.id,Live,use))return waits;
+                ++r.copy;
+            }
+            Check(waits<200,"a dead copy cannot block its original");
+        }
+    }
+};
+inline void DeadCopies(const ej::Signer& signer){
+    for(unsigned mask=0;mask<1024;++mask)for(bool late:{false,true}){
+        auto p=std::make_unique<Follower>(signer);
+        p->dead=mask;p->late=late;
+        for(unsigned phase=1;phase<=2;++phase){
+            p->Begin(phase);
+            for(unsigned j=0;j<3;++j)p->Host((phase-1)*3+j);
+            for(unsigned j=0;j<3;++j)Check(p->Guest((phase-1)*3+j)<20,"every later original starts promptly");
+        }
+        const auto a=p->h.Snapshot(),b=p->g.Snapshot();
+        const auto killed=static_cast<unsigned>(std::popcount(mask));
+        Check(a.local.count==16&&b.local.count==16&&b.spent==killed&&p->bodies==16-killed&&!b.abandoned,"all 16 numbers settled");
+        for(unsigned i=0;i<16;++i)Check(a.local.rows[i]==b.local.rows[i],"same numbers after any deaths");
+        Check(!late||!mask||p->retries,"death between both checks covered");
+    }
+    std::puts("PASS r811 Theater 1024 combinations of dead copies before and after reservation, all 16 numbers and later originals");
+}
+inline void ScopeGap(const ej::Signer& signer){
+    for(bool scriptFirst:{false,true}){
+        Copies p(signer);
+        p.First();p.Link();
+        auto at=p.now+128;
+        p.Packet(true,at,at);p.Packet(false,at,at);
+        Check(p.Open(false,2,at)==th::Pending&&p.Open(false,2,at+600)==25,"guest promises first");
+        const auto r=p.At(3,0);
+        Check(p.g.Member(25,r,at+600,true,0,p.Live)==th::Wait,"guest waits for the host list");
+        // Five seconds without a hello end the host's enemy scope. The run,
+        // encounter and attempt continue when its peer returns.
+        at+=5008;
+        p.h.Link({},0,false,1,0,true);
+        at+=16;
+        p.h.Link(p.room,20,true,2,at+480,false,3,7,p.proof);
+        if(scriptFirst)Check(!p.h.Open(p.hk,20,2,at,p.choice,true,false),"host starts its ordinary wave");
+        const auto u=p.Packet(true,at,at+1);
+        Check(u.plan.count==9&&u.path[1]==th::Path::Stock&&!u.pending,"final list keeps every earlier life");
+        Check(p.g.Snapshot().local.count==9&&p.g.Member(25,r,at+16,true,0,p.Live)==th::Construct&&
+              !p.g.TicketFor(1),"guest starts the original as soon as traffic returns");
+        if(!scriptFirst)Check(!p.h.Open(p.hk,20,2,at+20,p.choice,true,false),"host starts its ordinary wave");
+        const auto again=p.Packet(true,at+200,at+201);
+        Check(again.plan.count==9,"repeated final list never shrinks");
+    }
+    // A new start of the same fight cannot inherit the earlier list.
+    Copies p(signer);p.First();
+    p.Packet(true,p.now+128,p.now+128);
+    p.h.Link(p.room,18,true,2,100000,false,4,7,p.proof);
+    Check(!p.Packet(true,p.now+256,0).plan.count,"new attempt starts empty");
+    std::puts("PASS r811 Theater host scope change keeps its final list, guest release and new attempt");
+}
+inline void Backstop(const ej::Signer& signer){
+    // One or more living copies stay unreadable on this PC. Only those lose
+    // their body. Every other announced copy keeps its turn and number.
+    for(unsigned mask=1;mask<64;++mask){
+        Follower p(signer);
+        p.Begin(1);
+        for(unsigned j=0;j<3;++j)p.Host(j);
+        p.missing=mask;
+        const auto start=p.now;
+        unsigned waits{};
+        for(unsigned j=0;j<3;++j)waits+=p.Guest(j);
+        const auto a=p.h.Snapshot(),b=p.g.Snapshot();
+        const auto lost=static_cast<unsigned>(std::popcount(mask));
+        Check(b.abandoned==lost&&b.spent==lost&&p.bodies==9-lost&&b.promised[0],"only the unreadable lives are given up");
+        Check(a.local.count==9&&b.local.count==9,"nine numbers settled");
+        for(unsigned i=0;i<9;++i)Check(a.local.rows[i]==b.local.rows[i],"numbers still agree");
+        Check(waits>450&&p.now-start<8200+(lost-1)*2700+400,"one long wait, then short ones");
+        Check(!p.Open(false,2,p.now),"the second wave continues");
+    }
+    // The opening match and the live reading can each arrive late, in any
+    // order. Nothing living is skipped before the limit.
+    for(unsigned room:{0u,1u,5u,12u,120u,440u})for(unsigned life:{0u,1u,5u,12u,120u,440u}){
+        Follower p(signer);
+        p.Begin(1);
+        for(unsigned j=0;j<3;++j)p.Host(j);
+        p.roomAt=p.now+16*(room+2);p.lifeAt=p.now+16*(life+2);
+        for(unsigned j=0;j<3;++j)p.Guest(j);
+        const auto b=p.g.Snapshot();
+        Check(p.bodies==9&&b.local.count==9&&!b.spent&&!b.abandoned,"late opening match or life keeps all nine");
+    }
+    // A host list which never arrives still releases both waves.
+    {
+        Follower p(signer);
+        p.Begin(1);
+        p.silent=true;
+        const auto start=p.now;
+        auto r=p.At(0,0);
+        th::Choice c=th::Wait;
+        while(c==th::Wait&&p.now-start<20000){p.Pass();c=th::Choice(p.g.Member(25,r,p.now,true,0,p.Live));}
+        const auto s=p.g.Snapshot();
+        Check(c==th::Construct&&!p.g.TicketFor(0)&&p.now-start<8500&&!s.promised[0]&&!s.promised[1],"no list, ordinary wave");
+        Check(!p.Open(false,2,p.now),"second wave is ordinary too");
+    }
+    // A paused script returns to the same question.
+    Follower q(signer);
+    q.Begin(1);
+    for(unsigned j=0;j<3;++j)q.Host(j);
+    q.missing=1;
+    Check(q.Guest(0,100)==100,"waiting before the pause");
+    q.now+=60000;q.Pass();
+    Check(q.g.Member(25,q.At(0,1),q.now,true,0,q.Live)==th::Wait&&!q.g.Snapshot().abandoned,"a pause is not a missing answer");
+    std::puts("PASS r811 Theater 63 sets of unreadable copies lose only their own body, late opening match and life, silent host and pause");
+}
+
 inline void BusyConstructor(const ej::Signer& signer){
     for(bool owner:{false,true}){
         Copies p(signer);
@@ -584,7 +799,7 @@ inline void BusyConstructor(const ej::Signer& signer){
                     p.proof[2].peer=th::Witness::Missing;
                     Check(p.Last(host,t,p.now)==th::Wait,"temporary missing witness is not terminal");
                     p.proof[2].peer=th::Witness::Terminal;
-                    Check(p.Last(host,t,p.now)==th::Skip,"a closed life really is refused");
+                    Check(p.Last(host,t,p.now)==th::Wait,"a closed life returns to use up its number");
                     p.proof[2].peer=th::Witness::Live;
                 }
                 std::atomic<bool> inside{},release{};
@@ -711,5 +926,6 @@ inline void Run(){
     ej::Signer signer(ej::Digest{});
     Health(signer);Arrivals(signer);Deadlines(signer);Thresholds(signer);Publication(signer);Survivors();
     InFlight(signer);StopAtEveryCopy(signer);LateCopies(signer);BusyConstructor(signer);
+    DeadCopies(signer);ScopeGap(signer);Backstop(signer);
 }
 }
