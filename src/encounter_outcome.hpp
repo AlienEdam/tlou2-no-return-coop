@@ -59,13 +59,47 @@ struct Encounter {
 };
 class Journal {
     mutable std::mutex mutex_;
-    std::array<Encounter,16> records_{};
+    mutable std::array<Encounter,16> records_{};
     Id count_{};
     std::atomic<Id> active_{},postFlowToken_{},postFlowStart_{};
+    // Begin fills the alternate slot before publishing its new token.
+    // Tokens never repeat for a different attempt. A concurrent turnover
+    // invalidates the read without exposing a transient suspension.
+    static_assert(std::atomic<Id>::is_always_lock_free);
+    struct Identity {std::atomic<Id> ticket{},sequence{};};
+    std::array<Identity,2> identities_{};
+    struct PendingScore {
+        enum State : unsigned {Empty,Writing,Ready};
+        std::atomic<unsigned> state{};
+        ReturnKey key{};
+        Sample sample{};
+        Id order{};
+    };
+    mutable std::array<PendingScore,16> pending_{};
+    std::atomic<Id> issued_{},overflow_{};
+    mutable Id firstScore_{},lastScore_{};
+    friend struct ScoreFixture;
     static Point& At(Encounter& e,Event kind){return e.points[static_cast<unsigned>(kind)];}
     static void Record(Point& point,const Sample& sample){
         if(!point.count++)point.first=sample;
         point.last=sample;
+    }
+    // Called only under the journal lock. A busy status copy must never
+    // make the callback wait or cause a delayed score to adopt a new ticket.
+    void MergeScore(ReturnKey key,const Sample& s,Id order)const{
+        if(!key.token||key.token!=count_)return;
+        auto& e=records_[(count_-1)%records_.size()];
+        if(e.ticket!=key.ticket||e.sequence!=key.start||s.liveSequence!=key.start)return;
+        auto& point=At(e,Event::Score);
+        if(!point.count++||order<firstScore_){point.first=s;firstScore_=order;}
+        if(order>lastScore_){point.last=s;lastScore_=order;}
+    }
+    void DrainScores()const{
+        for(auto& pending:pending_){
+            if(pending.state.load(std::memory_order_acquire)!=PendingScore::Ready)continue;
+            MergeScore(pending.key,pending.sample,pending.order);
+            pending.state.store(PendingScore::Empty,std::memory_order_release);
+        }
     }
     static void WriteSeat(std::ostream& out,const Seat& s){
         out<<"{\"handle\":"<<s.handle<<",\"generation\":"<<s.generation<<",\"id\":"<<s.id<<",\"look\":"<<s.look<<",\"hp\":";
@@ -79,6 +113,32 @@ class Journal {
     }
 public:
     Id Active()const{return active_.load(std::memory_order_acquire);}
+    ReturnKey ActiveKey()const{
+        const auto token=active_.load();
+        const auto& id=identities_[token%identities_.size()];
+        const ReturnKey key{token,id.ticket.load(),id.sequence.load()};
+        return key.token&&active_.load()==key.token?key:ReturnKey{};
+    }
+    bool SubmitScore(ReturnKey key,const Sample& sample){
+        if(!key.token||sample.liveSequence!=key.start||ActiveKey()!=key)return false;
+        const auto order=++issued_;
+        std::unique_lock guard(mutex_,std::try_to_lock);
+        if(guard){
+            if(ActiveKey()!=key)return false;
+            DrainScores();
+            MergeScore(key,sample,order);
+            return true;
+        }
+        for(auto& pending:pending_){
+            unsigned empty=PendingScore::Empty;
+            if(!pending.state.compare_exchange_strong(empty,PendingScore::Writing))continue;
+            pending.key=key;pending.sample=sample;pending.order=order;
+            pending.state.store(PendingScore::Ready,std::memory_order_release);
+            return ActiveKey()==key;
+        }
+        overflow_=key.token;
+        return false;
+    }
     // A quiet peer can suspend the producer between removal and destruction.
     // Only the latest local record is eligible. The caller also checks that
     // the live flow still owns this attempt (including its offline results).
@@ -88,6 +148,8 @@ public:
         std::unique_lock guard(mutex_,std::try_to_lock);
         if(!guard)return "outcome journal busy";
         if(key.token!=count_)return "newer encounter";
+        if(overflow_.load()==key.token)return "score queue full";
+        DrainScores();
         const auto& e=records_[(count_-1)%records_.size()];
         if(e.ticket!=key.ticket)return "journal ticket changed";
         if(e.sequence!=key.start)return "journal sequence changed";
@@ -164,8 +226,12 @@ public:
         std::lock_guard guard(mutex_);
         if(count_){auto& last=records_[(count_-1)%records_.size()];
             if(last.ticket==ticket&&last.sequence==seq&&last.map==map){active_.store(count_,std::memory_order_release);return;}}
+        DrainScores();firstScore_=lastScore_=0;
         auto& e=records_[count_++%records_.size()];e={};e.ticket=ticket;e.sequence=seq;e.map=map;e.joinedGuest=joinedGuest;
-        Record(At(e,Event::Encounter),start);active_.store(count_,std::memory_order_release);
+        Record(At(e,Event::Encounter),start);
+        auto& id=identities_[count_%identities_.size()];
+        id.ticket=ticket;id.sequence=seq;
+        active_=count_;
     }
     // The room can survive a presence gap. A new local attempt gets its own
     // record even if the peer, board sequence and map are all reused.
@@ -174,6 +240,7 @@ public:
         if(!count_||active_!=count_||!sequence||!sub||!attempt)return false;
         const auto& e=records_[(count_-1)%records_.size()];
         if(e.ticket!=attempt||e.sequence!=sequence||e.map!=sub||e.postFinished)return false;
+        DrainScores();
         for(auto event:{Event::Credited,Event::Score,Event::RunFailed,Event::ObjectiveFailed,Event::Complete,
                         Event::Abandoned,Event::PostFlow,Event::Retirement,Event::Hideout,Event::Statistics})
             if(e.points[static_cast<unsigned>(event)].count)return false;
@@ -187,6 +254,11 @@ public:
     }
     void Note(Id token,Event kind,const Sample& s,wave_trace::Room room={}){
         if(!token||kind==Event::Count)return;
+        if(kind==Event::Score){
+            const auto key=ActiveKey();
+            if(token==key.token)SubmitScore(key,s);
+            return;
+        }
         std::lock_guard guard(mutex_);
         if(token!=count_||token!=active_.load())return;
         auto& e=records_[(token-1)%records_.size()];
@@ -208,7 +280,7 @@ public:
     }
     std::string Json()const{
         decltype(records_) copy;Id n;
-        {std::lock_guard g(mutex_);copy=records_;n=count_;}
+        {std::lock_guard g(mutex_);DrainScores();copy=records_;n=count_;}
         std::ostringstream o;o.imbue(std::locale::classic());o<<"{\"total\":"<<n<<",\"encounters\":[";
         const auto start=n>copy.size()?n-copy.size():0;
         for(Id i=start;i<n;++i){const auto& e=copy[i%copy.size()];if(i!=start)o<<',';

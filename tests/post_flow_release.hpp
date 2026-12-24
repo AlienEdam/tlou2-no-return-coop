@@ -2,6 +2,21 @@
 #include "glides.hpp"
 #include "../src/run_end_hud.hpp"
 
+#include <future>
+#include <thread>
+namespace standalone::encounter_outcome {
+struct ScoreFixture {
+    static void Pause(Journal& j,std::promise<void>& copied,std::future<void>& resume,std::atomic<bool>& timedOut){
+        std::lock_guard guard(j.mutex_);
+        j.DrainScores();
+        const auto copy=j.records_;
+        Check(copy[(j.count_-1)%copy.size()].ticket!=0,"missing paused status attempt");
+        copied.set_value();
+        timedOut=resume.wait_for(std::chrono::seconds(5))!=std::future_status::ready;
+    }
+};
+}
+
 namespace won_return_tests {
 namespace re=standalone::failed_board::retirement::run_end;
 namespace eo=standalone::encounter_outcome;
@@ -64,8 +79,8 @@ inline void SavedReturns(){
         Check(token==6&&t.score<row.cleanup&&row.cleanup<t.hub&&t.hub<t.gone&&t.gone<row.close,"play6 chronology");
         re::closedThrough=0;
         s.tick=t.score;s.argument=row.points;
-        if(mode!=NoScore)j->Note(token,E::Score,s);
-        re::Event(E::Score,token,ticket,6);
+        if(mode!=NoScore)re::Score(*j,j->ActiveKey(),s);
+        else re::Event(E::Score,token,ticket,6);
         re::SceneChanged(Scene::Menu,ticket,6,token,Scene::Encounter,false);
         Check(re::scored==token,"unconfirmed script sample ended score");
         re::SceneChanged(Scene::Menu,ticket,6,token,mode==RealMenu?Scene::Menu:Scene::Loading);
@@ -104,7 +119,52 @@ inline void SavedReturns(){
     re::closedThrough=oldClosed;re::firstStatistics=oldStatistics;
     std::puts("PASS r810 play6 PC1 and PC3 scored returns, 50 release cases including replacement, confirmed menu, failure and post completion");
 }
+inline void PausedScore(){
+    const auto oldClosed=re::closedThrough.load();
+    for(const auto& row:play)for(bool replace:{false,true}){
+        auto j=std::make_unique<eo::Journal>();
+        const auto& t=row.timeline;
+        eo::Sample sample{row.entered,6};
+        sample.player.handle=8;sample.player.generation=t.oldLocal;
+        sample.partner.handle=16;sample.partner.generation=t.partner;
+        for(Id seq=1;seq<=6;++seq)j->Begin(row.ticket,seq,123,sample,row.ticket==1);
+        re::closedThrough=0;
+        std::promise<void> copied,resume;
+        auto wait=resume.get_future();
+        std::atomic<bool> timedOut{};
+        std::jthread worker([&]{eo::ScoreFixture::Pause(*j,copied,wait,timedOut);});
+        copied.get_future().wait();
+        const auto key=j->ActiveKey();
+        sample.tick=t.score;sample.argument=row.points;
+        re::Score(*j,key,sample);
+        const bool returned=re::tracked==6&&re::attempt==row.ticket&&re::start==6&&re::scoreAt==t.score;
+        sample.tick=t.hub;sample.player.handle=24;sample.player.generation=t.local;
+        resume.set_value();worker.join();
+        Check(!timedOut&&returned&&key==eo::ReturnKey{6,row.ticket,6},"score waited on paused status copy");
+        const auto wrong=eo::ReturnKey{6,row.ticket+1,6};
+        Check(!j->SubmitScore(wrong,sample)&&!j->SubmitScore({6,row.ticket,7},sample),"borrowed ticket or sequence");
+        if(replace){
+            j->Begin(row.ticket+1,6,123,sample);
+            Check(!j->SubmitScore(key,sample)&&!j->ScoredReturn(key,16,t.partner,24,t.local),"reused old score");
+            Check(j->ActiveKey()==eo::ReturnKey{7,row.ticket+1,6}&&j->OpenForBirths(6,123,row.ticket+1),
+                "replacement inherited pending score");
+        }else{
+            j->Note(key.token,eo::Event::Hideout,sample);
+            j->Suspend();
+            Check(j->ScoredReturn(key,16,t.partner,24,t.local)&&!j->ScoredReturn(wrong,16,t.partner,24,t.local),
+                "deferred score lost original seat sample or ticket");
+        }
+        const auto status=j->Json();
+        Check(status.find("\"encounter score\":{\"count\":1,\"first\":{\"tick\":"+std::to_string(t.score))!=std::string::npos&&
+            status.find("\"argument\":"+std::to_string(row.points))!=std::string::npos&&status==j->Json(),
+            "deferred score changed on status retry");
+        re::End();
+    }
+    re::closedThrough=oldClosed;
+    std::puts("PASS r810 paused status copy, both play6 scores and seats captured before resume, no stale ticket on replacement");
+}
 inline void Replay(){
+    PausedScore();
     SavedReturns();
     using E=eo::Event;
     for(const auto& t:cases)for(bool guest:{false,true})for(bool setup:{false,true})

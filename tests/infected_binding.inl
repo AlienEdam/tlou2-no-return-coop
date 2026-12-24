@@ -1,4 +1,5 @@
 #include <chrono>
+#include "../src/result_trace_file.hpp"
 #include <thread>
 #include "../src/host_motion.hpp"
 #include "../src/infected_binding_file.hpp"
@@ -44,22 +45,38 @@ struct JournalFixture {
     }
     static void Stress(){
         Journal j;
+        const auto& book=*result_trace::current.load();
+        const auto& stats=book.files[result_trace::Binding];
+        const auto before=stats.lost.load();
+        auto compare=[&](Id lost){
+            std::ostringstream status;
+            result_trace::WriteCounters(status,book);
+            const auto text=status.str();
+            const auto start=text.find("\"binding\":{");
+            Require(start!=text.npos&&text.find("\"lost\":"+std::to_string(before+lost)+",",start)<text.find('}',start)&&
+                result_trace::Encode(book,1,2,3,4).find("\"files\":"+text)!=text.npos&&
+                j.dropped_==lost&&stats.lost==before+lost&&!stats.evictedUnits,"binding journal/status/helper drops");
+        };
         const auto stalled=j.Claim();
         Event e{};e.frame=12;
         for(unsigned i=0;i<Journal::Capacity;++i)j.Record(e,Accepted);
         e.serial=stalled;j.Record(e,Refused);
         j.Drain([](const auto&){return false;});
+        compare(1);
         j.Drain([](const auto& rows){
             Require(rows.size()==Journal::Capacity+1&&rows.front().kind==Invalid&&
                 rows.back().kind==Accepted&&rows.back().serial==rows.size(),"wrapped writer cannot replace newer row");
             return true;
         });
+        compare(1);
         const auto claimed=j.Claim();
         j.slots_[claimed%Journal::Capacity].stamp=Journal::Busy|claimed;
         j.Drain([](const auto& rows){
             Require(rows.size()==1&&rows[0].kind==Invalid,"busy row must be invalid");return true;
         });
+        compare(2);
         Require(j.dropped_==2&&j.writeErrors_==1,"dropped rows and retry");
+        std::puts("PASS r810 binding wrap, retry and busy slot, journal/status/helper lost=2 evicted=0");
         std::array<std::thread,4> threads;
         for(unsigned i=0;i<threads.size();++i)threads[i]=std::thread([&,i]{
             for(unsigned k=0;k<2000;++k){

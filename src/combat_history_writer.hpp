@@ -38,6 +38,32 @@ inline void CloseAdmission(){
     Id open{};
     closeDeadline.compare_exchange_strong(open,GetTickCount64()+100);
 }
+// Take the minimum across chunks and drains. Every producer reserves a
+// cell before taking an order. Once a full scan has seen no reserved cells,
+// no later publication can precede a candidate at or below the scan fence.
+struct FirstFailure {
+    Event earliest{};
+    bool saved{};
+    void Consider(unsigned group,const Event& e){
+        if(saved||(earliest.order&&earliest.order<=e.order))return;
+        if(*e.reason||(group==Sound&&e.size>=17&&std::string_view(e.name)=="stock spawn"&&e.data[14]&&!e.data[16]))
+            earliest=e;
+    }
+    void Publish(unsigned group,Id fence,bool reserved,bool ending,std::string& important){
+        const auto& e=earliest;
+        if(saved||!e.order||(!ending&&(reserved||e.order>fence)))return;
+        auto field=[&](unsigned index){return index<e.size?e.data[index]:0;};
+        if(group==Sound)Encode(important,group,e);
+        result_trace::Decision("first combat failure",{group,e.order,e.tick,field(0),field(1),field(2),field(3)});
+        saved=true;
+    }
+};
+inline std::string Summary(Id current,Id lost,Id evicted,bool ending,bool incomplete){
+    std::string line="{\"evicted\":"+std::to_string(evicted)+",\"through\":"+std::to_string(current)+
+        ",\"lost\":"+std::to_string(lost)+",\"ending\":"+std::to_string(ending&&!incomplete);
+    if(incomplete)line+=",\"incomplete\":true";
+    return line+"}\n";
+}
 // Called exclusively by the existing background file worker. No launch ever
 // truncates a previous file. No recycled queue slot until WriteFile succeeds.
 inline void Flush(const std::filesystem::path& folder,bool ending){
@@ -45,9 +71,9 @@ inline void Flush(const std::filesystem::path& folder,bool ending){
     static Id previous{},lastLost{};
     static bool stopped{};
     auto& stats=result_trace::Stats(result_trace::Combat);
-    static recent_file::Window window(fileLimit,stats);
+    static recent_file::Window window(fileLimit,stats,recent_file::ClosingBytes);
     static recent_file::Events events;
-    static std::array<bool,Count> firstFailure{};
+    static std::array<FirstFailure,Count> firstFailure{};
     if(stopped)return;
     bool incomplete=false;
     if(ending){
@@ -74,8 +100,10 @@ inline void Flush(const std::filesystem::path& folder,bool ending){
             if(!window.Append(path,text,units,header)){++errors;return false;}
             bytes=window.Size();text.clear();return true;
         };
+        auto extra=path;extra.replace_extension(L".events.jsonl");
         for(unsigned i=0;i<Count;++i){
             auto& lane=lanes[i];
+            bool reserved=false;
             std::array<Cell*,1024> chunk;
             unsigned count{};
             auto commit=[&]{
@@ -85,18 +113,11 @@ inline void Flush(const std::filesystem::path& folder,bool ending){
                 unsigned kept{};
                 for(unsigned j=0;j<count;++j){
                     const auto& e=chunk[j]->event;
-                    const bool failed=*e.reason||(i==Sound&&e.size>=17&&std::string_view(e.name)=="stock spawn"&&e.data[14]&&!e.data[16]);
-                    const bool first=failed&&!firstFailure[i];
-                    if(first){
-                        firstFailure[i]=true;
-                        auto field=[&](unsigned index){return index<e.size?e.data[index]:0;};
-                        result_trace::Decision("first combat failure",{i,e.order,e.tick,field(0),field(1),field(2),field(3)});
-                    }
-                    if(i!=Sound||first){Encode(important,i,e);++kept;}
+                    firstFailure[i].Consider(i,e);
+                    if(i!=Sound){Encode(important,i,e);++kept;}
                     chunk[j]->state.store(Cell::Free,std::memory_order_release);
                 }
                 if(kept){
-                    auto extra=path;extra.replace_extension(L".events.jsonl");
                     events.Append(extra,important,recent_file::CombatEvents,stats,kept);
                     important.clear();
                 }
@@ -104,11 +125,18 @@ inline void Flush(const std::filesystem::path& folder,bool ending){
             };
             for(unsigned j=0;j<lane.capacity;++j){
                 auto& c=lane.slots[j];
-                if(c.state.load(std::memory_order_acquire)!=Cell::Committed)continue;
+                const auto state=c.state.load(std::memory_order_acquire);
+                if(state==Cell::Reserved)reserved=true;
+                if(state!=Cell::Committed)continue;
                 Encode(text,i,c.event);chunk[count++]=&c;
                 if(count==chunk.size()&&!commit())return;
             }
             if(count&&!commit())return;
+            firstFailure[i].Publish(i,current,reserved,ending,important);
+            if(!important.empty()){
+                events.Append(extra,important,recent_file::CombatEvents,stats,1);
+                important.clear();
+            }
         }
         if(ending){
             Id written{};
@@ -126,11 +154,9 @@ inline void Flush(const std::filesystem::path& folder,bool ending){
         }
         stats.pending=outstanding;
         incomplete|=stats.evictedUnits.load()!=0||stats.oversize.load()!=0;
-        text+="{\"evicted\":"+std::to_string(stats.evictedUnits.load())+",\"through\":"+std::to_string(current)+",\"lost\":"+std::to_string(lost)+
-            ",\"ending\":"+std::to_string(ending&&!incomplete);
-        if(incomplete)text+=",\"incomplete\":true";
-        text+="}\n";
-        if(write(0)){previous=current;lastLost=lost;stopped=ending;}
+        const auto line=Summary(current,lost,stats.evictedUnits.load(),ending,incomplete);
+        if(!window.Summary(path,line,header,ending)){++errors;return;}
+        bytes=window.Size();previous=current;lastLost=lost;stopped=ending;
     }catch(...){++errors;}
 }
 }

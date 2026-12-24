@@ -216,7 +216,7 @@ inline void End(const char* why = "ended") {
     observing = 0;
     scored = 0;
 }
-inline void Event(encounter_outcome::Event event, Id token, Id ticket = 0, Id sequence = 0) {
+inline void Event(encounter_outcome::Event event, Id token, Id ticket = 0, Id sequence = 0, Id sampledAt = 0) {
     using E = encounter_outcome::Event;
     if (event == E::Score && token && token > closedThrough.load() && token != tracked.load()) {
         End("new score");
@@ -224,7 +224,7 @@ inline void Event(encounter_outcome::Event event, Id token, Id ticket = 0, Id se
         firstRefusal = "";
         attempt = ticket;
         start = sequence;
-        scoreAt = GetTickCount64();
+        scoreAt = sampledAt ? sampledAt : GetTickCount64();
         scored = token;
         tracked = token;
         result_trace::Decision("score", {token, ticket, sequence, scoreAt.load()});
@@ -240,6 +240,14 @@ inline void Event(encounter_outcome::Event event, Id token, Id ticket = 0, Id se
         if (released.load() != current) Refuse(current, reason);
         End(reason);
     }
+}
+inline void Score(encounter_outcome::Journal& journal, ReturnKey key, const encounter_outcome::Sample& sample) {
+    if (!journal.SubmitScore(key, sample)) {
+        result_trace::Decision("unverified score", {key.token, key.ticket, key.start, sample.liveSequence,
+            sample.tick, sample.player.generation, sample.partner.generation});
+        return;
+    }
+    Event(encounter_outcome::Event::Score, key.token, key.ticket, key.start, sample.tick);
 }
 inline void SceneChanged(Scene raw, Id ticket, Id sequence, Id token, Scene published, bool confirmed = true) {
     const auto current = tracked.load();

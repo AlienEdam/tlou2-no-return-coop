@@ -877,6 +877,7 @@ void ObserveCaptureArgs(capture_events::Source source,std::uint64_t count,const 
 }
 void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::uint64_t argument=0){
     using Event=encounter_outcome::Event;
+    const auto scoreKey=event==Event::Score?encounter_outcome::journal.ActiveKey():encounter_outcome::ReturnKey{};
     if(event==Event::RunFailed||event==Event::ObjectiveFailed||event==Event::FailedBanner||
        event==Event::Abandoned||event==Event::PostFlow)assault_director::director.EndCount();
     if(event!=Event::Count&&event!=Event::CompleteBanner&&event!=Event::FailedBanner){
@@ -895,17 +896,18 @@ void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::u
             else scoreboard::ledger.Retire(snapshot.room);
         }
     }
-    const auto token=encounter_outcome::journal.Active();
-    if(event==Event::Score&&token)
-        actors::run_end::Event(event,token,encounter_outcome::journal.TicketOf(token),actors::encounterStart.load());
-    else if(event!=Event::Count)actors::run_end::Event(event,token);
+    const auto token=event==Event::Score?scoreKey.token:encounter_outcome::journal.Active();
+    if(event!=Event::Score&&event!=Event::Count)actors::run_end::Event(event,token);
     if(event==encounter_outcome::Event::Count||!token)return;
     std::uint64_t issuingEvent{};
     if(assaultEventLayout){
         const auto current=assault_waves::CurrentEvent(AssaultEventFiber(),[](auto a,auto& v){return Read(a,v);});
         if(current)Read(current,issuingEvent);
     }
-    if(event==Event::Credited){
+    if(event==Event::Score){
+        const auto sample=encounter_outcome::Snapshot(actors::encounterStart.load(),symbol,argument,issuingEvent);
+        actors::run_end::Score(encounter_outcome::journal,scoreKey,sample);
+    }else if(event==Event::Credited){
         const auto link=enemies::channel.Raw();
         const auto sample=encounter_outcome::Snapshot(actors::encounterStart.load(),symbol,argument,issuingEvent);
         const auto room=!link.host?wave_trace::Of(enemies::DirectorScope(link)):wave_trace::Room{};

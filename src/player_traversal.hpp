@@ -63,6 +63,7 @@ public:
     };
 private:
     static constexpr unsigned MaxSpans=65536,Invalid=UINT32_MAX;
+    friend struct JournalFixture;
     std::mutex mutex_;
     std::vector<Subject> subjects_;
     std::array<std::vector<Span>,2> spans_;
@@ -81,7 +82,12 @@ private:
     Id host_{},guest_{},frame_{},lost_{},revision_{};
     std::atomic<Id> missedCallbacks_{},missedEntries_{};
     std::array<std::atomic<Id>,2048> missedTimes_{};
+    // Process-wide counter survives partner changes. Count at the loss
+    // site, never from cumulative snapshots that can be retried or sealed.
+    static void Drop(){++result_trace::Stats(result_trace::Traversal).lost;}
+    void MissedEntry(){++missedEntries_;Drop();}
     void LostCallback(Id us){
+        Drop();
         const auto slot=missedCallbacks_.fetch_add(1);
         if(slot<missedTimes_.size())missedTimes_[slot].store(us,std::memory_order_release);
     }
@@ -119,7 +125,7 @@ private:
         auto& bank=spans_[seat];
         if(!bank.empty()&&CanExtend(bank.back(),span))bank.back().last=point;
         else if(bank.size()<MaxSpans)bank.push_back(span);
-        else ++lost_;
+        else {++lost_;Drop();}
         if(seat==0&&active_<episodes_.size()){
             auto& e=episodes_[active_];
             if(e.subject==p.subject&&point.us>=e.first&&point.us<=lastActionUs_+TailUs){
@@ -177,7 +183,7 @@ public:
         if(result_trace::Closing())return;
         std::lock_guard g(mutex_);
         const auto index=current_[0];
-        if(index>=subjects_.size()||subjects_[index].lease!=lease||subjects_[index].generation!=generation){++missedEntries_;return;}
+        if(index>=subjects_.size()||subjects_[index].lease!=lease||subjects_[index].generation!=generation){MissedEntry();return;}
         // Each retail entry is distinct, including two vaults separated by a short plateau.
         if(active_<episodes_.size()&&episodes_[active_].subject==index&&!episodes_[active_].nativeEntries&&
            us>=episodes_[active_].first&&us-episodes_[active_].first<=MaxGapUs){
@@ -191,11 +197,11 @@ public:
         if(result_trace::Closing())return;
         if(action!=Action::Vault&&action!=Action::Clamber)return;
         std::lock_guard g(mutex_);
-        if(active_>=episodes_.size()||lastNativeUs_!=entryUs){++missedEntries_;return;}
+        if(active_>=episodes_.size()||lastNativeUs_!=entryUs){MissedEntry();return;}
         auto& e=episodes_[active_];
         const auto& subject=subjects_[e.subject];
         if(e.action!=Action::ClimbJump||e.nativeEntries!=1||subject.lease!=lease||subject.generation!=generation){
-            ++missedEntries_;return;
+            MissedEntry();return;
         }
         e.action=action;--stock_[2];++stock_[action==Action::Vault?0:1];++revision_;
     }
@@ -243,7 +249,7 @@ public:
 
 private:
     bool Dirty()const{
-        return host_&&guest_&&(frames_[0]||frames_[1]||!episodes_.empty()||missedEntries_.load())&&
+        return host_&&guest_&&(frames_[0]||frames_[1]||!episodes_.empty()||missedEntries_.load()||missedCallbacks_.load())&&
             (revision_!=drainedRevision_||missedCallbacks_.load()!=drainedMissed_||missedEntries_.load()!=drainedEntries_);
     }
     void Describe(Snapshot& s,unsigned first,bool details){

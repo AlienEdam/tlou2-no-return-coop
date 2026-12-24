@@ -23,11 +23,14 @@ struct Handle {
 // One background owner. Index whole committed batches, never individual
 // frames. On overflow replace the file with its recent half plus the new
 // batch. A partial replacement cannot corrupt the last good window.
+// Combat and camera use at most five 20-digit counters plus field names
+// and flags. Keep their closing record outside the data budget.
+inline constexpr Word ClosingBytes=256;
 class Window {
     struct Span {Word bytes,units;};
     std::deque<Span> spans_;
     Word size_{};
-    const Word limit_;
+    const Word limit_,reserve_;
     result_trace::Counters& stats_;
     bool failed_{};
     bool Error(DWORD code){stats_.Error(code);return false;}
@@ -36,12 +39,26 @@ class Window {
         return SetFilePointerEx(file,n,nullptr,FILE_BEGIN)!=FALSE;
     }
 public:
-    Window(Word bytes,result_trace::Counters& stats):limit_(bytes),stats_(stats){}
+    Window(Word bytes,result_trace::Counters& stats,Word reserve=0):
+        limit_(bytes),reserve_((std::min)(bytes,reserve)),stats_(stats){}
     Word Size()const{return size_;}
     bool Append(const std::filesystem::path& path,std::string_view data,Word units=1,std::string_view header={}){
+        return Store(path,data,units,header,limit_-reserve_);
+    }
+    // A checkpoint never rotates data. A final line consumes only its
+    // reservation and is acknowledged only after the write succeeds.
+    bool Summary(const std::filesystem::path& path,std::string_view line,std::string_view header,bool final){
+        if(line.empty()||line.size()>reserve_||header.size()>limit_-reserve_)return Error(ERROR_BUFFER_OVERFLOW);
+        const auto used=size_?size_:header.size();
+        if(!final&&used+line.size()>limit_-reserve_)return true;
+        if(used+line.size()>limit_)return Error(ERROR_BUFFER_OVERFLOW);
+        return Store(path,line,0,header,final?limit_:limit_-reserve_);
+    }
+private:
+    bool Store(const std::filesystem::path& path,std::string_view data,Word units,std::string_view header,Word budget){
         if(failed_||result_trace::Expired())return false;
         if(data.empty())return true;
-        if(data.size()+header.size()>limit_){
+        if(data.size()+header.size()>budget){
             // A single pathological batch must not wedge the queue forever.
             stats_.oversize+=units;stats_.evictedBytes+=data.size();
             if(!stats_.firstError.load())stats_.Error(ERROR_FILE_TOO_LARGE);
@@ -49,8 +66,8 @@ public:
         }
         Word remove{},evicted{};
         size_t discard{};
-        if(size_+data.size()>limit_){
-            const auto target=(std::min)(limit_/2,limit_-data.size());
+        if(size_+data.size()>budget){
+            const auto target=(std::min)(budget/2,budget-data.size());
             while(size_-remove>target&&discard<spans_.size()){
                 remove+=spans_[discard].bytes;evicted+=spans_[discard++].units;
             }

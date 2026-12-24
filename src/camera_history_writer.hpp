@@ -76,6 +76,11 @@ inline bool Drain(Queue<N>& q,Span& state,bool ending,Write write){
     }
     return commit(batch+saved+idle);
 }
+inline std::string Summary(Id end,Id at,Id lost,Id overwritten,Id failures,bool closed,bool incomplete){
+    return "{\"through\":"+std::to_string(end)+",\"at\":"+std::to_string(at)+",\"lost\":"+std::to_string(lost)+
+        ",\"overwritten\":"+std::to_string(overwritten)+",\"errors\":"+std::to_string(failures)+
+        ",\"ending\":"+std::to_string(closed)+",\"incomplete\":"+std::to_string(incomplete)+"}\n";
+}
 inline void Flush(const std::filesystem::path& folder,bool ending){
     if(!On()||finished.load()||capped.load())return;
     static std::filesystem::path path;
@@ -86,18 +91,23 @@ inline void Flush(const std::filesystem::path& folder,bool ending){
         if(path.empty())path=folder/(L"NoReturnCoop.camera-history.v1."+std::to_wstring(GetCurrentProcessId())+
                                       L"."+std::to_wstring(GetTickCount64())+L".jsonl");
         auto& stats=result_trace::Stats(result_trace::Camera);
-        static recent_file::Window window(maxBytes,stats);
+        static recent_file::Window window(maxBytes,stats,recent_file::ClosingBytes);
         stats.lost=queue.drops.load();
         const auto store=[&](std::string& text,Id end,Id at,bool final){
             const auto header=std::string("{\"schema\":1,\"leadMs\":500,\"tailMs\":1500,\"row\":\"order at dropped kind trigger contact release impact detail\",\"impact\":\"")+
                 impact::fields+"\",\"detail\":\"source line descriptor blend start returned controllerLife table pending sourceLine sourceFunction director managerLife slot revision overrideView pad input flags arrival forwardBits localBits partnerBits axesBits blendWords\"}\n";
             const bool closed=final&&!queue.active.load()&&queue.head.load()==end;
-            text+="{\"through\":"+std::to_string(end)+",\"at\":"+std::to_string(at)+",\"lost\":"+std::to_string(queue.drops.load())+
-                ",\"overwritten\":"+std::to_string(stats.evictedUnits.load())+",\"errors\":"+std::to_string(errors.load())+
-                ",\"ending\":"+std::to_string(closed)+",\"incomplete\":"+std::to_string(final&&
-                    (!closed||queue.drops.load()||errors.load()||stats.evictedUnits.load()||stats.oversize.load()))+"}\n";
-            const auto units=std::count(text.begin(),text.end(),'\n')-1;
-            if(!window.Append(path,text,static_cast<Id>(units),header)){++errors;return false;}
+            const auto lost=queue.drops.load(),evicted=stats.evictedUnits.load(),failures=errors.load();
+            const auto line=Summary(end,at,lost,evicted,failures,closed,
+                final&&(!closed||lost||failures||evicted||stats.oversize.load()));
+            if(final){
+                stats.lost=lost;
+                if(!window.Summary(path,line,header,true)){++errors;return false;}
+            }else{
+                const auto units=std::count(text.begin(),text.end(),'\n');
+                text+=line;
+                if(!window.Append(path,text,static_cast<Id>(units),header)){++errors;return false;}
+            }
             stats.pending=queue.head.load()-end;
             bytes=window.Size();if(closed)finished=1;return true;
         };

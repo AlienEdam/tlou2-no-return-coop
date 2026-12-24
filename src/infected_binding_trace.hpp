@@ -152,6 +152,10 @@ private:
     Id pendingEnd_{};
     std::atomic<Id> limitFrom_{};
     std::atomic<Storage> stopped_{Storage::Ready};
+    void Dropped(Id n){
+        dropped_+=n;
+        result_trace::Stats(result_trace::Binding).lost+=n;
+    }
     void Publish(Fact row){
         auto& slot=slots_[row.serial%Capacity];
         auto old=slot.stamp.load();
@@ -235,12 +239,12 @@ public:
             batch_.reserve(Capacity+1);
             if(pendingEnd_-next>=Capacity){
                 Fact lost{};lost.serial=pendingEnd_-Capacity;lost.seal=Seal(lost);
-                dropped_+=lost.serial-next+1;next=lost.serial+1;batch_.push_back(lost);
+                Dropped(lost.serial-next+1);next=lost.serial+1;batch_.push_back(lost);
             }
             for(;next<=pendingEnd_;++next){
                 Fact row{};
                 if(!Copy(next,row)){
-                    row={};row.serial=next;row.seal=Seal(row);++dropped_;
+                    row={};row.serial=next;row.seal=Seal(row);Dropped(1);
                 }
                 batch_.push_back(row);
             }
