@@ -435,6 +435,7 @@ inline void InFlight(const ej::Signer& signer){
                 if(j==3)Check(!p.Open(owner,2,again+2),"next threshold stays stock");
                 Check(c.Member(scope,p.At(j,0),again+3,true,0,p.Live)==th::Construct&&
                       !c.TicketFor(p.order[j]),"all remaining originals register normally");
+                Check(!c.Member(scope,p.At(j,0),again+4,false,1,p.Live),"ordinary append no longer earns copies");
             }
         }
         p.Match(phase==1?1:7);
@@ -498,6 +499,32 @@ inline void StopAtEveryCopy(const ej::Signer& signer){
 }
 
 inline void LateCopies(const ej::Signer& signer){
+    // An overlapping second threshold can reach the same stalker while
+    // its first-wave copy still owns the next natural spawn number.
+    for(bool started:{false,true}){
+        Copies pair(signer);
+        pair.Agree(1);
+        for(unsigned i=0;i<2;++i)for(unsigned k=0;k<3;++k)pair.Append(pair.At(i,k),k!=2);
+        pair.Append(pair.At(2,0),true);pair.Link();
+        const auto earlier=pair.At(2,1),later=pair.At(3,0);
+        const auto t=pair.Reserve(true,earlier,pair.now+1);
+        pair.Made(pair.h,t);
+        Check(pair.h.Member(18,earlier,pair.now+1,false,t.row.id,pair.Live),"first stalker extra");
+        if(started)pair.Agree(2);
+        const auto stop=pair.now+1808;
+        pair.Packet(true,stop,stop+16);pair.Packet(false,stop+16,stop+32);
+        auto second=[&](Id at){
+            return started?pair.g.Member(25,later,at,true,0,pair.Live):pair.Open(false,2,at);
+        };
+        Check(second(stop+48)==(started?Id(th::Wait):th::Pending),"stock cannot consume the first track's ordinal");
+        const auto guest=pair.Reserve(false,earlier,stop+64);
+        Check(guest.row==t.row&&pair.Last(false,guest,stop+64)==th::Construct,"earlier number survives later request");
+        pair.Made(pair.g,guest);
+        Check(!pair.g.Member(25,earlier,stop+64,false,t.row.id,pair.Live),"earlier track complete");
+        ++pair.proof[1].ordinal;pair.Link();
+        Check(second(stop+80)==(started?Id(th::Construct):0)&&!pair.g.TicketFor(1),"release the later original");
+        pair.Match(5);
+    }
     Copies p(signer);
     p.Agree(1);
     p.Append(p.At(0,0),true);p.Link();

@@ -301,6 +301,14 @@ class Channel {
         boss_setup::Key key{};
         std::array<Opening,2> openings{};
         State state{};
+        // The two tracks can use the same stalker or clicker source.
+        // An unnumbered second-wave original must not take an earlier
+        // copy's occurrence while that copy is still in flight.
+        bool EarlierArrivals(unsigned track)const{
+            const auto& first=openings[0];
+            return track==1&&!state.closed&&!first.finished&&first.scope==state.scope&&
+                (state.host?first.started:state.Needs(0));
+        }
     };
     // The worker and the VM publish in opposite directions. Neither
     // waits for the other. Only the worker touches wire_.
@@ -374,6 +382,8 @@ public:
                     o.started=true;
                     return finish("finish signed arrivals",o.scope);
                 }
+                if(!closed&&bound&&!o.started&&view.EarlierArrivals(t))
+                    return finish("waiting for earlier arrivals",Pending);
                 if(!o.started)o.finished=true;
                 return finish(why,0);
             };
@@ -498,9 +508,11 @@ public:
             if(before){
                 if(!live){
                     if(s.path[t]!=Path::Stock)s.Stop(r);
+                    if(r.copy&&r.index==2)o.finished=true;
                     return r.copy?Skip:Construct;
                 }
                 const auto action=s.Prepare(token,r,p,now);
+                if(action==Construct&&!r.copy&&s.armed[i].row.request!=r&&view.EarlierArrivals(t))return Wait;
                 if(action==Skip&&r.index==2)o.finished=true;
                 return action;
             }
