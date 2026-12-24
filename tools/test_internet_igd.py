@@ -19,9 +19,23 @@ def envelope(body):
             '"><s:Body>' + body + '</s:Body></s:Envelope>').encode()
 
 
-def run(exe, pc3=False):
+def run(exe, pc3=False, replacement=None):
     entries, calls, errors = {}, [], []
-    readbacks = []
+    readbacks, writes, deletes = [], [], []
+    # For each score, slots 0-2 are created here. Slots 3-4 already
+    # belong to someone else, even when the label happens to match.
+    def row(original, score):
+        values = dict(original)
+        if not score & 1:
+            values["NewInternalClient"] = socket.inet_ntoa(bytes((127, 0, 0, 2)))
+        if not score & 2:
+            values["NewInternalPort"] = "28774"
+        if not score & 4:
+            values["NewEnabled"] = "0"
+        if not score & 8:
+            values["NewPortMappingDescription"] = "Manual"
+        return values
+
     base = 28771
     occupied = base + 2
     if pc3:
@@ -74,6 +88,10 @@ def run(exe, pc3=False):
                     values = {"NewExternalIPAddress": "203.0.113.101"}
                 elif name == "GetGenericPortMappingEntry":
                     index = int(args["NewPortMappingIndex"])
+                    if replacement == "restored":
+                        assert index == 0
+                        self.fault(713)
+                        return
                     assert len(readbacks) == 7 and index in (0, 1, 2)
                     values = dict(entries[base + 4], NewExternalPort=str(base + 4),
                                   NewProtocol="TCP" if index == 0 else "UDP",
@@ -86,7 +104,27 @@ def run(exe, pc3=False):
                             self.fault(714)
                             return
                         values = dict(entries[port])
-                        if pc3 and port in range(28776, 28780):
+                        if replacement and port == 29101:
+                            readbacks.append(port)
+                            if len(readbacks) == 2:
+                                # Replace the lost entry before the next check. The
+                                # enumeration case even copies the former label.
+                                if replacement != "restored":
+                                    entries[port]["NewPortMappingDescription"] = "Manual"
+                                entries[port]["NewLeaseDuration"] = "0"
+                                self.fault(401 if replacement == "restored" else 714)
+                                return
+                        elif pc3 and 29000 <= port < 29080:
+                            score, slot = divmod(port - 29000, 5)
+                            if slot == 0:
+                                # Restore the original fields after readback. Once
+                                # lost, a record must stay lost even on a later match.
+                                if port not in readbacks:
+                                    readbacks.append(port)
+                                    values = row(values, score)
+                            else:
+                                values = row(values, score)
+                        elif pc3 and port in range(28776, 28780):
                             assert values["NewInternalPort"] == str(28772 + port % 2)
                             assert values["NewEnabled"] == "1"
                             values["NewPortMappingDescription"] = "Router label"
@@ -111,20 +149,29 @@ def run(exe, pc3=False):
                     elif name == "AddPortMapping":
                         assert args["NewInternalClient"] == "127.0.0.1"
                         assert args["NewEnabled"] == "1" and args["NewLeaseDuration"] == "3600"
+                        writes.append(port)
                         if port == occupied:
                             self.fault(718)
                             return
                         expected = {base + 1: base + 1, base + 3: base + 1, base + 4: base + 2}
                         if pc3:
                             expected = {p: 28772 + p % 2 for p in (28776, 28777, 28778, 28779, 28782)}
+                        if replacement:
+                            expected = {29101: 29101, 29102: 29102}
+                        if pc3 and 29000 <= port < 29080:
+                            expected = {port: 28772}
                         # The attempt at the next base may also meet the existing reservation on its first port.
                         assert int(args["NewInternalPort"]) == expected[port]
                         entries[port] = {key: args[key] for key in ("NewInternalPort", "NewInternalClient",
                                                                     "NewEnabled", "NewPortMappingDescription", "NewLeaseDuration")}
+                        if pc3 and 29000 <= port < 29080 and (port - 29000) % 5 == 0:
+                            for slot in (3, 4):
+                                entries[port + slot] = row(entries[port], (port - 29000) // 5)
                         if pc3 and port == 28782:
                             entries[port]["NewInternalClient"] = "127.0.0.2"
                     elif name == "DeletePortMapping":
                         assert port in entries and port != occupied
+                        deletes.append(port)
                         del entries[port]
                     else:
                         raise AssertionError(name)
@@ -154,22 +201,34 @@ def run(exe, pc3=False):
         server.start()
         discovery.start()
         try:
-            mode = "internet-igd-pc3" if pc3 else "internet-igd-loopback"
+            mode = replacement or ("internet-igd-pc3" if pc3 else "internet-igd-loopback")
             subprocess.run([exe, mode, str(ssdp.getsockname()[1])], check=True, timeout=20)
         finally:
             http.shutdown()
             server.join(3)
             discovery.join(11)
     assert not errors, errors
-    if pc3:
-        assert set(entries) == {28780, 28781, 28782}
-        assert calls.count("AddPortMapping") == 9 and calls.count("DeletePortMapping") == 4
-        # For each port, two additional lookups guard renewal and removal.
-        assert [readbacks.count(p) for p in range(28776, 28780)] == [4, 4, 3, 3]
-        print("PASS r804 PC3 six 7/15 readbacks, both renewals, cleanup, manual rule and other clients protected")
+    if replacement:
+        assert set(entries) == {29101} and entries[29101]["NewLeaseDuration"] == "0"
+        assert writes == [29101, 29102] + ([] if replacement == "cancel" else [29102])
+        assert deletes == [29102] and len(readbacks) == (3 if replacement == "cancel" else 4)
         return
-    assert not entries and calls[:3] == ["SSDP", "description", "GetExternalIPAddress"]
-    assert calls.count("AddPortMapping") == 5 and calls.count("DeletePortMapping") == 3, calls
+    if pc3:
+        assert {p for p in entries if p < 29000} == set(range(28776, 28783))
+        assert [p for p in writes if p < 29000] == [28776, 28777, 28778, 28779, 28782]
+        assert [readbacks.count(p) for p in range(28776, 28780)] == [3, 3, 2, 2]
+        print("PASS r804 PC3 six 7/15 readbacks stay usable without renewing or deleting rewritten rules")
+        for score in range(16):
+            p = 29000 + 5 * score
+            assert readbacks.count(p) == 1
+            assert [writes.count(p + i) for i in range(5)] == [1, 1 + (score == 15), 1, 0, 0], score
+        assert deletes == [29075, 29076, 29077], deletes
+        print("PASS r804 all 16 gateway scores with independent readback, tracked and untracked renewal and cancel")
+        return
+    # Control lost ownership during the simulated mismatches. Gameplay
+    # and the first partial pair still have exact, current Add records.
+    assert set(entries) == {base + 4} and calls[:3] == ["SSDP", "description", "GetExternalIPAddress"]
+    assert calls.count("AddPortMapping") == 5 and deletes == [base + 1, base + 3], calls
     assert len(readbacks) == 9 and calls.count("GetGenericPortMappingEntry") == 3
     print("PASS r741 both readbacks, wrong client, port, rewritten description, disabled, missing, generic fallback and unknown lease")
     print("PASS r270 loopback SSDP discovery, IGD SOAP mapping conflict, external address and owned deletion")
@@ -178,3 +237,6 @@ def run(exe, pc3=False):
 if __name__ == "__main__":
     run(sys.argv[1])
     run(sys.argv[1], pc3=True)
+    for case in ("manual", "cancel", "restored"):
+        run(sys.argv[1], replacement=case)
+    print("PASS r804 missing via specific or generic lookup, manual replacement, renewal, cancel and copied label")

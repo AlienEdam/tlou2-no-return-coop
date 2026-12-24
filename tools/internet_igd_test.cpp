@@ -3,11 +3,25 @@
 int main(int argc,char** argv) {
     if(argc!=3)return 2;
     const bool pc3=std::string_view(argv[1])=="internet-igd-pc3";
-    if(!pc3&&std::string_view(argv[1])!="internet-igd-loopback")return 2;
+    const std::string_view mode=argv[1];
+    const bool replaced=mode=="manual"||mode=="cancel"||mode=="restored";
+    if(!pc3&&!replaced&&mode!="internet-igd-loopback")return 2;
     const auto port=std::stoul(argv[2]);if(!port||port>65535)return 2;
     WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))return 3;
     struct Cleanup{~Cleanup(){WSACleanup();}} cleanup;
     native_join::internet::Gateway gateway({0x7f000001,0x7f000001},0x7f000001,static_cast<unsigned short>(port));
+    if(replaced){
+        using namespace native_join::internet;
+        Mapping map(gateway,29100,true,true);
+        if(!map.Tick(0,true)||map.Get().state!=State::Ready||map.Get().port!=29100)return 20;
+        // The first periodic check loses the gameplay port. The control
+        // lease remains ours throughout the replacement and cancellation.
+        for(auto expected:{PortCheck::Match,PortCheck::Missing,PortCheck::Match})
+            if(gateway.Readback(29101,29101)!=expected||gateway.Readback(29102,29102)!=PortCheck::Match)return 21;
+        if(mode!="cancel"&&(!map.Tick(RenewMs,true)||map.Get().state!=State::Ready))return 22;
+        if(!map.Release())return 23;
+        return 0;
+    }
     if(pc3){
         using namespace native_join::internet;
         if(!gateway.Discover(gateway.Lan()))return 9;
@@ -26,6 +40,18 @@ int main(int argc,char** argv) {
         if(gateway.Add(28780,28772,LeaseSeconds)!=AddResult::Conflict||!gateway.Remove(28780))return 13;
         if(gateway.Add(28781,28772,LeaseSeconds)!=AddResult::Ok||!gateway.Remove(28781))return 14;
         if(gateway.Add(28782,28772,LeaseSeconds)!=AddResult::Ok||!gateway.Remove(28782))return 15;
+        // Separate ports make the read, renew and cancel decisions independent.
+        for(unsigned score=0;score<16;++score){
+            const unsigned p=29000+5*score;
+            const bool usable=(score&7)==7;
+            const auto expected=usable?AddResult::Ok:AddResult::Conflict;
+            auto add=[&](unsigned ext){return gateway.Add(ext,28772,LeaseSeconds);};
+            if(add(p)!=AddResult::Ok||gateway.Readback(p,28772)!=(usable?PortCheck::Match:PortCheck::Mismatch)||
+               !gateway.Remove(p))return 16;
+            if(add(p+1)!=AddResult::Ok||add(p+1)!=expected||!gateway.Remove(p+1))return 17;
+            if(add(p+2)!=AddResult::Ok||!gateway.Remove(p+2))return 18;
+            if(add(p+3)!=expected||!gateway.Remove(p+3)||!gateway.Remove(p+4))return 19;
+        }
         return 0;
     }
     native_join::internet::Mapping map(gateway,28771,true,true);

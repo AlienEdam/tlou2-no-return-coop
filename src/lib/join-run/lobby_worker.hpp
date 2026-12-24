@@ -80,6 +80,7 @@ inline void Apply(const State& job,const Result& result,direct::Service& svc,Sha
             // the probes to the same destination or replaces a proven peer.
             if(code.endpoint!=svc.path.candidate)svc.path.Target(code.endpoint,now);
             svc.lobby.phase=Phase::Joining;
+            svc.CheckMenuReply();
             trace::Record(job.Trace(),now,"address_accepted");return;
         }
         svc.Found(code,now);

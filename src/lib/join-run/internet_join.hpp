@@ -56,7 +56,6 @@ struct Snapshot {
 };
 inline std::atomic<std::shared_ptr<const Snapshot>> published;
 inline std::atomic<bool> menuOpen{},hosted{};
-inline std::wstring leaseFile;
 // The gateway worker publishes the adapter address for local display only.
 // No private endpoint goes into a rendezvous offer, status or clipboard.
 inline std::atomic<std::uint32_t> localAddress{};
@@ -105,7 +104,6 @@ template<class Router> class Mapping {
     Snapshot result_{};
     bool RemovePair(){
         if(!ClearPorts(router_,mapped_,verify_))return false;
-        if(verify_)router_.Forget();
         mapped_=0;return true;
     }
     void Show(State state, std::uint32_t wan = 0) {
@@ -131,8 +129,7 @@ template<class Router> class Mapping {
         const unsigned first = owned_ ? mapped_ : nextCandidate_;
         // A contiguous pair is required. A conflicting reservation is rolled back before trying the successor.
         for (unsigned base = first; base <= 65533 && base < first + 16; ++base) {
-            if(verify_&&!owned_&&!router_.Remember(base)){Show(State::Refused,wan);return;}
-            if(verify_)mapped_=static_cast<std::uint16_t>(base); // An Add may succeed without a reply.
+            if(verify_)mapped_=static_cast<std::uint16_t>(base); // Roll back any successful half of the pair.
             const auto game = router_.Add(base + 1, local_ + 1, LeaseSeconds);
             auto control = AddResult::Refused;
             if (game == AddResult::Ok) control = router_.Add(base + 2, local_ + 2, LeaseSeconds);

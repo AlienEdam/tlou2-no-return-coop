@@ -72,8 +72,6 @@ void Serve(std::stop_token stop,std::uint16_t base,bool enabled,const std::atomi
            const std::atomic<bool>& canHost) {
     try {
         networkActivity.Begin();
-        if(!leaseFile.empty()&&GetFileAttributesW(leaseFile.c_str())!=INVALID_FILE_ATTRIBUTES)
-            Gateway(stop,MainRoute()).Discover(0);
         std::mutex mutex;
         std::condition_variable_any wake;
         std::unique_lock lock(mutex);

@@ -157,6 +157,103 @@ inline void Matrix(){
     std::puts("PASS r804 all 312 menu NAT schedules through encrypted exchange, UDP proof and signed setup");
 }
 
+// Advance the guest's HTTP clock without sleeping or using the network.
+// HOST has independent access to the same two in-memory feeds.
+struct TimedGuest {
+    rv::Fake& bus;
+    Time now{};
+    struct Call {unsigned provider;bool post;Time begin,end,limit;};
+    std::vector<Call> calls;
+    bool online[2]{};
+    explicit TimedGuest(rv::Fake& b):bus(b){}
+    Time Now()const{return now;}
+    bool Advance(unsigned i,bool post,Time until){
+        Check(now<until&&until-now<=1500&&until<start+setup::RaceMs,"bounded guest operation");
+        const auto begin=now;
+        const bool ok=online[i]&&now+50<until;
+        now=ok?now+50:until;
+        calls.push_back({i,post,begin-start,now-start,until-start});
+        return ok;
+    }
+    bool PostUntil(unsigned i,const std::string& topic,const std::string& body,Time until){
+        return Advance(i,true,until)&&bus.Post(i,topic,body);
+    }
+    bool GetUntil(unsigned i,const std::string& topic,std::string& body,Time until){
+        return Advance(i,false,until)&&bus.Get(i,topic,body);
+    }
+};
+enum class Return {Offering,Backup,Neither};
+inline void LateReply(unsigned provider,Return service,Time sendAt,bool lastPoll=false){
+    Pair p(net::hostEp,lastPoll?net::guestEp:Endpoint{});
+    TimedGuest guest(p.bus);
+    guest.online[provider]=true;
+    const auto& job=p.g.lobby;
+    lobby::Exchange exchange(job.code,job.menuTag);
+    auto pump=[&](Time elapsed){
+        guest.now=start+elapsed;
+        return rv::Pump(exchange,guest,p.g,*p.guest,guest.now);
+    };
+    Check(!pump(400).remote&&guest.now==start+2000&&guest.calls.size()==3,"one full request timeout");
+    const auto& lost=guest.calls[provider?0:2];
+    Check(lost.provider!=provider&&lost.post&&lost.end-lost.begin==1500,"failed provider consumed 1500 ms");
+    Check(!pump(2150).remote,"guest checks just before HOST publishes");
+    p.Pump(false,start+2250);
+    const Time offered=lastPoll?8199:2950;
+    Check(pump(offered-50).remote&&guest.now==start+offered&&job.phase==lobby::Phase::Joining&&
+          guest.calls.back().provider==provider,"offer accepted from the reachable provider");
+    if(lastPoll){
+        Check(guest.calls.back().limit==8200&&p.g.replyPending,"late lookup preserves a complete return attempt");
+    }else{
+        const auto n=guest.calls.size();
+        for(Time t=3100;t<=7150;t+=150)pump(t);
+        Check(!p.g.replyPending&&guest.calls.size()==n,"no blind return or extra lookup while waiting for STUN");
+        guest.now=start+7200;
+        p.g.path.advertised=net::guestEp;
+        p.g.CheckMenuReply();
+        Check(p.g.replyPending,"first guest observation wakes the return worker");
+    }
+    guest.calls.clear();
+    p.g.replyPending=false;
+    guest.online[provider]=service==Return::Offering;
+    guest.online[1-provider]=service==Return::Backup;
+    const auto result=pump(sendAt);
+    const auto& calls=guest.calls;
+    Check(!calls.empty()&&calls.front().post&&calls.front().provider==provider&&calls.front().begin==sendAt,
+          "first send is through the provider that supplied this offer");
+    if(sendAt<=8350)Check(calls.front().limit==sendAt+1500,"offering provider has its full budget");
+    const bool down=service==Return::Neither;
+    Check(result.unavailable==down&&job.MenuUnavailable()==down&&guest.now<job.deadline&&
+          job.deadline==start+10000&&p.guest->preRun.InviteDeadline()==job.deadline&&
+          !lobby::Current(job,p.g,*p.guest,job.deadline)&&p.g.path.candidate==net::hostEp,
+          "correct warning before the original deadline, direct probes still active");
+    if(service==Return::Offering&&sendAt<=7300){
+        Check(result.ready&&calls.size()==3&&calls[0].end==sendAt+50&&!calls[1].post&&
+              calls[1].provider==provider&&calls[1].end==sendAt+100&&calls[2].post&&
+              calls[2].provider!=provider,"publish and confirm before touching the failed provider");
+    }else if(service!=Return::Offering){
+        Check(!result.ready&&calls.size()==(sendAt>=8350?1u:2u),"only attempts that fit before timeout");
+        if(calls.size()>1)Check(calls[1].provider!=provider&&calls[1].post,"try the other provider second");
+    }
+    const auto received=p.Pump(false,guest.now);
+    Check(received.remote.has_value()==!down&&!p.h.path.peer.port&&!p.g.path.peer.port&&
+          !p.host->preRun.link.verified&&!p.guest->preRun.link.verified,"messages alone never pair the seats");
+    if(!down)Check(p.h.path.candidate==net::guestEp,"HOST learned the observed guest endpoint");
+    std::printf("Menu return provider %u offer %llu send %llu operations %zu done %llu confirmed %u warning %u\n",
+        provider,offered,sendAt,calls.size(),guest.now-start,unsigned(result.ready),unsigned(job.MenuUnavailable()));
+}
+inline void Timing(){
+    for(unsigned provider:{0u,1u}){
+        LateReply(provider,Return::Offering,7200);
+        LateReply(provider,Return::Offering,7300);
+        LateReply(provider,Return::Backup,7300);
+        LateReply(provider,Return::Neither,7300);
+        LateReply(provider,Return::Neither,8350);
+        LateReply(provider,Return::Offering,8501);
+    }
+    LateReply(0,Return::Offering,8199,true);
+    std::puts("PASS r804 2950 ms offer, 7200 ms observation, either provider, reserved send, late outage and UDP deadline");
+}
+
 inline void Edges(){
     {
         Pair p(net::hostEp,net::guestEp,true);
@@ -255,7 +352,7 @@ inline void Run(){
     const bool enabled=std::exchange(setup::enabled,true);
     const bool allowed=std::exchange(setup::internetAllowed,true);
     const auto ticket=setup::requested.load();
-    Edges();Matrix();
+    Edges();Timing();Matrix();
     setup::requested=ticket;setup::internetAllowed=allowed;setup::enabled=enabled;
 }
 }

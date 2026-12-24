@@ -58,6 +58,14 @@ class Service {
 public:
     Resolver dns;
     lobby::State lobby;
+    std::condition_variable replyWake;
+    bool replyPending{}; // Protected by the join mutex, like the path.
+    void CheckMenuReply(){
+        if(lobby.menuTag&&lobby.phase==lobby::Phase::Joining&&path.advertised.port){
+            replyPending=true;
+            replyWake.notify_one();
+        }
+    }
     Path path;
     Diagnostics diag;
     std::uint64_t guestTicket{};
@@ -72,7 +80,7 @@ public:
         }
     }
     void Clear(){
-        punchLogged=menu_=initialCheckDone_=false;observedBy_={};
+        replyPending=punchLogged=menu_=initialCheckDone_=false;observedBy_={};
         lobby.Stop();path.Clear();discovery_={};guestTicket=0;hostEnteredRun_=false;hostEnded_=false;discovering_=false;dnsGeneration_=0;retryStun_=0;diag={};
     }
     void Begin(bool guest,const Code& code,std::uint64_t ticket,std::uint64_t now,bool menu=false){
@@ -218,7 +226,10 @@ public:
                 for(const auto& p:discovery_.probes)if(p.server==from&&p.mapped.port){observed=p.mapped;break;}
                 if(!menu_)path.advertised=discovery_.First();
                 else{
-                    if(!path.advertised.port){path.advertised=observed;observedBy_=from;}
+                    if(!path.advertised.port){
+                        path.advertised=observed;observedBy_=from;
+                        CheckMenuReply();
+                    }
                     else if(observed!=path.advertised)
                         join_observation::Note(join_observation::Stun,"different_endpoint",observed.ip,observed.port);
                     if(discovery_.Count()>=2)RefreshMapping();

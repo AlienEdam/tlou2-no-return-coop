@@ -4,6 +4,7 @@
 #include <vector>
 
 namespace native_join::lobby {
+inline constexpr std::uint64_t WorkerIntervalMs=150;
 struct Result {
     bool ready{},unavailable{};
     std::optional<direct::Code> remote;
@@ -54,6 +55,7 @@ class Exchange {
     unsigned failedRounds_{},failedWrites_{};
     std::uint64_t pairEpoch_{};
     bool answered_{};
+    unsigned replyProvider_{};
     trace::Context context_{};
     std::uint64_t guestAttempt_{};
     void Note(std::uint64_t now,const char* step,const char* why,unsigned i)const{
@@ -76,27 +78,30 @@ class Exchange {
         }
         return false;
     }
-    // Reserve a full WinHTTP operation before starting either half of delivery.
-    // A deferred readback resumes without posting the same bytes again.
+    // Menu guests can use a shorter final request. Other callers reserve
+    // a full operation, including the host's polling and retry slots.
     template<class Transport,class Clock>
     bool Deliver(Transport& transport,Delivery& d,unsigned i,const Clock& clock,std::uint64_t until,
-                 std::string* feed=nullptr) {
+                 std::string* feed=nullptr,bool menuGuest=false) {
         if(d.confirmed[i])return true;
         const auto now=clock();
-        if(now<d.retry[i]||now+budget_>until)return false;
+        if(now<d.retry[i]||now>=until||(!menuGuest&&now+budget_>until))return false;
         d.retry[i]=0;
         const auto step=&d==&requestPost_?"lookup_sent":&d==&replyPost_?"reply_sent":
             offer_ && &d==&offer_->delivery?"offer_sent":"publication_sent";
         if(!d.posted[i]){
-            const auto end=now+budget_;
+            const auto end=(std::min)(now+budget_,until);
             if constexpr(requires{transport.PostUntil(i,cipher_.topic,d.wire,end);})
                 d.posted[i]=transport.PostUntil(i,cipher_.topic,d.wire,end);
             else d.posted[i]=transport.Post(i,cipher_.topic,d.wire);
             Note(clock(),step,d.posted[i]?"ok":clock()>=end?"timeout":"post_failed",i);
         }
         if(d.posted[i]){
-            const auto end=clock()+budget_;
-            if(end>until)return false;
+            const auto at=clock();
+            // A late successful reply POST can still reach HOST. Do not
+            // turn lack of time to confirm it into a service outage.
+            if(at>=until||(at+budget_>until&&(!menuGuest||!feed)))return false;
+            const auto end=(std::min)(at+budget_,until);
             std::string cached;
             auto& body=feed?*feed:cached;
             bool read;
@@ -189,6 +194,7 @@ class Exchange {
         if(!code||code->reply==guest){Note(now,"address","invalid_payload",provider);return;}
         if(guest){
             answerTo_=message.id;answered_=true;
+            if(state.menuTag)replyProvider_=provider;
         }else{
             const auto invite=direct::Code::Read(std::wstring(local.begin(),local.end()));
             if(!invite||!direct::Equal(direct::ReplyTag(invite->value,code->endpoint),code->value)){Note(now,"address","reply_mismatch",provider);return;}
@@ -236,13 +242,20 @@ public:
         };
         if(now>=state.deadline||state.phase==Phase::Off||state.phase==Phase::Fallback)return result;
         Sync(state,false,now);
+        // Keep the original UDP deadline. Finish menu HTTP early enough to
+        // apply a failure to the live attempt before the menu times out.
+        const auto replyBy=state.menuTag&&state.deadline>WorkerIntervalMs?
+            state.deadline-WorkerIntervalMs:state.deadline;
         if(state.phase==Phase::Joining){
             if(local.empty()||!answered_)return result;
             if(replyPost_.wire.empty())replyPost_.wire=cipher_.Seal(New(Kind::Reply,answerTo_,local),seconds);
-            for(unsigned i=0;i<2;++i)Deliver(transport,replyPost_,i,clock,state.deadline);
+            for(unsigned i:{replyProvider_,1u-replyProvider_})
+                Deliver(transport,replyPost_,i,clock,replyBy,nullptr,state.menuTag!=0);
             if(state.menuTag){
                 result.ready=replyPost_.confirmed[0]||replyPost_.confirmed[1];
-                result.unavailable=!result.ready&&replyPost_.retry[0]&&replyPost_.retry[1];
+                const bool failed=replyPost_.retry[0]||replyPost_.retry[1];
+                const bool exhausted=(replyPost_.retry[0]&&replyPost_.retry[1])||clock()>=replyBy;
+                result.unavailable=failed&&exhausted&&!replyPost_.posted[0]&&!replyPost_.posted[1];
             }
             return result;
         }
@@ -287,16 +300,21 @@ public:
             requestPost_.wire=cipher_.Seal(request,seconds);
             request_=request.id;guestAttempt_=request.attempt;
         }
+        // Even a slow lookup must leave a worker turn and one complete
+        // reply POST to the provider that actually returned the offer.
+        const bool menuLookup=state.menuTag&&state.phase==Phase::Lookup;
+        const auto reserve=budget_+WorkerIntervalMs;
+        const auto pollBy=menuLookup?(replyBy>reserve?replyBy-reserve:0):state.deadline;
         bool attempted=false,online=false;
         for(unsigned i=0;i<2&&!result.remote;++i){
             if(clock()<retry_[i])continue;
             if(clock()+budget_>state.deadline)break;
-            const auto until=offer_?(std::min)(state.deadline,offer_->Retry(clock(),budget_)):state.deadline;
+            const auto until=offer_?(std::min)(pollBy,offer_->Retry(clock(),budget_)):pollBy;
             if(clock()>=until)break;
             std::string body;
             if(state.phase==Phase::Lookup&&!requestPost_.confirmed[i]){
                 if(state.menuTag&&clock()>=requestPost_.retry[i])attempted=true;
-                if(!Deliver(transport,requestPost_,i,clock,state.deadline,&body))continue;
+                if(!Deliver(transport,requestPost_,i,clock,until,&body,menuLookup))continue;
             }else{
                 bool read=false;
                 if constexpr(requires{transport.GetUntil(i,cipher_.topic,body,until);})
@@ -305,7 +323,9 @@ public:
                 else break;
                 if(!read){
                     if(clock()>=until){
-                        Note(clock(),"poll",until==state.deadline?"timeout":"yield_to_retry",i);break;
+                        Note(clock(),"poll",until==pollBy?"timeout":"yield_to_retry",i);
+                        if(menuLookup)attempted=true;
+                        break;
                     }
                     Note(clock(),"poll","read_failed",i);
                     attempted=true;retry_[i]=clock()+retryMs_;continue;
