@@ -64,6 +64,28 @@ inline constexpr std::uint64_t PlayerSymbol=Sid("player");
 
 // Two spare flag bits in a signed host roster entry. Zero is a legacy or unreadable sample.
 enum class PairOwner : std::uint8_t { Unknown, Free, Host, Guest };
+// Named lives have neither a location nor an occurrence. In a negotiated
+// host row these fields carry the current snapshot and its per-phase step.
+// Source HP identifies a delayed attack callback after a host-only update.
+inline constexpr std::uint8_t HasParameters=64;
+inline constexpr std::uint16_t ParameterVersion=8;
+struct HealthParameters {
+    std::uint32_t maximum{};
+    std::uint16_t sequence{};
+    unsigned phase{};
+    float sourceHp{};
+    bool operator==(const HealthParameters&)const=default;
+    bool OlderThan(const HealthParameters& prev)const{
+        return phase<prev.phase||(phase==prev.phase&&sequence<prev.sequence);
+    }
+    std::uint64_t Pack()const{
+        return maximum|(std::uint64_t(phase)<<25)|(std::uint64_t(std::bit_cast<std::uint32_t>(sourceHp))<<32);
+    }
+    bool Valid(float hp)const{
+        return sequence&&maximum&&maximum<=0x1000000&&hp>=1.f&&hp<=float(maximum)&&
+            ((phase==1&&std::isfinite(sourceHp)&&sourceHp>=0)||(phase==2&&sourceHp==0));
+    }
+};
 struct EnemyEntry {
     std::uint64_t spawner{},location{},id{};
     std::uint16_t occurrence{};
@@ -73,6 +95,7 @@ struct EnemyEntry {
     std::uint8_t recipe{};
     std::uint64_t deathTarget{},bulletSerial{};
     PairOwner partner{};
+    HealthParameters parameters{};
     bool operator==(const EnemyEntry&) const=default;
 };
 struct EnemyPage {
@@ -90,10 +113,14 @@ inline EnemyPayload EncodeEnemies(const EnemyPage& p) {
     auto put=[&](std::uint64_t value,std::size_t bytes){for(std::size_t i=0;i<bytes;++i)out[at++]=static_cast<std::uint8_t>(value>>(i*8));};
     auto real=[&](float value){put(std::bit_cast<std::uint32_t>(value),4);};
     const bool bullets=p.guestDeaths&&std::any_of(p.entries.begin(),p.entries.end(),[](const auto& e){return e.bulletSerial!=0;});
-    put(EnemyMagic,4);put(bullets?GuestBulletDeathsVersion:p.guestDeaths?GuestDeathsVersion:EnemyVersion,2);put(p.count,1);put(static_cast<std::uint8_t>(p.role),1);
+    const bool parameters=std::any_of(p.entries.begin(),p.entries.end(),[](const auto& e){return e.parameters.sequence!=0;});
+    put(EnemyMagic,4);put(parameters?ParameterVersion:bullets?GuestBulletDeathsVersion:p.guestDeaths?GuestDeathsVersion:EnemyVersion,2);put(p.count,1);put(static_cast<std::uint8_t>(p.role),1);
     put(p.sender,8);put(p.receiver,8);put(p.seq,4);put(p.epoch,4);put(p.serial,4);put(p.total,4);
     for(const auto& e:p.entries) {
-        put(e.spawner,8);put(p.guestDeaths?e.deathTarget:e.location,8);put(e.id,8);put(e.occurrence,2);put(e.flags|(static_cast<unsigned>(e.partner)<<4),1);put(e.recipe,1);
+        const bool paired=e.parameters.sequence!=0;
+        put(e.spawner,8);put(paired?e.parameters.Pack():p.guestDeaths?e.deathTarget:e.location,8);
+        put(e.id,8);put(paired?e.parameters.sequence:e.occurrence,2);
+        put(e.flags|(static_cast<unsigned>(e.partner)<<4)|(paired?HasParameters:0),1);put(e.recipe,1);
         if(bullets)put(e.bulletSerial,8);else{real(e.x);real(e.y);}
         real(e.z);real(e.health);put(e.sampleAgeMs,4);
     }
@@ -107,10 +134,13 @@ inline bool DecodeEnemies(std::span<const std::uint8_t> in,EnemyPage& p) {
     if(get(4)!=EnemyMagic)return false;
     const auto version=get(2);
     const bool bullets=version==GuestBulletDeathsVersion;
-    if(version!=EnemyVersion&&version!=GuestDeathsVersion&&!bullets)return false;
+    const bool parameters=version==ParameterVersion;
+    if(version!=EnemyVersion&&version!=GuestDeathsVersion&&!bullets&&!parameters)return false;
+    bool foundParameters=false;
     const auto count=get(1),role=get(1);
     if(count>EnemiesPerPage || role<1 || role>2)return false;
     EnemyPage d;
+    if(parameters&&role!=static_cast<unsigned>(Role::Host))return false;
     d.guestDeaths=version==GuestDeathsVersion||bullets;
     if(d.guestDeaths&&(!count||role!=static_cast<unsigned>(Role::Join)))return false;
     d.count=static_cast<std::uint8_t>(count);d.role=static_cast<Role>(role);
@@ -123,7 +153,14 @@ inline bool DecodeEnemies(std::span<const std::uint8_t> in,EnemyPage& p) {
         e.spawner=get(8);
         if(d.guestDeaths)e.deathTarget=get(8);else e.location=get(8);
         e.id=get(8);e.occurrence=static_cast<std::uint16_t>(get(2));
-        const auto packed=get(1),recipe=get(1);
+        auto packed=get(1);
+        const auto recipe=get(1);
+        if(packed&HasParameters){
+            if(!parameters||i>=count||recipe||!e.occurrence||!e.id)return false;
+            e.parameters={std::uint32_t(e.location&0x1ffffff),e.occurrence,unsigned((e.location>>25)&127),
+                          std::bit_cast<float>(std::uint32_t(e.location>>32))};
+            e.occurrence=0;e.location=0;packed^=HasParameters;foundParameters=true;
+        }
         const auto flags=packed&EnemyFlagBits;
         if(packed>63||(packed>EnemyFlagBits&&(d.role!=Role::Host||flags!=EnemyAlive||!e.id)))return false;
         e.partner=static_cast<PairOwner>(packed>>4);
@@ -134,12 +171,14 @@ inline bool DecodeEnemies(std::span<const std::uint8_t> in,EnemyPage& p) {
         e.flags=static_cast<std::uint8_t>(flags);
         const auto life=e.flags&(EnemyAlive|EnemyDead|EnemyGone);
         if(life && (life&(life-1)))return false;
+        if(e.parameters!=HealthParameters{}&&(!e.parameters.Valid(e.health)||flags!=EnemyAlive))return false;
         if(!std::isfinite(e.x) || !std::isfinite(e.y) || !std::isfinite(e.z) || !std::isfinite(e.health))return false;
         if(d.guestDeaths&&i<count&&(!e.id||!e.deathTarget||e.flags!=EnemyDead||e.recipe||e.x||e.y||e.z||e.health||e.sampleAgeMs))return false;
         // The rest of a page is empty, so a page reads only one way.
         if(i<count?!e.spawner:!(e==EnemyEntry{}))return false;
         for(std::size_t j=0;j<i && i<count;++j)if(e.spawner==d.entries[j].spawner && e.occurrence==d.entries[j].occurrence)return false;
     }
+    if(parameters!=foundParameters)return false;
     if(bullets&&std::none_of(d.entries.begin(),d.entries.end(),[](const auto& e){return e.bulletSerial!=0;}))return false;
     p=d;
     return true;
@@ -252,6 +291,7 @@ private:
         DeathAction releasedAction{};
         HostDeathOrder hostOrder{};
         std::uint32_t terminalGeneration{},observedHostGeneration{},spawnGeneration{};
+        HealthParameters parameters{};
         bool namedBody{},scriptBody{},lateScriptPair{};
         std::uintptr_t deathHealthBinding{},deathActorBody{},deathActorEntry{};
         bool terminalVictimReleased{}, settlementAttempted{};
@@ -273,6 +313,7 @@ private:
         // A fresh living observation may outlive its position lease. Never carry
         // that witness through a change of body, recipe, friendliness or receiver.
         std::uint64_t scriptLiveReceiver{},scriptLiveAt{};
+        HealthParameters parameters{};
         bool scriptConflict{};
         std::uint64_t bulletSerial{},proofAt{};
         std::uint16_t occurrence{};
@@ -691,6 +732,7 @@ private:
         e.spawner=m.spawner;e.location=m.location;e.id=m.id;e.occurrence=m.occurrence;e.flags=Flags(m);e.recipe=m.recipe;
         if(m.recipe!=WaveSpawnRecipe||!m.alive||m.positionAt==m.sampleAt){e.x=m.x;e.y=m.y;e.z=m.z;}
         e.health=m.health;
+        if(e.flags==EnemyAlive&&m.namedBody&&m.parameters.Valid(e.health))e.parameters=m.parameters;
         e.sampleAgeMs=(!m.sampleAt || now<m.sampleAt)?UINT32_MAX:static_cast<std::uint32_t>((std::min)(now-m.sampleAt,static_cast<std::uint64_t>(UINT32_MAX)));
         return e;
     }
@@ -749,6 +791,8 @@ private:
         if(t->flags&EnemyAlive)plan.lowerTo=t->health;
         if(role_!=Role::Join)return;
         plan.pairedRoot=nativePlacement&&m.boundPeer&&m.boundPeer==t->id;
+        // Replaying just the scalar would bypass fallback and reset ordering.
+        if(plan.pairedRoot&&m.namedBody&&t->parameters.sequence)plan.lowerTo=0;
         // Pairing may reset while the independent native lease still owns this
         // process. Keep legacy movement off until the generation-aware manager
         // releases it; a reused ID can at most be conservatively held one poll.
@@ -808,7 +852,11 @@ private:
         if(r.alive) {
             m.absentSince=0;
             if(!m.seen){m.seen=true;m.dirty=true;Note(EnemyEventKind::Alive,m,now);}
-            m.health=plan.lowered?plan.lowerTo:r.health;
+            const auto sampled=plan.lowered?plan.lowerTo:r.health;
+            // Keep the verified maximum across ordinary wounds. The next
+            // signed row carries the new current HP at the same host step.
+            if(m.parameters.sequence&&!m.parameters.Valid(sampled))m.parameters={};
+            m.health=sampled;
             if(plan.lowered)++healthLowered_;
             if(r.located){m.located=true;m.positionAt=now;m.x=r.x;m.y=r.y;m.z=r.z;}
         }
@@ -1150,7 +1198,13 @@ private:
             if(plan.die&&!plan.reading.killed)ApplyPeerDeath(natives,plan,generation,now);
             if(plan.namedRetired||plan.skipCommit)continue;
             // Never to nothing: a copy at nothing there dies by itself, or by the kill that reports.
-            if(plan.lowerTo>0.0f && plan.reading.health-plan.lowerTo>=EnemyDamageMin){
+            // Only a living, bound script copy follows a host increase (phase
+            // clamp or reset). FollowMelee above can veto either direction.
+            bool mirror=false;
+            if constexpr(requires{natives.ScriptedHealth(plan.id);})
+                mirror=plan.namedGeneration&&plan.pairedRoot&&plan.lowerTo>0&&plan.reading.health>0&&
+                    plan.lowerTo!=plan.reading.health&&natives.ScriptedHealth(plan.id);
+            if(mirror||(plan.lowerTo>0.0f && plan.reading.health-plan.lowerTo>=EnemyDamageMin)){
                 if(!CheckNamed(natives,plan))continue;
                 natives.SetHealth(plan.id,plan.lowerTo);plan.lowered=true;
                 if constexpr(requires{natives.ObserveRosterHealth(plan.id,plan.reading.health,plan.lowerTo);})
@@ -1827,6 +1881,39 @@ public:
         Note(EnemyEventKind::Spawned,*slot,now,location);
         return true;
     }
+    struct Parameters {
+        HealthParameters stamp{};
+        float hp{};
+        std::uint32_t serial{};
+        bool operator==(const Parameters&)const=default;
+    };
+    // Called from a verified script action with a fresh actor resolution. No
+    // native calls while the roster is locked. A replacement never inherits HP.
+    Parameters ScriptParameters(const nr_enemy::Key& key,MeleeBody body,std::uint64_t host,std::uint64_t guest,
+                                std::uint64_t now,bool publish=false,Parameters result={}){
+        std::lock_guard guard(lock_);
+        if(!key||!body.slot||!body.generation||!host||!guest||!hostAuthority_||stopped_||!act_||
+           !PeerLive()||publish!=(role_==Role::Host)||ourBoot_!=(publish?host:guest)||theirSender_!=(publish?guest:host))return {};
+        const auto v=LocalLocked(key.id);
+        if(v.key!=key||!v.enrolledHandle||!v.AdmitsBody(key.id,body.slot,body.generation)||
+           !v.alive||v.friendly||!v.peerAlive||v.peerId!=key.id||v.terminalFinisher)return {};
+        auto& m=mine_[v.slot];
+        const auto* t=Find(key.spawner,key.occurrence);
+        if(!m.namedBody||m.replacement||m.repaired||m.location||m.recipe||m.occurrence||m.guestRosterCredit||
+           !m.pairedAt||m.boundPeer!=key.id||m.boundHostBoot!=host||m.boundGuestBoot!=guest||
+           !t||!Fresh(*t,now)||t->location||t->recipe||t->scriptConflict||t->firstDeadAt)return {};
+        if(!publish){
+            if(t->scriptLiveReceiver!=guest)return {};
+            // A live pair can have schedule evidence before its first HP row.
+            if(!t->parameters.Valid(t->health))return {{},0,t->serial};
+            return {t->parameters,t->health,t->serial};
+        }
+        if(!result.stamp.sequence)return {{},0,t->serial};
+        if(!result.stamp.Valid(result.hp)||result.stamp.OlderThan(m.parameters))return {};
+        m.dirty|=m.parameters!=result.stamp||m.health!=result.hp;
+        m.parameters=result.stamp;m.health=result.hp;m.sampleAt=now;
+        return result;
+    }
     struct ScriptLife {bool valid{},named{};std::uint64_t pairedAt{},hostLive{},hostDeath{};};
     ScriptLife ScriptBody(const nr_enemy::Key& key,std::uint32_t actorGeneration,std::uintptr_t handle)const{
         std::shared_lock guard(lock_);
@@ -2027,6 +2114,9 @@ public:
                 *t={};t->spawner=e.spawner;t->occurrence=e.occurrence;t->firstSeen=now;
             }
             else if(page.serial<=t->serial){++duplicateEntries_;continue;}
+            // A newer envelope cannot replace an unconsumed host result
+            // with an earlier step or generation. Death keeps its own path.
+            if(e.parameters.sequence&&e.parameters.OlderThan(t->parameters)){++duplicateEntries_;continue;}
             if(role_==Role::Join&&hostAuthority_&&page.role==Role::Host){
                 if(!e.id||e.recipe||e.location||(e.flags&(EnemyFriendly|EnemyGone))||
                    (t->serial&&t->id!=e.id)||(t->scriptLiveReceiver&&t->scriptLiveReceiver!=page.receiver)||
@@ -2040,6 +2130,7 @@ public:
                (t->deathTarget&&(e.id!=t->id||e.flags!=EnemyDead)))){++terminalRegressions_;continue;}
             ObserveDeathFlag(t->firstDeadAt,(t->flags&EnemyDead)!=0,(e.flags&EnemyDead)!=0,now);
             if(t->id!=e.id){t->deathTarget=0;t->bulletSerial=0;t->proofAt=0;}
+            t->parameters=e.parameters;
             t->serial=page.serial;t->location=e.location;t->id=e.id;t->flags=e.flags;t->recipe=e.recipe;
             t->receivedAt=now;t->sampleAgeMs=e.sampleAgeMs;
             // Ordinary HP, death and movement retain the network pass clock.

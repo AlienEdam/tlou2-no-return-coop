@@ -98,12 +98,16 @@ inline void PhaseScript(Code c,const Route& route,unsigned count){
         auto protect=c.Redirect(21);event(Step::Sent,46);c.Resume(21,protect);
         auto go=c.Redirect(29);observe(Step::Protected);c.Resume(29,go);break;
     }
-    case Edit::GarageCompare:{
+    case Edit::CourtPhase:{
         for(unsigned i=0;i<2;++i){
             const unsigned pc=i?66:18;
             auto test=c.Redirect(pc);state();c.Op(U16,35,i+1);
-            compare(96);c.Resume(pc,test);
-            auto clamp=c.Redirect(pc+2);event(Step::Claim,32);c.JumpTo(IfNot,32,96);c.Resume(pc+2,clamp);
+            compare(96);c.body.push_back(test); // original HP <= threshold
+            c.Op(Move,34,0);c.Sym(27,def.room);c.Op(U16,28,boss_schedule::Phase);
+            c.Event(boss_schedule::Command,0,{27,28,35,34});
+            c.JumpTo(IfNot,0,96);c.JumpTo(Branch,0,pc+1);
+            auto clamp=c.Redirect(pc+2);event(Step::Claim,32,{35,34});
+            c.JumpTo(IfNot,32,96);c.Resume(pc+2,clamp);
             auto done=c.Redirect(pc+29);observe(Step::Clamped,i+1);c.body.push_back(done);
         }
         break;

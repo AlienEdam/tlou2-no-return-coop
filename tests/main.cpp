@@ -1208,6 +1208,7 @@ namespace human_follow_tests {void Run();}
 #include "boss_infected_motion.hpp"
 #include "boss_infected_channels.hpp"
 #include "boss_rooms.hpp"
+#include "boss_schedule.hpp"
 #include "action_entry.hpp"
 #include "melee_blend.hpp"
 #include "infected_visibility.hpp"
@@ -1773,6 +1774,7 @@ int main(int argc,char** argv){
         }
         if(argc==4&&std::string_view(argv[1])=="infected-matcher-archive"){infected_matcher_tests::Archive(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="infected-binding"){infected_binding_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="boss-schedule"){boss_schedule_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="boss-rooms"){boss_room_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="arcade-timing"){boss_room_tests::Timing(&std::cout);return 0;}
         if(argc==2&&std::string_view(argv[1])=="boss-infected"){boss_infected_tests::Run();boss_infected_tests::motion::Run();boss_infected_tests::channels::Run();return 0;}
@@ -2233,6 +2235,7 @@ int main(int argc,char** argv){
     ordinary_infected_motion_tests::Run();
     boss_infected_tests::Run();
     boss_room_tests::Run();
+    boss_schedule_tests::Run();
     r245_tests::Run();
     r248_stalker_tests::Run();
     revive_outcome_tests::Run();

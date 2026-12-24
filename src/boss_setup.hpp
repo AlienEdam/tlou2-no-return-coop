@@ -66,6 +66,7 @@ struct Sample {
     unsigned factor{1},duplicates{};
     bool alive{},attached{},validRead{},decided{};
     const char* result{"no matching room"};
+    Id slot{},generation{};
 };
 inline void Write(std::ostream& out,const Sample& s){
     out<<"{\"tick\":"<<s.tick<<",\"hostBoot\":"<<s.key.host<<",\"guestBoot\":"<<s.key.guest
@@ -77,14 +78,20 @@ inline void Write(std::ostream& out,const Sample& s){
     if(s.validRead)out<<"["<<s.observedMax<<","<<s.observedHp<<"]";else out<<"null";
     out<<"}";
 }
-inline unsigned Decide(Sample& s,Agreement agreement,bool active){
+inline unsigned Decide(Sample& s,Agreement agreement,bool active,unsigned courtFactor=0){
     s.afterMax=s.maximum;s.afterHp=s.hp;
     if(!s.key||s.route!=s.key.sub||!active)s.result="no matching room";
-    else if(s.target!=Target(s.route))s.result="wrong target";
+    else if(s.target!=Target(s.route)&&!(s.route==boss_rooms::Duo&&s.target==boss_rooms::duo[1].source))s.result="wrong target";
     else if(!s.alive)s.result="not living";
     else if(s.mode!=4)s.result="missing or wrong mode";
     else if(!s.hp||s.hp>s.maximum||s.maximum>INT_MAX)s.result="invalid health";
+    else if(s.route==boss_rooms::Court&&courtFactor&&courtFactor<=8){
+        s.decided=true;s.factor=courtFactor;s.result="retained garage total";
+    }
     else if(!agreement.Matches(s.key,s.tick))s.result="no confirmed settings";
+    else if(s.route==boss_rooms::Court){
+        s.decided=true;s.factor=agreement.health;s.result="scaled total supplied by garage";
+    }
     else if(s.maximum>INT_MAX/Id{agreement.health})s.result="overflow";
     else{
         s.decided=true;s.factor=agreement.health;

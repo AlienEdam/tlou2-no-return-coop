@@ -42,7 +42,7 @@ class EncounterHistory {
     std::atomic<Id> holdoutMisses_{};
     std::array<boss_setup::Sample,32> setups_{};
     Id setupCount_{};
-    boss_setup::Sample decision_{};
+    std::array<boss_setup::Sample,2> decisions_{};
     void Attach(boss_setup::Sample& sample){
         if(sample.attached||!sample.key||rows_.empty()||rows_.back().closed)return;
         const auto& k=sample.key;
@@ -59,22 +59,26 @@ class EncounterHistory {
     }
 public:
     // Zero skips a repeated setter on this exact attempt. One runs stock.
-    unsigned Setup(boss_setup::Sample s,boss_setup::Agreement agreement,bool active){
+    unsigned Setup(boss_setup::Sample s,boss_setup::Agreement agreement,bool active,unsigned courtFactor=0){
         std::lock_guard g(lock_);
-        if(s.key&&s.key==decision_.key&&s.route==decision_.route&&s.target==decision_.target&&active){
+        auto& decision_=decisions_[s.route==boss_rooms::Duo&&s.target==boss_rooms::duo[1].source];
+        if(s.key&&s.key==decision_.key&&s.route==decision_.route&&s.target==decision_.target&&active&&
+           s.slot==decision_.slot&&s.generation==decision_.generation){
             ++decision_.duplicates;
-            for(auto& prior:setups_)if(prior.tick==decision_.tick&&prior.key==decision_.key)
+            for(auto& prior:setups_)if(prior.tick==decision_.tick&&prior.key==decision_.key&&prior.target==s.target)
                 prior.duplicates=decision_.duplicates;
             return 0;
         }
-        const auto result=boss_setup::Decide(s,agreement,active);
+        const auto result=boss_setup::Decide(s,agreement,active,courtFactor);
         if(s.decided)decision_=s;
         auto& saved=setups_[setupCount_++%setups_.size()];saved=s;Attach(saved);
         return result;
     }
-    void ResetSetup(){std::lock_guard g(lock_);decision_={};}
-    void Readback(boss_setup::Key key,Id route,Id target,Id maximum,Id hp,float a,float b,Id now){
-        std::lock_guard g(lock_);
+    void ResetSetup(){std::lock_guard g(lock_);decisions_={};}
+    bool Readback(boss_setup::Key key,Id route,Id target,Id maximum,Id hp,float a,float b,Id now){
+        std::unique_lock g(lock_,std::defer_lock);
+        if(route==boss_rooms::Court){if(!g.try_lock())return false;}
+        else g.lock();
         for(Id i=0;i<setupCount_&&i<setups_.size();++i){
             auto& s=setups_[(setupCount_-1-i)%setups_.size()];
             if(s.key!=key||s.route!=route||s.target!=target||s.afterMax!=maximum||s.afterHp!=hp)continue;
@@ -84,6 +88,7 @@ public:
             }
             break;
         }
+        return true;
     }
     void Network(EncounterKey key,bool host,bool localCap,bool peerCap,const char* admission,
                  const ExchangeEvidence& exchange,Settings applied,Id expiry,Id now){

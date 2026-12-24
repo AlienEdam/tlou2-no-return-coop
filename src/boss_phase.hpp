@@ -166,7 +166,7 @@ public:
             // Readback and both clamps still require a fresh matching body.
             const Life life=carried?b.carried:first_;
             auto& h=carried?r_.carried:r_.main;
-            if(f>1&&h.maximum)return 0; // a missed lookup must not repeat a write
+            if((f>1||!split)&&h.maximum)return 0; // a missed lookup must not repeat a write
             if(carried){
                 const float maximum=Real(a[1]),hp=Real(a[2]);
                 if(!life||!Valid(maximum*f)||!Valid(hp)||maximum<1||hp<=0||hp>maximum)return 0;
@@ -222,7 +222,7 @@ public:
             step=Step::Compare;
         }
         if(step==Step::Claim){
-            if(!pending_||(!stock&&!same))return Block("changed before dispatch");
+            if(!pending_||(!a.empty()&&pending_!=a[0])||(!stock&&!same))return Block("changed before dispatch");
             const unsigned index=pending_-1;pending_=0;
             if(!stock&&(r_.claimed&(1u<<index)))return Block("already dispatched");
             r_.claimed|=1u<<index;r_.events[index].before=r_.last;r_.reason="dispatched";return 1;

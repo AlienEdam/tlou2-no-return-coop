@@ -84,7 +84,7 @@ unsigned PhaseEvent(std::span<const std::uint64_t> a,std::uint64_t now){
     const auto& def=a[1]==boss_phase::Split.room?boss_phase::Split:boss_phase::Garage;
     if(a[1]!=def.room)return 0;
     const bool setup=step==Step::Total||step==Step::Main||step==Step::Carried;
-    if(setup&&a.size()==6&&a[3]==4)es::ObserveMode(enemies::scopeVersion.load(),4);
+    if(setup&&a.size()>=6&&a[3]==4)es::ObserveMode(enemies::scopeVersion.load(),4);
     auto [key,setting]=es::effective.Phase(def.room,now);
     boss_phase::Bodies bodies{};
     std::uint64_t departed{};
@@ -106,7 +106,34 @@ unsigned PhaseEvent(std::span<const std::uint64_t> a,std::uint64_t now){
     }else key.ticket=0;
     std::lock_guard g(es::bossLock);
     const auto prior=es::phases.Current().key;
-    const auto result=es::phases.Event(key,bodies,setting,step,a.subspan(3),now,departed);
+    const bool court=def.room==boss_rooms::Court;
+    if(court&&step==Step::Claim){
+        if(a.size()!=5)return 0;
+        auto claim=[&]{return es::phases.Event(key,bodies,setting,step,a.subspan(3),now,departed);};
+        if(!key)return a[4]&&claim();
+        return boss_schedule::channel.With([&](boss_schedule::State& s){
+            if(s.sub!=key.room||s.attempt!=key.ticket||s.room.run!=key.start||
+               s.room.host!=key.host||s.room.guest!=key.guest||s.closed)return false;
+            return s.ClaimCourt(a[3],a[4],now,claim);
+        });
+    }
+    unsigned result{};
+    if(court&&step==Step::Main){
+        if(a.size()!=7||!a[6])return 0;
+        // Validate the total and replacement on a tentative gate. A duplicate
+        // history decision must not spend this life. Preserve invalidations.
+        auto next=es::phases;
+        result=next.Event(key,bodies,setting,step,a.subspan(3,3),now,departed);
+        const auto& opening=next.Current();
+        if(result&&opening.key&&(key||departed==opening.key.ticket)){
+            const auto& k=opening.key;
+            const boss_setup::Key bound{k.host,k.guest,k.start,k.ticket,k.room};
+            boss_setup::Sample sample{bound,now,def.room,a[3],def.main,a[4],a[5]};
+            sample.alive=true;sample.slot=opening.main.life.slot;sample.generation=opening.main.life.generation;
+            if(!es::history.Setup(sample,{},true,opening.factor))return 0;
+        }
+        es::phases=next;
+    }else result=es::phases.Event(key,bodies,setting,step,a.subspan(3),now,departed);
     if(key&&setup){
         // Later detached health and damage-sharing edits consume this same
         // choice even if the network lease expires after the opening.
@@ -117,6 +144,76 @@ unsigned PhaseEvent(std::span<const std::uint64_t> a,std::uint64_t now){
     }
     return result;
 }
+// A Ready callback may precede the first worker pass in this room. Seed the
+// local identity there as well, without granting a network lease or a peer.
+inline std::uint64_t ScriptBossDecision(std::span<const std::uint64_t> a,std::uint64_t now,void* context){
+    namespace bs=boss_schedule;
+    if(a.size()<5||a[2]>bs::Consume)return 0;
+    const auto sub=a[1],index=a[3],stock=a[4];
+    const auto op=bs::Operation(a[2]);
+    const auto link=enemies::channel.Raw();
+    if(!boss_infected::ScriptRoom(sub)||nj::practiceProfile||actors::departing)return stock;
+    auto place=boss_infected::current.load();
+    if(!place.start){
+        const auto early=actors::CurrentPlace(nj::Scene::Encounter);
+        std::lock_guard guard(nj::shared.mutex);
+        if(!nj::shared.flow.Paired()||nj::shared.leavePending||nj::shared.resetPending)return stock;
+        place={early.node,early.sub,nj::shared.flow.Attempt(),early.start};
+    }
+    const boss_infected::Room here{enemies::scopeVersion.load(),link.hostBoot,link.joinBoot,sub,
+        link.run,link.encounter,link.host,place.node,place.attempt};
+    if(place.node!=boss_rooms::Boss||place.sub!=sub||!here.attempt)return stock;
+    if(!place.Matches(link.run)||!here.scope||!here.host||!here.guest||here.host==here.guest||!here.encounter){
+        // A lost link can clear its boot IDs before the script falls back.
+        // Only finish local work in the exact room and attempt we already saw.
+        if(op!=bs::Request&&op!=bs::Wave&&op!=bs::Consume&&op!=bs::Combat)return stock;
+        return bs::channel.With([&](bs::State& s){
+            if(s.closed||s.sub!=sub||s.attempt!=here.attempt||!place.start||place.start!=s.room.run)return stock;
+            const auto decision=s.Decide(op,index,stock,now);
+            if(op==bs::Combat&&decision)bs::combatPlace.store(place);
+            return decision;
+        });
+    }
+    // Resolve outside the schedule and book locks. A missing, stale or
+    // replaced actor leaves the original health action intact.
+    nr_enemy::Key key{};encounter_join::MeleeBody body{};
+    const bool health=sub==boss_rooms::Rat&&((op>=bs::PublishHealth&&op<=bs::TakeHealth)||op==bs::Share);
+    if(health&&op==bs::OfferHealth&&a.size()==7&&a[5]!=bs::LocalEffect){
+        if(!bs::channel.With([&](const auto& s){
+            if(!s.healthPairs||!s.Ready(now)||!s.local.phase)return false;
+            if(!link.host)return true;
+            const auto last=index==boss_rooms::Main?s.main.sampleAt:s.detached.sampleAt;
+            return a[5]==bs::FightUpdate&&(!last||now-last>=100);
+        }))return 0;
+    }
+    if(health&&context&&link.Fresh(now)&&enemies::worldActive&&nj::shared.actorAllowed&&
+       (enemies::channel.PeerCapabilities()&nr_enemy::CapAuthority)){
+        if((index==boss_rooms::Main||index==boss_rooms::Detached)&&
+           (link.host?op!=bs::Share:op!=bs::PublishHealth)){
+            key=enemies::book.Local(index).key;
+            if(key)body=enemies::Game{context}.MeleeBinding(index,0);
+        }
+    }
+    return bs::channel.With([&](bs::State& s)->std::uint64_t{
+        if(here.scope!=enemies::scopeVersion.load())return stock;
+        if(!s.Same(here))s.Link(here,0,false);
+        if(!s.Same(here)||s.closed)return stock;
+        if(health&&s.scope==here.scope&&(op!=bs::Share||!s.host))
+            return boss_infected::ScriptHealth(s,enemies::book,key,body,a,now);
+        if(op==bs::Result){
+            if(a.size()!=6&&a.size()!=7)return 0;
+            const bool group=a.size()==7;
+            if((group&&(sub!=boss_rooms::Court||index>=5||a[6]>=bs::waves[index+1]-bs::waves[index]))||
+               (!group&&index>=bs::Slots)){s.Stop("bad script index");return 0;}
+            const auto slot=group?bs::waves[index]+unsigned(a[6]):unsigned(index);
+            if(!s.local.Record(sub,slot,stock,a[5]))s.Stop("unexpected or repeated script call");
+            return 0;
+        }
+        const auto decision=s.Decide(op,index,stock,now,op!=bs::Phase);
+        if(op==bs::Combat&&decision)bs::combatPlace.store(place);
+        return decision;
+    });
+}
 // The command and its arguments come from a fingerprinted Standalone script action.
 bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* context){
     namespace es=encounter_scaling;
@@ -125,6 +222,7 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
     *out=0;
     const auto now=GetTickCount64();
     if(cmd==boss_phase::Command){*out=PhaseEvent(a,now);return true;}
+    if(cmd==boss_schedule::Command){*out=ScriptBossDecision(a,now,context);return true;}
     if(cmd==arcade::Select||cmd==arcade::Gate||cmd==arcade::Begin||cmd==arcade::Before||cmd==arcade::Append){
         *out=enemies::ArcadeEvent(a,now,context);return true;
     }
@@ -147,7 +245,17 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
             sample.alive=a[6]!=0;
             *out=es::history.Setup(sample,agreement,active&&!nj::practiceProfile&&!actors::departing&&
                 boss_infected::SupportedRoom(place.node,place.sub)&&es::CanApplyRules());
-        }else es::history.Readback(agreement.key,a[1],a[2],a[3],a[4],es::Float(a[5]),es::Float(a[6]),now);
+        }else{
+            auto key=agreement.key;
+            if(a[1]==boss_rooms::Court){
+                std::lock_guard guard(es::bossLock);
+                const auto& k=es::phases.Current().key;
+                if(!k||k.room!=a[1]||k.start!=place.start||place.sub!=k.room||
+                   (attempt!=k.ticket&&(active||attempt!=k.ticket+1)))return true;
+                key={k.host,k.guest,k.start,k.ticket,k.room};
+            }
+            *out=!es::history.Readback(key,a[1],a[2],a[3],a[4],es::Float(a[5]),es::Float(a[6]),now);
+        }
         return true;
     }
     // The host returns its current factor at request time. Keep this second

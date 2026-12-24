@@ -152,6 +152,10 @@ struct Game {
         const std::uint64_t args[5]={id,0,0,0,1};Call(ep::NpcDie,5,args);
         return !Faulted();
     }
+    static bool ScriptedHealth(std::uint64_t id){
+        const auto place=boss_infected::current.load();
+        return boss_infected::ScriptRoom(place.sub)&&boss_infected::ExactRole(place.sub,id);
+    }
     void ObserveRosterHealth(std::uint64_t id,float before,float requested)const{
         rescue_damage::Roster(scopeVersion.load(),GetTickCount64(),id,before,requested);
     }
@@ -364,6 +368,12 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
         return r97_look::Call(nullptr,original,out,count,argv,context);
     std::uint64_t source{};
     if(!nr_enemy::Read(reinterpret_cast<std::uintptr_t>(argv),source))return r97_look::Call(nullptr,original,out,count,argv,context);
+    // These exact authored lives are verified once by the script census, including
+    // Scar names which also appear in a different room's ordinary wave templates.
+    const auto bossPlace=boss_infected::current.load();
+    if(boss_infected::ScriptRoom(bossPlace.sub)&&bossPlace.Matches(scope.run)&&
+       (boss_rooms::Find(bossPlace.sub)->Find(source)||boss_infected::ExactRole(bossPlace.sub,source)))
+        return r97_look::Call(nullptr,original,out,count,argv,context);
     // Arcade owns these sources at the successful spawn-entity return.
     // A nested constructor must not allocate an earlier, unverified ordinal.
     if(source!=boss_rooms::Bloater&&(arcade::Source(source)||boss_infected::ArcadeRole(source))&&
@@ -733,6 +743,7 @@ inline std::atomic<std::uint64_t> deadPlacementRefusals{},unknownLifePlacementRe
 inline bool SetOrdinaryRoot(std::uint64_t spawner,const nr_enemy::Binding& binding,std::uintptr_t slot,const RootPose& pose){
     const native_join::native::Handle handle{slot,binding.generation,0};
     if(!root_write::Current(root_write::Writer::EnemyWorld,binding.actor&&native_join::native::Resolve(handle)==binding.actor,binding.actor))return false;
+    if(boss_schedule::ScriptPlacement(binding.id))return false;
     if(boss_infected::RattlerKey(spawner,binding.id)&&!IndependentRootSpace(binding.actor))return false;
     if(infected_recovery::Supported(spawner)){
         const auto life=enemy_death::retail::ReadBound(enemy_animation::game,binding.actor,binding.id,binding.generation);
@@ -1398,7 +1409,7 @@ inline HumanStance HumanStanceAt(unsigned slot,std::uintptr_t actor,std::uint64_
 #include "infected_matcher_native.inl"
 inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source,
                         const r97_commands::Actor* frameActor,const RootPose* setterProposal=nullptr){
-    if(dog::Recipe(map.spawner))return false;
+    if(dog::Recipe(map.spawner)||boss_schedule::ScriptPlacement(map.id))return false;
     if(host_root::Enabled()&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(map.spawner))){
         host_root::Body body{};enemy_animation::Map resolved{};
         return host_root::ForActor(map.actor,body,resolved)&&resolved.actor&&host_root::Present(body,resolved,now);
@@ -2018,6 +2029,7 @@ struct PoseAdapter : nr_enemy::Adapter {
     }
     static void VictimHandoff(){++victim_roots::guestYields;}
     bool GuestVictim(const nr_enemy::Link& link,const nr_enemy::View& view,std::uint64_t now){
+        if(view.enrolledHandle&&boss_schedule::ScriptPlacement(view.key.id))return true;
         // An older peer, or a peer still waiting for stock release, has no
         // matching name. Do not park the guest's own AI in AwaitHost.
         if(view.enrolledHandle&&boss_infected::RattlerKey(view.key.spawner,view.key.id)&&
@@ -2117,6 +2129,7 @@ inline bool SelectionPresentation(const enemy_animation::Map& map,const nr_enemy
 }
 inline bool Game::HostWillDriveRoot(std::uint64_t id,std::uint64_t now){
     // A missing motion sample never authorizes legacy leash or walk placement.
+    if(boss_schedule::ScriptPlacement(id))return true;
     if(boss_infected::Known(id)){
         const auto view=book.Local(id);
         if(view.enrolledHandle&&boss_infected::RattlerKey(view.key.spawner,id))return true;
@@ -2166,6 +2179,7 @@ inline void CaptureHost(Adapter& native,const nr_enemy::Link& link,std::uint64_t
             }
             continue;
         }
+        if(view.enrolledHandle&&boss_schedule::ScriptPlacement(view.key.id))continue;
         if(view.enrolledHandle&&boss_infected::RattlerKey(view.key.spawner,view.key.id)){
             const auto actor=native_join::native::Resolve({view.enrolledHandle,view.enrolledGeneration});
             if(!boss_infected::PublishRoot(scope,{view.key.id,view.enrolledHandle,view.enrolledGeneration},now,

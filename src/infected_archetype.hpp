@@ -32,9 +32,9 @@ public:
         }
         return Kind::Unknown;
     }
-    void Observe(Id scope,Id recipe,Id archetype,bool namedSuperStalker=false){
+    void Observe(Id scope,Id recipe,Id archetype,bool namedSuperStalker=false,Kind verified=Kind::Unknown){
         if(!scope||!recipe||!archetype)return;
-        const auto kind=namedSuperStalker?Kind::SuperStalker:FromActor(archetype);
+        const auto kind=verified!=Kind::Unknown?verified:namedSuperStalker?Kind::SuperStalker:FromActor(archetype);
         if(current.load()==scope){const auto known=Find(recipe);if(known==Kind::Ambiguous||(known==kind&&kind!=Kind::Unknown))return;}
         std::lock_guard g(writes);if(current.load()!=scope)return;
         for(unsigned i=0;i<entries.size();++i){
