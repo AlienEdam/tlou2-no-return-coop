@@ -220,7 +220,7 @@ inline void SetSeat(const bi::Room& room){
         s.hostPlan=s.local;
     });
 }
-struct Loss {unsigned maximum{},hp{},hit{},oldMax{};bool currentFirst{},barFirst{};};
+struct Loss {unsigned maximum{},hp{},hit{},oldMax{};bool currentFirst{},pollFirst{};};
 inline void Replay(Draw data,bool reverse,Loss loss={}){
     const auto id=data.id;
     const auto* role=bi::ExactRole(data.sub,id);
@@ -261,19 +261,26 @@ inline void Replay(Draw data,bool reverse,Loss loss={}){
         bs::State hs{},gs{};
         hs.Link(host,15000,false);gs.Link(guest,15000,false);
         hs.healthPairs=gs.healthPairs=true;hs.peerAt=gs.peerAt=1200;
-        hs.local.phase=gs.local.phase=gs.hostPlan.phase=1;
+        const unsigned phase=id==br::Main?2u:1u;
+        hs.local.phase=gs.local.phase=gs.hostPlan.phase=phase;
+        Id tick=1500;
         const auto call=[&](bs::State& s,bs::Operation op,Id param,Id value,bool replacement=false){
             auto& scene=s.host?a:b;
             auto key=scene.roster->Local(id).key;
             const std::array<Id,7> args{bs::Command,br::Rat,op,id,0,param,value};
-            return bi::ScriptHealth(s,*scene.roster,key,{scene.handle,scene.generation+unsigned(replacement)},args,1600);
+            return bi::ScriptHealth(s,*scene.roster,key,{scene.handle,scene.generation+unsigned(replacement)},args,tick);
         };
         const auto bits=[](unsigned n){return Id(std::bit_cast<std::uint32_t>(float(n)));};
-        Check(!call(hs,bs::OfferHealth,1,loss.hit),"host runs original");
+        const auto source=id==br::Main?0:bits(950-loss.hit);
+        Check(!call(hs,bs::OfferHealth,1,source),"host runs original");
         Check(!call(gs,bs::OfferHealth,0,0),"missing delivery stays local");
         Check(!call(hs,bs::PublishHealth,loss.maximum,loss.hp,true),"replacement host refused");
         Check(call(hs,bs::PublishHealth,loss.maximum,loss.hp),"publish paired result");
-        ej::EnemyPage page{},read{};
+        ej::EnemyPage page{},read{},scalar{};
+        if(loss.currentFirst){
+            Check(h->Build(1510,true,host.host,host.guest,scalar),"earlier roster serial");
+            scalar.entries[0].parameters={};
+        }
         Check(h->Build(1620,true,host.host,host.guest,page)&&page.count==1,"emit parameters");
         ej::Digest secret{};secret[0]=9;ej::Signer signer(secret);
         auto wire=signer.SignEnemies(page);
@@ -281,38 +288,92 @@ inline void Replay(Draw data,bool reverse,Loss loss={}){
               "signed maximum with same-sample current HP");
         wire[48]^=1;Check(!signer.Authentic(wire),"signed maximum cannot change");
         const auto& e=read.entries[0];
-        Check(e.parameters.maximum==loss.maximum&&e.health==float(loss.hp)&&e.parameters.damage==loss.hit&&
-              e.parameters.revision==1&&!e.location,"bound named result");
+        Check(e.parameters.maximum==loss.maximum&&e.health==float(loss.hp)&&e.parameters.phase==phase&&
+              e.parameters.sequence==1&&!e.location&&!e.occurrence&&
+              std::bit_cast<std::uint32_t>(e.parameters.sourceHp)==source,"bound named result");
         auto invalid=read;invalid.entries[0].parameters.maximum=loss.hp-1;
         Check(!ej::DecodeEnemies(ej::EncodeEnemies(invalid),invalid),"invalid health fraction");
+        invalid=read;invalid.entries[0].parameters.phase=3;
+        Check(!ej::DecodeEnemies(ej::EncodeEnemies(invalid),invalid),"unknown phase rejected");
         if(loss.currentFirst){
-            auto old=read;old.entries[0].parameters={};
-            g->Receive(old,1621);b.Poll(1630);++read.serial;
+            g->Receive(scalar,1621);b.Poll(1630);
             Check(b.reading.health==float(loss.hp),"ordinary current HP arrived first");
         }
         g->Receive(read,1640);g->Receive(read,1641);
         if(!loss.currentFirst){b.Poll(1645);Check(!b.writes,"combined result precedes scalar correction");}
+        tick=1660;
         const auto check=[&](bs::State& state,bs::Operation op,Id word,Id v,bool replaced=false){
             const std::array<Id,7> args{bs::Command,br::Rat,op,id,0,word,v};
-            return bi::ScriptHealth(state,*g,g->Local(id).key,{b.handle,b.generation+unsigned(replaced)},args,1650);
+            return bi::ScriptHealth(state,*g,g->Local(id).key,{b.handle,b.generation+unsigned(replaced)},args,tick);
         };
         auto lost=gs;lost.Stop("delivery failed");
         auto unpaired=gs;
-        const std::array<Id,7> absent{bs::Command,br::Rat,bs::OfferHealth,id,0,1,loss.hit};
+        const std::array<Id,7> absent{bs::Command,br::Rat,bs::OfferHealth,id,0,1,source};
         Check(!bi::ScriptHealth(unpaired,*g,{}, {},absent,1650),"unpaired original action");
         auto retry=guest;++retry.attempt;
         unpaired.Link(retry,20000,false);
-        Check(!unpaired.detached.events&&!unpaired.main.events&&!check(unpaired,bs::OfferHealth,0,0),"no result after retry");
-        Check(!check(lost,bs::OfferHealth,1,loss.hit)&&!check(gs,bs::OfferHealth,0,0,true),"fallback or changed body");
+        Check(!unpaired.detached.applied&&!unpaired.main.applied&&!check(unpaired,bs::OfferHealth,0,0),"no result after retry");
+        Check(!check(lost,bs::OfferHealth,1,source)&&!check(gs,bs::OfferHealth,0,0,true),"fallback or changed body");
         auto other=gs;other.healthPairs=false;
-        Check(!check(other,bs::OfferHealth,1,loss.hit),"requires capability");
-        Check(check(gs,bs::OfferHealth,!loss.barFirst,loss.barFirst?0:loss.hit)==loss.maximum,"matching maximum");
+        Check(!check(other,bs::OfferHealth,1,source),"requires capability");
+        auto early=gs,local=gs,retired=gs,pending=gs;
+        Check(check(gs,bs::OfferHealth,!loss.pollFirst,loss.pollFirst?0:source)==loss.maximum,"matching maximum");
         const auto current=bits(loss.currentFirst?loss.hp:loss.oldMax);
         Check(!check(gs,bs::TakeHealth,bits(loss.oldMax),current,true),"replacement between offer and take");
         Check(check(gs,bs::TakeHealth,bits(loss.oldMax),current)==loss.hp,"consume current and maximum once");
-        if(loss.barFirst)Check(check(gs,bs::OfferHealth,1,loss.hit)==bs::AlreadyApplied,"late duplicate debit blocked");
+        if(loss.pollFirst)Check(check(gs,bs::OfferHealth,1,source)==bs::AlreadyApplied,"late duplicate debit blocked");
         Check(!check(gs,bs::TakeHealth,bits(loss.oldMax),current)&&!check(gs,bs::OfferHealth,0,0),"no repeated write");
-        Check(!check(gs,bs::OfferHealth,1,loss.hit),"missing next result runs stock");
+        if(id==br::Main)return;
+        const auto next=bits(950-2*loss.hit);
+        const unsigned after=loss.hp-3*loss.hit/4;
+        const auto fallback=[&](bs::State& s,Id witness,unsigned hp){
+            Check(!check(s,bs::OfferHealth,1,witness),"missing next result runs stock");
+            Check(!check(s,bs::PublishHealth,hp,hp),"confirmed guest setter retained");
+        };
+        // Guest fallback first, then a late copy of result 1 before hit 2.
+        local.healthPairs=false;fallback(local,source,loss.hp);local.healthPairs=true;
+        Check(local.detached.applied==1&&!check(local,bs::OfferHealth,0,0),"late first result spent locally");
+        fallback(local,next,after);
+        Check(local.detached.applied==2&&!check(local,bs::OfferHealth,0,0),"old 370 cannot replace 355");
+        // Only the host had event 1. A delayed callback is covered, but a
+        // second hit of the same size must take the next fallback step.
+        Check(check(early,bs::OfferHealth,0,0)==loss.maximum&&
+              check(early,bs::TakeHealth,bits(loss.oldMax),current)==loss.hp,"independent delivery");
+        auto delayed=early;
+        Check(check(delayed,bs::OfferHealth,1,source)==bs::AlreadyApplied&&delayed.detached.applied==1,
+              "late first event after host-only delivery");
+        fallback(early,next,after);
+        Check(early.detached.applied==2&&!check(early,bs::OfferHealth,0,0),"second equal hit counted");
+        Check(!check(pending,bs::OfferHealth,bs::PriorHit,source)&&
+              check(pending,bs::OfferHealth,bs::PriorHit,next)==loss.maximum&&
+              check(pending,bs::TakeHealth,bits(loss.oldMax),current)==loss.hp,"catch up before a distinct hit");
+        fallback(pending,next,after);
+        Check(pending.detached.applied==2,"no fight update between the two hits");
+        Check(check(retired,bs::OfferHealth,0,0)==loss.maximum,"offer before reset");
+        auto reset=retired;reset.hostPlan.phase=2;retired.local.phase=2;
+        for(auto* ended:{&reset,&retired}){
+            Check(!check(*ended,bs::TakeHealth,bits(370),bits(290))&&!check(*ended,bs::OfferHealth,0,0),
+                  "both reset orders preserve 290/370");
+        }
+        // The same life receives a later result while a take is pending.
+        Check(!call(hs,bs::OfferHealth,1,next)&&call(hs,bs::PublishHealth,after,after),"second host result");
+        send(a,b,host,1720);tick=1730;
+        Check(!check(early,bs::OfferHealth,0,0)&&!check(local,bs::OfferHealth,0,0),"fallback step cannot replay");
+        Check(check(gs,bs::OfferHealth,0,0)==after,"second offer");
+        const unsigned third=after-15;
+        Check(!call(hs,bs::OfferHealth,1,bits(930-2*loss.hit))&&call(hs,bs::PublishHealth,third,third),"third host result");
+        send(a,b,host,1820);tick=1830;
+        Check(!check(gs,bs::TakeHealth,bits(loss.maximum),bits(loss.hp)),"changed result before take");
+        for(auto* seat:{&gs,&local,&early}){
+            Check(check(*seat,bs::OfferHealth,0,0)==third&&check(*seat,bs::TakeHealth,bits(after),bits(after))==third&&
+                  seat->detached.applied==3&&!check(*seat,bs::OfferHealth,0,0),"third delivered once despite gap");
+        }
+        // Force a fresh envelope around an older, otherwise valid result.
+        read.serial+=20;g->Receive(read,1835);g->Receive(read,1836);tick=1840;
+        Check(!check(gs,bs::OfferHealth,0,0)&&!check(gs,bs::TakeHealth,bits(third),bits(third)),"out-of-order result");
+        b.reading.health=float(third);const auto before=b.writes;
+        b.Poll(1870);b.Poll(2090);
+        Check(b.writes==before&&b.reading.health==float(third),"later scalar polls cannot replay a tagged row");
         return;
     }
     Id t=1500;
@@ -334,14 +395,15 @@ inline void Replay(Draw data,bool reverse,Loss loss={}){
 }
 inline void Run(){
     Protocol();Controls();Ordering();
-    for(bool first:{false,true})for(bool bar:{false,true}){
+    for(bool first:{false,true})for(bool poll:{false,true}){
         for(unsigned scale:{1u,2u,8u})for(unsigned initial:{400u,600u,800u})for(unsigned hit:{20u,40u,48u}){
             const auto after=initial*scale-3*hit/4;
-            Replay({br::Rat,br::Detached,19326,17520},first,{after,after,hit,initial*scale,first,bar});
+            Replay({br::Rat,br::Detached,19326,17520},first,{after,after,hit,initial*scale,first,poll});
         }
-        Replay({br::Rat,br::Main,16786,9234},first,{1043,500,0,1900,first,bar});
+        Replay({br::Rat,br::Main,16786,9234},first,{1043,500,0,1900,first,poll});
     }
     std::puts("PASS r807 signed Rat King current and maximum, 27 shared losses and reset, both arrival orders, replacement and retry");
+    std::puts("PASS r807 ordered Rat King steps, host-only and equal hits, late fallback, duplicates, reordering and reset");
     for(bool reverse:{false,true}){
         for(auto d:observed)Replay(d,reverse);
         for(unsigned slot=9;slot<bs::Slots;++slot)Replay({br::Court,bs::Member(br::Court,slot),101,201},reverse);

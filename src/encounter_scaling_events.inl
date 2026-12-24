@@ -97,6 +97,12 @@ inline std::uint64_t ScriptBossDecision(std::span<const std::uint64_t> a,std::ui
     // replaced actor leaves the original health action intact.
     nr_enemy::Key key{};encounter_join::MeleeBody body{};
     const bool health=sub==boss_rooms::Rat&&((op>=bs::PublishHealth&&op<=bs::TakeHealth)||op==bs::Share);
+    if(health&&op==bs::OfferHealth&&a.size()==7&&a[5]!=bs::LocalEffect){
+        if(link.host||!bs::channel.With([&](const auto& s){
+            return s.healthPairs&&s.Ready(now)&&s.local.phase&&
+                index==((std::max)(s.local.phase,s.hostPlan.phase)==2?boss_rooms::Main:boss_rooms::Detached);
+        }))return 0;
+    }
     if(health&&context&&link.Fresh(now)&&enemies::worldActive&&nj::shared.actorAllowed&&
        (enemies::channel.PeerCapabilities()&nr_enemy::CapAuthority)){
         auto target=index;
@@ -104,7 +110,7 @@ inline std::uint64_t ScriptBossDecision(std::span<const std::uint64_t> a,std::ui
             const auto phase=bs::channel.With([](auto& state){return state.hostPlan.phase;});
             target=phase>=2?boss_rooms::Main:boss_rooms::Detached;
         }
-        const bool hostEffect=op==bs::PublishHealth||(op==bs::OfferHealth&&a.size()==7&&a[5]==1);
+        const bool hostEffect=op==bs::PublishHealth||(op==bs::OfferHealth&&a.size()==7&&a[5]==bs::LocalEffect);
         if((target==boss_rooms::Main||target==boss_rooms::Detached)&&(link.host?hostEffect:op!=bs::PublishHealth)){
             key=enemies::book.Local(target).key;
             if(key)body=enemies::Game{context}.MeleeBinding(target,0);
@@ -116,7 +122,7 @@ inline std::uint64_t ScriptBossDecision(std::span<const std::uint64_t> a,std::ui
         if(!s.Same(here)||s.closed)return stock;
         if(health&&s.scope==here.scope){
             if(op==bs::Share&&!s.host&&key){
-                std::array<std::uint64_t,5> args{a[0],sub,op,key.id,stock};
+                std::array<std::uint64_t,7> args{a[0],sub,op,key.id,stock,0,a.size()==7?a[6]:0};
                 if((s.hostPlan.phase>=2)==(key.id==boss_rooms::Main))
                     return boss_infected::ScriptHealth(s,enemies::book,key,body,args,now);
             }else if(op!=bs::Share)return boss_infected::ScriptHealth(s,enemies::book,key,body,a,now);

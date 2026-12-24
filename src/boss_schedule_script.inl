@@ -18,15 +18,13 @@ inline void ResultAt(Code c,Id sub,unsigned after,unsigned slot,unsigned source,
     if(OpOf(stock)==Ret)c.body.push_back(stock);
     else c.Resume(after,stock);
 }
-// Both original setters take integer HP. Ask for an absolute pair at the
-// local effect and again before the bar reads its fraction, in case the
-// host result arrived later or only the host saw the attack. No VM wait.
-inline void ApplyBossHealth(Code c,Id actor,unsigned pc,bool local){
+// Consume a complete pair at the original effect or on the independent
+// fight update. Both bar actions only read the displayed fraction.
+inline void ApplyBossHealth(Code c,Id actor,boss_schedule::HealthEvent event){
     namespace bs=boss_schedule;
-    const auto original=c.Redirect(pc);
     c.Sym(27,boss_rooms::Rat);c.Sym(20,actor);c.Op(U16,21);
-    c.Op(U16,22,local);
-    if(local&&actor==boss_rooms::Detached)c.Op(Move,23,1);else c.Op(U16,23);
+    c.Op(U16,22,event);
+    if(event!=bs::FightUpdate&&actor==boss_rooms::Detached)c.Op(Move,23,29);else c.Op(U16,23);
     c.Op(U16,28,bs::OfferHealth);
     c.Event(bs::Command,24,{27,28,20,21,22,23});
     const auto missing=c.JumpTo(IfNot,24);
@@ -40,8 +38,8 @@ inline void ApplyBossHealth(Code c,Id actor,unsigned pc,bool local){
     const auto same=c.JumpTo(If,26);
     c.Float(26,0);c.Call(Sid("set-health-parameters"),46,{20,26,26,24,25});
     c.Here(same);c.Here(handled);
-    if(local){c.Op(U16,0);c.Op(Ret);}
-    c.Here(changed);c.Here(missing);c.Resume(pc,original);
+    if(event==bs::LocalEffect){c.Op(U16,0);c.Op(Ret);}
+    c.Here(changed);c.Here(missing);
 }
 inline void PublishBossHealth(Code c,Id actor,unsigned after,unsigned maximum,unsigned hp){
     const auto original=c.Redirect(after);
@@ -148,17 +146,27 @@ inline void ScriptBoss(Code c,Edit edit){
     }
     case Edit::Attacked:{
         const auto stock=c.Redirect(18);
-        c.Op(U16,21);AskBoss(c,br::Rat,bs::Share,21,0,22);
+        c.Sym(20,br::Main);c.Call(Sid("get-object-health"),29,{20});
+        c.Sym(27,br::Rat);c.Op(U16,28,bs::Share);c.Op(U16,21);
+        c.Event(bs::Command,22,{27,28,21,0,21,29});
         c.Op(Move,0,22);c.Resume(18,stock);
         // Keep the attacked-body check and local fake-health bookkeeping.
-        ApplyBossHealth(c,br::Detached,45,true);
+        const auto effect=c.Redirect(45);
+        ApplyBossHealth(c,br::Detached,bs::PriorHit);
+        ApplyBossHealth(c,br::Detached,bs::LocalEffect);c.Resume(45,effect);
         PublishBossHealth(c,br::Detached,82,10,11);break;
     }
-    case Edit::Inactive:
-        ApplyBossHealth(c,br::Main,0,true);
+    case Edit::Inactive:{
+        const auto effect=c.Redirect(0);
+        ApplyBossHealth(c,br::Main,bs::LocalEffect);c.Resume(0,effect);
         PublishBossHealth(c,br::Main,30,6,7);break;
-    case Edit::MainBar:case Edit::DetachedBar:
-        ApplyBossHealth(c,edit==Edit::MainBar?br::Main:br::Detached,0,false);break;
+    }
+    case Edit::RatResults:{
+        const auto ret=c.Redirect(2);
+        ApplyBossHealth(c,br::Detached,bs::FightUpdate);
+        ApplyBossHealth(c,br::Main,bs::FightUpdate);
+        c.body.push_back(ret);break;
+    }
     default:break;
     }
 }

@@ -64,17 +64,24 @@ inline constexpr std::uint64_t PlayerSymbol=Sid("player");
 
 // Two spare flag bits in a signed host roster entry. Zero is a legacy or unreadable sample.
 enum class PairOwner : std::uint8_t { Unknown, Free, Host, Guest };
-// A named life has no location. After both seats negotiate parameter
-// readback, its signed host row can use those eight bytes for the setter
-// revision, triggering damage and maximum. Current HP stays in the same row.
+// Named lives have neither a location nor an occurrence. In a negotiated
+// host row these fields carry the setter result and its per-phase sequence.
+// Source HP identifies a delayed attack callback after a host-only update.
 inline constexpr std::uint8_t HasParameters=64;
-inline constexpr std::uint16_t ParameterVersion=6;
+inline constexpr std::uint16_t ParameterVersion=7;
 struct HealthParameters {
     std::uint32_t maximum{};
-    std::uint16_t revision{},damage{};
+    std::uint16_t sequence{};
+    unsigned phase{};
+    float sourceHp{};
     bool operator==(const HealthParameters&)const=default;
-    std::uint64_t Pack()const{return maximum|(std::uint64_t(revision)<<32)|(std::uint64_t(damage)<<48);}
-    bool Valid(float hp)const{return revision&&maximum&&maximum<=0x1000000&&hp>=1.f&&hp<=float(maximum);}
+    std::uint64_t Pack()const{
+        return maximum|(std::uint64_t(phase)<<25)|(std::uint64_t(std::bit_cast<std::uint32_t>(sourceHp))<<32);
+    }
+    bool Valid(float hp)const{
+        return sequence&&maximum&&maximum<=0x1000000&&hp>=1.f&&hp<=float(maximum)&&
+            ((phase==1&&std::isfinite(sourceHp)&&sourceHp>0)||(phase==2&&sourceHp==0));
+    }
 };
 struct EnemyEntry {
     std::uint64_t spawner{},location{},id{};
@@ -103,13 +110,14 @@ inline EnemyPayload EncodeEnemies(const EnemyPage& p) {
     auto put=[&](std::uint64_t value,std::size_t bytes){for(std::size_t i=0;i<bytes;++i)out[at++]=static_cast<std::uint8_t>(value>>(i*8));};
     auto real=[&](float value){put(std::bit_cast<std::uint32_t>(value),4);};
     const bool bullets=p.guestDeaths&&std::any_of(p.entries.begin(),p.entries.end(),[](const auto& e){return e.bulletSerial!=0;});
-    const bool parameters=std::any_of(p.entries.begin(),p.entries.end(),[](const auto& e){return e.parameters.revision!=0;});
+    const bool parameters=std::any_of(p.entries.begin(),p.entries.end(),[](const auto& e){return e.parameters.sequence!=0;});
     put(EnemyMagic,4);put(parameters?ParameterVersion:bullets?GuestBulletDeathsVersion:p.guestDeaths?GuestDeathsVersion:EnemyVersion,2);put(p.count,1);put(static_cast<std::uint8_t>(p.role),1);
     put(p.sender,8);put(p.receiver,8);put(p.seq,4);put(p.epoch,4);put(p.serial,4);put(p.total,4);
     for(const auto& e:p.entries) {
-        const bool paired=e.parameters.revision!=0;
+        const bool paired=e.parameters.sequence!=0;
         put(e.spawner,8);put(paired?e.parameters.Pack():p.guestDeaths?e.deathTarget:e.location,8);
-        put(e.id,8);put(e.occurrence,2);put(e.flags|(static_cast<unsigned>(e.partner)<<4)|(paired?HasParameters:0),1);put(e.recipe,1);
+        put(e.id,8);put(paired?e.parameters.sequence:e.occurrence,2);
+        put(e.flags|(static_cast<unsigned>(e.partner)<<4)|(paired?HasParameters:0),1);put(e.recipe,1);
         if(bullets)put(e.bulletSerial,8);else{real(e.x);real(e.y);}
         real(e.z);real(e.health);put(e.sampleAgeMs,4);
     }
@@ -145,10 +153,10 @@ inline bool DecodeEnemies(std::span<const std::uint8_t> in,EnemyPage& p) {
         auto packed=get(1);
         const auto recipe=get(1);
         if(packed&HasParameters){
-            if(!parameters||i>=count||recipe||e.occurrence||!e.id)return false;
-            e.parameters={std::uint32_t(e.location),std::uint16_t(e.location>>32),std::uint16_t(e.location>>48)};
-            if(!e.parameters.revision)return false;
-            e.location=0;packed^=HasParameters;foundParameters=true;
+            if(!parameters||i>=count||recipe||!e.occurrence||!e.id)return false;
+            e.parameters={std::uint32_t(e.location&0x1ffffff),e.occurrence,unsigned((e.location>>25)&127),
+                          std::bit_cast<float>(std::uint32_t(e.location>>32))};
+            e.occurrence=0;e.location=0;packed^=HasParameters;foundParameters=true;
         }
         const auto flags=packed&EnemyFlagBits;
         if(packed>63||(packed>EnemyFlagBits&&(d.role!=Role::Host||flags!=EnemyAlive||!e.id)))return false;
@@ -281,7 +289,6 @@ private:
         HostDeathOrder hostOrder{};
         std::uint32_t terminalGeneration{},observedHostGeneration{},spawnGeneration{};
         HealthParameters parameters{};
-        std::uint16_t deferredParameters{};
         bool namedBody{},scriptBody{},lateScriptPair{};
         std::uintptr_t deathHealthBinding{},deathActorBody{},deathActorEntry{};
         bool terminalVictimReleased{}, settlementAttempted{};
@@ -781,11 +788,8 @@ private:
         if(t->flags&EnemyAlive)plan.lowerTo=t->health;
         if(role_!=Role::Join)return;
         plan.pairedRoot=nativePlacement&&m.boundPeer&&m.boundPeer==t->id;
-        // Let the absolute setter run before the next scalar correction.
-        // Defer only one poll, so a missing bar callback cannot stall HP.
-        if(plan.pairedRoot&&m.namedBody&&t->parameters.revision>m.deferredParameters){
-            m.deferredParameters=t->parameters.revision;plan.lowerTo=0;
-        }
+        // Replaying just the scalar would bypass fallback and reset ordering.
+        if(plan.pairedRoot&&m.namedBody&&t->parameters.sequence)plan.lowerTo=0;
         // Pairing may reset while the independent native lease still owns this
         // process. Keep legacy movement off until the generation-aware manager
         // releases it; a reused ID can at most be conservatively held one poll.
@@ -845,7 +849,9 @@ private:
         if(r.alive) {
             m.absentSince=0;
             if(!m.seen){m.seen=true;m.dirty=true;Note(EnemyEventKind::Alive,m,now);}
-            m.health=plan.lowered?plan.lowerTo:r.health;
+            const auto sampled=plan.lowered?plan.lowerTo:r.health;
+            if(m.health!=sampled)m.parameters={}; // A later wound is an ordinary sample.
+            m.health=sampled;
             if(plan.lowered)++healthLowered_;
             if(r.located){m.located=true;m.positionAt=now;m.x=r.x;m.y=r.y;m.z=r.z;}
         }
@@ -1894,7 +1900,7 @@ public:
             if(!t->parameters.Valid(t->health)||t->scriptLiveReceiver!=guest)return {};
             return {t->parameters,t->health};
         }
-        if(!result.stamp.Valid(result.hp)||result.stamp.revision<=m.parameters.revision)return {};
+        if(!result.stamp.Valid(result.hp)||result.stamp.sequence<=m.parameters.sequence)return {};
         m.parameters=result.stamp;m.health=result.hp;m.sampleAt=now;m.dirty=true;
         return result;
     }

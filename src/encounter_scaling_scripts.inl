@@ -3,7 +3,7 @@
 namespace scaling_vm {
 #include "theater_script.inl"
 enum class Edit { Clock,Spawn,Full,Health,Garage,Attached,Detached,Split,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals,ArcadeThreshold,ArcadeTrigger,ArcadeMembers,ArcadeTimer,Preparation,BagOpen,BagClose,PrepEnd,LiveMenu,
-    CourtOpening,CourtWait,CourtMembers,CourtPhase,CourtSet,Rifle,CombatPoll,SearchDeath,SearchTension,MolotovWait,Molotov,RevolverWait,Revolver,Handover,CourtRequest,MainBar,DetachedBar };
+    CourtOpening,CourtWait,CourtMembers,CourtPhase,CourtSet,Rifle,CombatPoll,SearchDeath,SearchTension,MolotovWait,Molotov,RevolverWait,Revolver,Handover,CourtRequest,MainBar,DetachedBar,RatResults };
 struct Route {
     const char* manager;const char* state;const char* track;unsigned index,kind;Id event,hash;
     Edit edit;std::array<unsigned,2> strings{};
@@ -56,7 +56,8 @@ constexpr Route routes[]{
     {"ss-t2r-med-ratking-split","wait-for-split","main",6,0,0,0x52c8e3cece533110,Edit::Handover},
     {"ss-bloater-king","--script--","main",1,3,0,0x8a3e820115ce367d,Edit::CourtRequest},
     {"ss-t2r-med-ratking-fight-lower-phase","post-split","main",0,3,0,0xf1b242c575389735,Edit::MainBar},
-    {"ss-t2r-med-ratking-fight-lower-phase","post-split","main",1,3,0,0x74deff407898ecc6,Edit::DetachedBar}
+    {"ss-t2r-med-ratking-fight-lower-phase","post-split","main",1,3,0,0x74deff407898ecc6,Edit::DetachedBar},
+    {"ss-t2r-med-ratking-fight-lower-phase","--all--","main",0,3,0,0x696abe95f4cc5e0c,Edit::RatResults}
 };
 #include "arcade_script.inl"
 #include "boss_schedule_script.inl"

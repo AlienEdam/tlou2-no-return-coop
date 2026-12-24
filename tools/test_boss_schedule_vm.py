@@ -238,6 +238,8 @@ class Rat(Fight):
         self.damage = damage
         self.writes, self.received, self.published, self.bars = [], {}, {}, {}
         self.applied = set()
+        self.updates = 0
+        self.offers = []
         self.fake = 950*scale
 
     def call(self, name, args):
@@ -251,6 +253,11 @@ class Rat(Fight):
                 self.published[body] = tail
                 return 1
             if op == 10:
+                self.offers.append((body, *tail))
+                if tail[0]:
+                    assert tail[1] == (self.lives[self.main][1] if body == self.detached else 0)
+                if tail[0] == 2:  # These single-hit cases have no preceding attack.
+                    return 0
                 if body not in self.received:
                     return 0
                 if body in self.applied:
@@ -261,6 +268,9 @@ class Rat(Fight):
                 self.applied.add(body)
                 return 0x7fffffff if tail == self.received[body] else self.received[body][1]
             raise AssertionError(args)
+        if name == sid("disallow-invisible-while-prone/f"):
+            self.updates += 1
+            return 0
         if name == sid("event-arg-symbol"):
             return self.main
         if name == sid("event-object-damage"):
@@ -290,7 +300,9 @@ class Rat(Fight):
 
 
 def rat_health(action):
-    attack, reset, main_bar, detached_bar = map(action, (16, 17, 45, 46))
+    attack, reset, main_bar, detached_bar, update = map(action, (16, 17, 45, 46, 47))
+    for bar in (main_bar, detached_bar):
+        assert sid("set-health-parameters") not in bar[1] and sid("nr-scripted-boss") not in bar[1]
     for scale in (1, 2, 8):
         for base in (400, 600, 800):
             for hit in (20, 40, 48):
@@ -303,7 +315,7 @@ def rat_health(action):
                         assert h.lives[body] == [base*scale-3*hit//4]*2
                     if body == Rat.main and scale == 1 and hit == 40:
                         assert h.lives[body] == [1043, 500]
-                    for order in ("result", "hp first", "bar first", "late", "absent", "host only"):
+                    for order in ("result", "hp first", "bar first", "update first", "late", "absent", "host only"):
                         g = Rat(scale, base*scale, hit)
                         if order == "hp first":
                             g.lives[body][1] = h.lives[body][1]
@@ -311,16 +323,26 @@ def rat_health(action):
                             g.received.update(h.published)
                         if order == "bar first":
                             g.run(bar, 0)
+                            assert not g.writes and not g.offers
+                        if order == "update first":
+                            g.run(update, 0)
+                            assert len(g.writes) == g.updates == 1
                         if order != "host only":
                             g.run(effect, 0)
                         if order == "late":
                             g.received.update(h.published)
+                        before = len(g.writes)
+                        g.run(bar, 0)
+                        assert len(g.writes) == before
+                        g.run(update, 0)
+                        g.run(update, 0)
+                        assert g.updates == 2 + (order == "update first")
                         g.run(bar, 0)
                         g.run(bar, 0)
                         assert g.writes == h.writes and g.lives == h.lives and g.bars == h.bars
                         if body == Rat.detached and order != "host only":
                             assert g.fake == h.fake
-    print("PASS 27 Rat King cases, shared loss and phase reset, six orders each, matching HP and HUD fractions")
+    print("PASS 27 Rat King cases, shared loss and phase reset, seven orders each, matching HP and read-only HUD fractions")
 
 
 def run(folder):

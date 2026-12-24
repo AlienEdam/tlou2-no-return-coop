@@ -14,9 +14,15 @@ constexpr Id Command=Sid("nr-scripted-boss");
 enum Operation : unsigned {Choose,Wave,Result,Phase,Combat,Reserve,SplitComplete,Share,
                            Request,PublishHealth,OfferHealth,TakeHealth,Consume};
 constexpr Id Wait=3,AlreadyApplied=0x7fffffff;
+enum HealthEvent : unsigned {FightUpdate,LocalEffect,PriorHit};
+// Each attempt has one sharing phase and one reset, on different named
+// lives. Link clears both clocks when the attempt changes.
 struct HealthTrack {
-    unsigned events{},applied{},offered{};
-    Id book{},generation{},damage{},maximum{};
+    unsigned issued{},applied{},offered{};
+    Id book{},generation{},handle{},maximum{};
+    float sourceHp{},offeredHp{},offeredSource{};
+    bool localEffect{},echo{};
+    bool Delayed(float source)const{return echo&&source==sourceHp;}
 };
 constexpr unsigned Slots=13;
 constexpr unsigned waves[]{2,4,7,9,11,13};
@@ -91,7 +97,8 @@ struct Update {
     Plan plan{};
     bool healthPairs{};
 };
-constexpr unsigned HealthPairs=2;
+// Bit 1 belonged to unordered rows. Never treat it as ordered support.
+constexpr unsigned HealthPairs=4;
 template<class Signer> std::vector<std::uint8_t> Encode(const Signer& signer,const Update& u){
     std::vector<std::uint8_t> b{'B','S','C','1',std::uint8_t(u.host),std::uint8_t(unsigned(u.fallback)|(u.healthPairs?HealthPairs:0)),
         std::uint8_t(u.plan.choice),std::uint8_t(u.plan.phase)};
@@ -102,7 +109,7 @@ template<class Signer> std::vector<std::uint8_t> Encode(const Signer& signer,con
 }
 inline bool Marker(std::span<const std::uint8_t> b){return b.size()>=4&&!std::memcmp(b.data(),"BSC1",4);}
 template<class Signer> bool Decode(const Signer& signer,std::span<const std::uint8_t> b,Update& out){
-    if(!Marker(b)||b.size()!=104+arcade::Mac||b[4]>1||b[5]>(HealthPairs|1))return false;
+    if(!Marker(b)||b.size()!=104+arcade::Mac||b[4]>1||(b[5]&~(HealthPairs|1u)))return false;
     const auto mac=signer.ExtensionMac(b.first(104));unsigned diff{};
     for(unsigned i=0;i<arcade::Mac;++i)diff|=mac[i]^b[104+i];
     if(diff)return false;

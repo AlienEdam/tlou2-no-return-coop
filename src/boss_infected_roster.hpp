@@ -7,52 +7,85 @@
 namespace standalone::boss_infected {
 using Book=encounter_join::EnemyBook;
 
-// Both the optional host setter readback and the guest's absolute update
-// must name the same enrolled pair. A phase message is never an HP receipt.
+// The host numbers attack callbacks before the original effect. A confirmed
+// local fallback occupies the next guest step even if delivery is unavailable.
+// The independent fight update can consume newer results without a local hit.
 inline Id ScriptHealth(boss_schedule::State& s,Book& roster,const nr_enemy::Key& key,
                        encounter_join::MeleeBody body,std::span<const Id> a,Id now){
     namespace bs=boss_schedule;
-    if(a.size()<5)return 0;
+    if(a.size()<5||s.sub!=boss_rooms::Rat)return 0;
     const auto op=bs::Operation(a[2]);
     const auto id=a[3];
-    if(s.sub!=boss_rooms::Rat||(id!=boss_rooms::Main&&id!=boss_rooms::Detached))return 0;
-    auto& track=id==boss_rooms::Main?s.main:s.detached;
-    const bool effect=op==bs::OfferHealth&&a.size()==7&&a[5]==1;
-    if(effect&&track.events<=UINT16_MAX){
-        ++track.events;track.damage=a[6];
-        if(s.host){track.book=key.book;track.generation=body.generation;}
-    }
+    const bool reset=id==boss_rooms::Main;
+    if(!reset&&id!=boss_rooms::Detached)return 0;
+    const unsigned phase=reset?2u:1u;
     const auto original=op==bs::Share?a[4]:0;
-    if(!s.healthPairs||!s.Ready(now)||!s.local.phase||key.run!=s.room.run||key.encounter!=s.room.encounter||
-       key.id!=id||!body.generation||!body.slot)return original;
+    if(!s.local.phase||(op!=bs::Share&&a.size()!=7))return original;
+    auto& track=reset?s.main:s.detached;
     const auto real=[](Id word){return std::bit_cast<float>(std::uint32_t(word));};
-    if(op==bs::PublishHealth){
-        if(!s.host||a.size()!=7||track.book!=key.book||track.generation!=body.generation||
-           !track.events||track.events>UINT16_MAX||track.damage>UINT16_MAX||
+    const bool effect=op==bs::OfferHealth&&a[5]==bs::LocalEffect;
+    const float source=a.size()==7?real(a[6]):0.f;
+    if(effect&&reset)s.local.phase=2;
+    // Either side ending sharing retires all detached offers, including
+    // one waiting for a second actor check. No schedule alone sets HP.
+    const auto activePhase=s.host?s.local.phase:(std::max)(s.local.phase,s.hostPlan.phase);
+    if(phase!=activePhase)return original;
+    if(op==bs::OfferHealth){
+        track.offered=0;
+        track.localEffect=effect;
+        if(s.host&&effect){
+            if(track.issued<=UINT16_MAX)++track.issued;
+            track.book=key.book;track.generation=body.generation;track.handle=body.slot;
+            track.sourceHp=source;
+        }
+    }
+    if(!s.host&&op==bs::PublishHealth){
+        // Only the original setter reaches this confirmed readback. A
+        // current-only reset that skipped the setter leaves its step open.
+        if(track.localEffect&&track.applied<=UINT16_MAX)++track.applied;
+        track.localEffect=track.echo=false;track.offered=0;
+        return 0;
+    }
+    if(!s.healthPairs||!s.Ready(now)||key.run!=s.room.run||key.encounter!=s.room.encounter||
+       key.id!=id||!body.generation||!body.slot)return original;
+    const bool same=track.book==key.book&&track.generation==body.generation&&track.handle==body.slot;
+    if(s.host){
+        if(op!=bs::PublishHealth||!track.localEffect||!same||!track.issued||track.issued>UINT16_MAX||
            !a[5]||a[5]>0x1000000||!a[6]||a[6]>a[5])return 0;
-        Book::Parameters p{{std::uint32_t(a[5]),std::uint16_t(track.events),std::uint16_t(track.damage)},float(a[6])};
+        track.localEffect=false;
+        Book::Parameters p{{std::uint32_t(a[5]),std::uint16_t(track.issued),phase,track.sourceHp},float(a[6])};
         return roster.ScriptParameters(key,body,s.room.host,s.room.guest,now,true,p)==p;
     }
-    if(s.host)return 0;
     const auto p=roster.ScriptParameters(key,body,s.room.host,s.room.guest,now);
     const auto& stamp=p.stamp;
-    if(!stamp.revision)return original;
+    const bool newer=stamp.phase==phase&&stamp.sequence>track.applied;
     if(op==bs::Share){
-        // The current-only poll can already have crossed the local cutoff.
-        if(id==boss_rooms::Main)return 0;
-        return stamp.revision>track.events?1:a[4];
+        if(reset)return newer||track.applied?0:original;
+        // An early current-only correction may have crossed the cutoff.
+        return newer||(same&&track.Delayed(source))?1:original;
     }
-    if(op==bs::OfferHealth&&a.size()==7){
-        track.offered=0;
-        if(effect&&(stamp.revision!=track.events||stamp.damage!=a[6]))return 0;
-        if(stamp.revision<=track.applied)return effect?bs::AlreadyApplied:0;
-        track.offered=stamp.revision;track.maximum=stamp.maximum;track.book=key.book;track.generation=body.generation;
+    if(op==bs::OfferHealth){
+        // The script event itself has no network serial. Only an already
+        // consumed host step can cover a late callback at that same main
+        // body HP. A further hit advances from the consumed step.
+        if(effect&&same&&track.Delayed(source)){
+            track.localEffect=track.echo=false;
+            return bs::AlreadyApplied;
+        }
+        if(!newer)return 0;
+        // A host-only result can still be waiting when the next attack
+        // arrives. Finish that step first if the main body has since lost HP.
+        if(a[5]==bs::PriorHit&&!(source>0&&source<stamp.sourceHp))return 0;
+        track.offered=stamp.sequence;track.maximum=stamp.maximum;
+        track.offeredHp=p.hp;track.offeredSource=stamp.sourceHp;
+        track.book=key.book;track.generation=body.generation;track.handle=body.slot;
         return stamp.maximum;
     }
-    if(op!=bs::TakeHealth||a.size()!=7||stamp.revision!=track.offered||stamp.maximum!=track.maximum||
-       track.book!=key.book||track.generation!=body.generation||stamp.revision<=track.applied||
+    if(op!=bs::TakeHealth||!same||!newer||stamp.sequence!=track.offered||stamp.maximum!=track.maximum||
+       p.hp!=track.offeredHp||stamp.sourceHp!=track.offeredSource||
        !std::isfinite(real(a[5]))||!std::isfinite(real(a[6]))||real(a[5])<=0||real(a[6])<=0)return 0;
-    track.applied=stamp.revision;track.offered=0;
+    track.applied=stamp.sequence;track.offered=0;
+    track.echo=!track.localEffect;track.sourceHp=stamp.sourceHp;track.localEffect=false;
     if(real(a[5])==float(stamp.maximum)&&real(a[6])==p.hp)return bs::AlreadyApplied;
     return Id(p.hp);
 }
