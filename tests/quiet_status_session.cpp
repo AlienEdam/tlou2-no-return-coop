@@ -25,7 +25,6 @@ extern "C" __declspec(dllexport) bool QuietSession(const wchar_t* directory,void
         if(!writer.Start([&](const LiveStatusSample& sample){
             // The immediate-exit controls deliberately outlive the test timeout.
             if(stall){entered=true;Sleep(30000);}
-            while(!status_quit::requested.load())Sleep(1);
             if(!status_writer::SaveTerminal(named,canonical,BuildLiveStatus(sample)))throw std::runtime_error("status write");
             ++builds;
         },[]{},[]{})||!status_quit::Arm(exitImport,terminateImport)){ready.set_value(false);return;}
@@ -41,14 +40,13 @@ extern "C" __declspec(dllexport) bool QuietSession(const wchar_t* directory,void
         if(schedule.Due(true,false)) {ready.set_value(false);return;}
         if(pairEnd&&schedule.Due(true,true)){publish();schedule.Published(true);}
         if(stall){
-            while(!entered)Sleep(1);
-            ready.set_value(true);
+            const auto until=GetTickCount64()+20000;
+            while(!entered&&GetTickCount64()<until)Sleep(1);
+            ready.set_value(entered.load());
             while(!status_quit::requested.load())Sleep(1);
-        }else{
-            // Simulate the window thread ending while the process is still
-            // running. Wait for a verified checkpoint before testing relaunch.
-            status_quit::Request();
         }
+        // Ordinary collection exercises a completed session checkpoint.
+        // An immediate process exit cannot promise another disk write.
         if(schedule.NeedsFinal())publish();
         writer.Stop();
         std::ofstream(folder/L"completed.txt")<<builds;

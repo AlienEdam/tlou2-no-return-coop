@@ -74,21 +74,30 @@ static void Exit(unsigned delay,bool slowRecorder,bool periodic,bool alignment,b
     q::requested=false;
     standalone::result_trace::deadline=0;
     const auto path="score-"+to_string(delay)+".txt";
-    atomic<bool> ready{},finish{};
+    atomic<bool> ready{},finish{},entered{};
     jthread worker([&]{
         assert(q::Arm(&exitSlot,&terminateSlot,periodic,alignment,shield));
         q::originalExit=&StubExit;
         q::Completion done;
         standalone::status_writer::Requests<unsigned> reports;
         assert(reports.Start([&](unsigned score){
+            entered=true;
+            while(!finish)Sleep(1);
             Sleep(delay);
             ofstream(path+".tmp")<<score;
             filesystem::rename(path+".tmp",path);
         },[]{},[]{assert(false);}));
-        if(periodic){reports.Next()=42;reports.Publish();}
+        if(periodic){
+            reports.Next()=42;reports.Publish();
+            while(!entered)Sleep(1);
+        }
         ready=true;
-        while(!q::requested&&!finish)Sleep(1);
-        if(!periodic){reports.Next()=42;reports.Publish();}
+        while(!finish)Sleep(1);
+        if(!periodic){
+            // A consumer that first wakes after expiry must skip the build.
+            while(!standalone::result_trace::Expired())Sleep(1);
+            reports.Next()=42;reports.Publish();
+        }
         reports.Stop();reports.Stop();
         q::Completion::Reported();
         if(slowRecorder)Sleep(1200);
@@ -101,8 +110,10 @@ static void Exit(unsigned delay,bool slowRecorder,bool periodic,bool alignment,b
     assert(q::requested&&elapsed<100&&WaitForSingleObject(q::drained,0)==WAIT_TIMEOUT);
     finish=true;
     worker.join();CloseHandle(q::reported);CloseHandle(q::drained);
-    int saved{};ifstream(path)>>saved;
-    assert(saved==42);
+    if(periodic){
+        int saved{};ifstream(path)>>saved;
+        assert(entered&&saved==42);
+    }else assert(!entered&&!filesystem::exists(path));
     cout<<"PASS exit periodic "<<periodic<<" alignment "<<alignment<<" shield "<<shield
         <<" report delay "<<delay<<" ms recorder slow "<<slowRecorder<<" wait "<<elapsed<<" ms\n";
 }
