@@ -70,6 +70,12 @@ inline bool Arrivals(Code c,unsigned phase,const std::vector<Id>& words){
     const auto refused=c.JumpTo(IfNot,27);
     c.Call(Sid("wait-one-frame"),46,{});c.JumpTo(Branch,0,failed);
     c.Here(refused);
+    // A busy final check made no native call. Reload the source and
+    // constructor at the same index and copy after yielding one frame.
+    c.Op(U16,27,theater::Wait);c.Op(Equal,27,46,27);
+    const auto rejected=c.JumpTo(IfNot,27);
+    c.Call(Sid("wait-one-frame"),46,{});c.JumpTo(Branch,0,first+10);
+    c.Here(rejected);
     c.Here(skip);c.Op(AddImm,1,1,1);c.Op(U16,22);c.JumpTo(Branch,0,first+3);
     c.Here(original);c.Here(made);c.Resume(first+64,stock);
 

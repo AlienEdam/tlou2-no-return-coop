@@ -685,7 +685,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 const bool open=window==Window::Open&&choice.agreed&&choice.count==settings.assault&&choice.health==settings.boss;
                 const auto scope=enemies::scopeVersion.load();
                 std::array<theater::Proof,3> members{};
-                if(open&&theater::arrivals.Requested())
+                if(window==Window::Open&&theater::arrivals.Requested())
                     for(unsigned i=0;i<members.size();++i)
                         members[i]=enemies::TheaterProof(link,scope,theater::Sources[i],now);
                 const auto freshUntil=(std::min)(expiry,link.at+nr_enemy::LinkFreshMs);

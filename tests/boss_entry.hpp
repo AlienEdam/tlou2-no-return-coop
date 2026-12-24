@@ -353,11 +353,236 @@ inline void Thresholds(const ej::Signer& signer){
     Check(p.h.Member(18,extra,t,true,0,p.Live)==th::Construct,"reserve before late stock");
     const auto ticket=p.h.TicketFor(1);
     Id token{};
-    Check(p.h.Allowed(ticket,p.proof[1],t,p.room,true,3,token)&&token==7,"live reservation");
+    Check(p.h.Validate(ticket,p.proof[1],t,p.room,true,3,token)==th::Construct&&token==7,"live reservation");
     Check(p.g.Member(25,extra,t,true,0,[](const auto&){return false;})==th::Skip&&
           p.Send(false,t,t)[1]==Path::Stock,"guest cancellation between script and constructor");
-    Check(!p.h.Allowed(ticket,p.proof[1],t,p.room,true,3,token),"worker veto reaches the constructor before append");
+    Check(p.h.Validate(ticket,p.proof[1],t,p.room,true,3,token)==th::Skip,"worker veto reaches the constructor before append");
     std::puts("PASS r811 Theater per-threshold agreement, 1904 ms lapse, 96/2096 ms both ways, 10/16 lives and stock veto");
+}
+
+struct Copies : TheaterPair {
+    using TheaterPair::TheaterPair;
+    static constexpr unsigned order[]{0,2,1,1,2,2};
+    static th::Request At(unsigned index,unsigned copy){
+        return {th::Sources[order[index]],index/3+1,index%3,copy};
+    }
+    th::Update Packet(bool host,Id at,Id delivered){
+        th::Update u{};
+        (host?h:g).SendDue(signer,at,[&](const auto& b){
+            Check(th::Decode(signer,b,u),"signed prefix");
+            if(delivered)Check((host?g:h).Receive(signer,b,delivered),"prefix recognized");
+        });
+        Check(u.serial!=0,"expected update");return u;
+    }
+    th::Ticket Reserve(bool host,th::Request r,Id at){
+        auto& c=host?h:g;
+        const auto i=th::Source(r.source);
+        Check(c.Member(host?18:25,r,at,true,0,Live)==th::Construct,"exact request authorized");
+        const auto t=c.TicketFor(i);
+        Check(t&&t.row.request==r&&t.row.ordinal==proof[i].ordinal,"ticket for current number");
+        return t;
+    }
+    th::Choice Last(bool host,th::Ticket t,Id at){
+        Id token{};
+        auto& c=host?h:g;
+        const auto result=c.Validate(t,proof[th::Source(t.row.request.source)],at,room,host,host?3:1,token);
+        if(result==th::Construct)Check(token==(host?7u:8u),"live birth window");
+        return result;
+    }
+    static void Made(th::Channel& c,th::Ticket t){
+        c.Constructed({t,3,0,t.row.id,th::Types[th::Source(t.row.request.source)],42,0,0,0,true});
+    }
+    void Match(unsigned extras){
+        const auto a=h.Snapshot(),b=g.Snapshot();
+        Check(a.extras==extras&&b.extras==extras&&a.local.count==b.local.count,"same number of actual extras");
+        for(unsigned i=0;i<a.local.count;++i)Check(a.local.rows[i]==b.local.rows[i],"identical source, copy and ID");
+    }
+};
+
+inline void InFlight(const ej::Signer& signer){
+    using th::Path;
+    for(unsigned phase:{1u,2u})for(bool gapAtHost:{false,true}){
+        Copies p(signer);
+        if(phase==2)p.First();
+        p.Agree(phase);
+        const auto i=(phase-1)*3;
+        p.Append(p.At(i,0),true);p.Link();
+        const auto r=p.At(i,1);
+        const Id at=p.now;
+        const auto early=p.Packet(gapAtHost,at+1728,at+1744);
+        Check(!early.plan.Find(r),"last pre-append message");
+        const auto t=p.Reserve(true,r,at+1776);
+        Check(p.Last(true,t,at+1776)==th::Construct,"host has fresh permission");
+        p.Made(p.h,t);
+        Check(p.h.Member(18,r,at+1776,false,t.row.id,p.Live)==1,"host first extra");
+        Check(p.Packet(gapAtHost,at+1808,at+1824).path[phase-1]==Path::Stock,"between callbacks proof expires");
+        p.Packet(!gapAtHost,at+1824,0);
+        if(!gapAtHost){
+            Check(p.g.Member(25,r,at+1952,true,0,p.Live)==th::Wait,"guest stop is not a final host list");
+            Check(p.Packet(true,at+1952,at+1968).plan.Find(r),"lost first notice comes back on stock");
+        }
+        const Id again=at+(gapAtHost?1952:1968);
+        Check(p.g.Requested(),"still sample the roster after a stop");
+        const auto guest=p.Reserve(false,r,again);
+        Check(guest.row==t.row&&p.Last(false,guest,again)==th::Construct,"guest matches committed extra after stop");
+        p.Made(p.g,guest);
+        Check(!p.g.Member(25,r,again,false,t.row.id,p.Live),"no more than the announced copy");
+        for(bool owner:{false,true}){
+            auto& c=owner?p.h:p.g;
+            const Id scope=owner?18:25;
+            Check(c.Member(scope,p.At(i,2),again+1,true,0,p.Live)==th::Skip,"unmade extra cancelled");
+            for(unsigned j=i+1;j<6;++j){
+                if(j==3)Check(!p.Open(owner,2,again+2),"next threshold stays stock");
+                Check(c.Member(scope,p.At(j,0),again+3,true,0,p.Live)==th::Construct&&
+                      !c.TicketFor(p.order[j]),"all remaining originals register normally");
+            }
+        }
+        p.Match(phase==1?1:7);
+    }
+    std::puts("PASS r811 Theater 1728/1776/1808 ms both directions, 11/11 and 17/17 lives, lost first notice");
+}
+
+inline void StopAtEveryCopy(const ej::Signer& signer){
+    enum Stage { Before,During,After };
+    for(unsigned target=0;target<10;++target)for(auto stage:{Before,During,After}){
+        Copies p(signer);
+        th::Request r{};
+        unsigned n{};
+        for(unsigned j=0;j<6&&!r.copy;++j){
+            if(j%3==0)p.Agree(j/3+1);
+            p.Append(p.At(j,0),true);
+            const unsigned count=j<4?2u:1u;
+            for(unsigned k=1;k<=count;++k){
+                if(n++==target){r=p.At(j,k);break;}
+                p.Append(p.At(j,k),k<count);
+            }
+        }
+        p.Link();
+        const auto at=p.now+1;
+        const auto ticket=p.Reserve(true,r,at);
+        if(stage!=Before){
+            Check(p.Last(true,ticket,at)==th::Construct,"creation before veto");
+            p.Made(p.h,ticket);
+            if(stage==After)p.h.Member(18,r,at,false,ticket.row.id,p.Live);
+        }
+        // The guest withdraws while its Theater traffic is stale. The host
+        // has continued to receive guest messages up to this point.
+        p.Packet(false,at+1600,at+1600);
+        Check(p.Packet(false,at+1800,at+1801).path[r.phase-1]==th::Path::Stock,"guest stops");
+        auto stopped=p.Packet(true,at+1802,at+1803);
+        Check(stopped.path[r.phase-1]==th::Path::Stock,"host confirms stop");
+        if(stage!=After){
+            Check(stopped.pending==(1u<<(r.phase-1))&&!stopped.plan.Find(r),"unsettled ticket is not an append");
+            Check(p.g.Member(25,r,at+1804,true,0,p.Live)==th::Wait,"await exact verdict");
+            if(stage==Before)Check(p.Last(true,ticket,at+1804)==th::Skip,"veto before creation cancels ticket");
+            Check(!p.h.Member(18,r,at+1805,false,stage==Before?0:ticket.row.id,p.Live),"no further repeats");
+            stopped=p.Packet(true,at+1806,0);
+            Check(!stopped.pending&&p.g.Member(25,r,at+4600,true,0,p.Live)==th::Wait,"lost settlement cannot drop a copy");
+            stopped=p.Packet(true,at+4700,at+4701);
+        }
+        const auto atGuest=at+4800;
+        if(stage==Before){
+            Check(!stopped.plan.Find(r)&&p.g.Member(25,r,atGuest,true,0,p.Live)==th::Skip,"no birth from budget alone");
+        }else{
+            const auto* row=stopped.plan.Find(r);
+            Check(row&&*row==ticket.row&&!stopped.pending,"completed ticket included with stop");
+            const auto guest=p.Reserve(false,r,atGuest);
+            Check(p.Last(false,guest,atGuest)==th::Construct,"committed through a lapse");
+            p.Made(p.g,guest);
+            Check(!p.g.Member(25,r,atGuest,false,row->id,p.Live)&&
+                  p.g.Member(25,r,atGuest+1,true,0,p.Live)==th::Skip,"announced once, consumed once");
+        }
+        p.Match(target+(stage==Before?0u:1u));
+    }
+    std::puts("PASS r811 Theater stop before creation, during append and after each of ten extras, signed settlement and retry");
+}
+
+inline void LateCopies(const ej::Signer& signer){
+    Copies p(signer);
+    p.Agree(1);
+    p.Append(p.At(0,0),true);p.Link();
+    auto r=p.At(0,1);
+    auto host=p.Reserve(true,r,p.now+1);
+    p.Made(p.h,host);
+    Check(p.h.Member(18,r,p.now+1,false,host.row.id,p.Live)==1,"host extra before second threshold");
+    p.Agree(2);
+    p.g.Link(p.room,25,false,2,0,false,1,8,p.proof);
+    const auto at=p.now+2000;
+    Check(p.Packet(false,at,at+1).path[0]==th::Path::Stock,"lease lapse stops both thresholds");
+    auto stopped=p.Packet(true,at+1,at+2);
+    Check(stopped.plan.Find(r)&&!stopped.pending,"first threshold retained");
+    auto ticket=p.Reserve(false,r,at+3);
+    Check(p.Last(false,ticket,at+3)==th::Construct,"the first extra survives the later threshold and lost settings");
+    p.Made(p.g,ticket);
+    Check(!p.g.Member(25,r,at+4,false,host.row.id,p.Live),"guest stops after exact prefix");
+    p.Match(1);
+    th::Peer peer{};peer.scope=25;peer.room=p.room;peer.factor=2;
+    Check(peer.Receive(stopped,at+4),"receive completed prefix while lease is absent");
+    ++stopped.serial;
+    auto changed=stopped;changed.plan.count=0;
+    Check(!peer.Receive(changed,at+5),"cannot withdraw an actual append");
+    changed=stopped;changed.pending=1;
+    Check(!peer.Receive(changed,at+6),"sealed track cannot reopen");
+    changed=stopped;
+    Check(changed.plan.Push({p.At(0,2),2,2,th::ScriptId(r.source,2)})&&!peer.Receive(changed,at+7),
+          "no additions after final prefix");
+    auto packet=th::Encode(signer,stopped);
+    packet[7]^=16;th::Update decoded{};
+    Check(!th::Decode(signer,packet,decoded),"settlement flag is signed");
+    packet[3]='3';
+    Check(!th::Marker(packet),"previous protocol never approves an extra");
+    std::puts("PASS r811 Theater committed first wave after later threshold, expired lease, tampering and sealed prefix");
+}
+
+inline void BusyConstructor(const ej::Signer& signer){
+    for(bool owner:{false,true}){
+        Copies p(signer);
+        p.First();p.Agree(2);
+        for(unsigned i=3;i<6;++i){
+            p.Append(p.At(i,0),true);
+            if(i==3)p.Append(p.At(i,1),true);
+            if(i<5)p.Append(p.At(i,i==3?2:1),false);
+        }
+        const auto r=p.At(5,1);
+        p.Link();p.now+=128;
+        for(bool host:{true,false}){
+            auto& c=host?p.h:p.g;
+            auto t=p.Reserve(host,r,p.now);
+            if(owner==host){
+                p.proof[2].busy=true;
+                Check(p.Last(host,t,p.now)==th::Wait,"signed choice publication is also pending");
+                p.proof[2].busy=false;
+                if(!host){
+                    p.proof[2].peer=th::Witness::Missing;
+                    Check(p.Last(host,t,p.now)==th::Wait,"temporary missing witness is not terminal");
+                    p.proof[2].peer=th::Witness::Terminal;
+                    Check(p.Last(host,t,p.now)==th::Skip,"a closed life really is refused");
+                    p.proof[2].peer=th::Witness::Live;
+                }
+                std::atomic<bool> inside{},release{};
+                std::thread worker([&]{c.PublishWith([&]{
+                    inside=true;while(!release.load())std::this_thread::yield();
+                });});
+                while(!inside.load())std::this_thread::yield();
+                const auto choice=p.Last(host,t,p.now);
+                Check(choice==th::Wait&&!c.Constructor(t,choice),"busy final check defers native call");
+                const Id scope=host?18:25;
+                Check(c.Member(scope,r,p.now,false,0,p.Live)==th::Pending,"append poll yields during publication");
+                release=true;worker.join();
+                Check(c.Member(scope,r,p.now+16,false,0,p.Live)==th::Wait,"retry at same index and copy");
+                const auto s=c.Snapshot();
+                Check(!s.refused&&!s.timeouts&&!s.armed[2]&&s.extras==9&&s.recorded==15,"busy consumed nothing");
+                p.now+=32;
+                Check(p.Reserve(host,r,p.now)==t,"same ticket after republish");
+            }
+            Check(c.Constructor(t,p.Last(host,t,p.now)),"stable validation permits the last extra");
+            p.Made(c,t);
+            Check(!c.Member(host?18:25,r,p.now,false,t.row.id,p.Live),"last extra finishes");
+            if(host)p.Packet(true,p.now,p.now);
+        }
+        p.Match(10);
+    }
+    std::puts("PASS r811 Theater busy final republish on either seat retries the last copy once, 20 lives each");
 }
 
 inline void Publication(const ej::Signer& signer){
@@ -457,5 +682,6 @@ inline void Survivors(){
 inline void Run(){
     ej::Signer signer(ej::Digest{});
     Health(signer);Arrivals(signer);Deadlines(signer);Thresholds(signer);Publication(signer);Survivors();
+    InFlight(signer);StopAtEveryCopy(signer);LateCopies(signer);BusyConstructor(signer);
 }
 }

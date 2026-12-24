@@ -1,12 +1,13 @@
 // The worker samples the roster. Only the constructor needs a second live check.
-inline bool TheaterCurrent(const nr_enemy::Link& link,std::uint64_t scope,std::uint64_t now){
+inline bool TheaterCurrent(const nr_enemy::Link& link,std::uint64_t scope,std::uint64_t now,bool& busy){
     if(!scope||!link.Fresh(now)||!theater::installed||!worldActive||native_join::practiceProfile||
        !native_join::shared.actorAllowed||!bossCensus.Active(scope,boss_infected::Theater)||scope!=scopeVersion.load()||
        !encounter_scaling::CanApplyRules())return false;
     const boss_setup::Key key{link.hostBoot,link.joinBoot,link.run,native_join::shared.actorAttempt.load(),
                               boss_infected::Theater};
-    const auto choice=boss_setup::entry.Current(key);
-    return choice.agreed&&choice.count>1;
+    boss_setup::Start start{};
+    if(!boss_setup::entry.Read(start)){busy=true;return false;}
+    return key&&start.key==key&&start.choice.agreed&&start.choice.count>1;
 }
 inline unsigned TheaterFree(std::uint64_t scope){
     bool opening{};const auto free=bossCensus.TheaterFree(scope,opening);
@@ -23,7 +24,7 @@ inline theater::Proof TheaterProof(const nr_enemy::Link& link,std::uint64_t scop
         const auto witness=book.ScriptHost(key,id,link.hostBoot,link.joinBoot,now);
         p.peer=witness==Living?theater::Witness::Live:witness==Closed?theater::Witness::Terminal:theater::Witness::Missing;
     }
-    p.current=TheaterCurrent(link,scope,now);
+    p.current=TheaterCurrent(link,scope,now,p.busy);
     return p;
 }
 inline std::uint64_t TheaterEvent(std::span<const std::uint64_t> a,std::uint64_t now,native_join::Place place){
@@ -59,8 +60,9 @@ inline bool TheaterAllowed(theater::Ticket ticket,const nr_enemy::Link& link){
     const auto proof=TheaterProof(link,ticket.scope,ticket.row.request.source,now);
     const theater::Room room{link.hostBoot,link.joinBoot,link.run,link.encounter};
     std::uint64_t token{};
-    return theater::arrivals.Allowed(ticket,proof,now,room,link.host,native_join::shared.actorAttempt.load(),token)&&
-           encounter_outcome::journal.BirthsCurrent(token);
+    auto verdict=theater::arrivals.Validate(ticket,proof,now,room,link.host,native_join::shared.actorAttempt.load(),token);
+    if(verdict==theater::Construct&&!encounter_outcome::journal.BirthsCurrent(token))verdict=theater::Skip;
+    return theater::arrivals.Constructor(ticket,verdict);
 }
 inline void TheaterReceipt(theater::Ticket ticket,std::uint64_t count,std::uint64_t marker,
                            std::uint64_t process,std::uint64_t id,unsigned generation,bool registered){
