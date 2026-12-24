@@ -81,7 +81,8 @@ inline void Health(const ej::Signer& signer){
                 bs::Sample sample{key,setup,sub,4,bs::Target(sub),760,760};sample.alive=true;
                 const auto f=history.Setup(sample,d.rules,d.matched);
                 Check(f==factor,"verified health at first setter");
-                const unsigned hp=760*f;
+                // The garage already multiplied its total before this setter.
+                const unsigned hp=sub==bs::Court?760:760*f;
                 history.Readback(key,sub,sample.target,hp,hp,float(hp),float(hp),setup);
                 history.Network({11,12,6,key.attempt,sub},host,true,true,"eligible",{},es::Defaults,lease+1800,lease);
                 Check(history.Setup(sample,d.rules,true)==0,"repeat cannot heal");
