@@ -2,11 +2,12 @@
 // enumerated action is changed. Other actions sharing its lambda keep the original.
 namespace scaling_vm {
 #include "theater_script.inl"
-enum class Edit { Clock,Spawn,Full,Health,Garage,Attached,Detached,Split,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals,ArcadeThreshold,ArcadeTrigger,ArcadeMembers,ArcadeTimer,Preparation,BagOpen,BagClose,PrepEnd,LiveMenu };
+enum class Edit { Clock,Spawn,Full,Health,Garage,PhaseMain,Attached,Listener,Thresholds,Released,Split,GarageCompare,
+                  Received,Entered,Restored,Detached,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals,ArcadeThreshold,ArcadeTrigger,ArcadeMembers,ArcadeTimer,Preparation,BagOpen,BagClose,PrepEnd,LiveMenu };
 struct Route {
     const char* manager;const char* state;const char* track;unsigned index,kind;Id event,hash;
     Edit edit;std::array<unsigned,2> strings{};
-    Id moduleId{Sid(manager)},ownerId{edit==Edit::Garage?Sid("ss-bloater-king-proto"):moduleId};
+    Id moduleId{Sid(manager)},ownerId{moduleId==Sid("ss-bloater-king")?Sid("ss-bloater-king-proto"):moduleId};
 };
 constexpr Route routes[]{
     {"ss-survival-manager","survival-wave-active","survival-loop",12,0,0,0x5443a92befdaf625,Edit::Clock,{48,49}},
@@ -19,9 +20,9 @@ constexpr Route routes[]{
     {"ss-super-slaver-fight","setup","main",3,0,0,0xf393e61fa3b1dcb9,Edit::Health},
     {"ss-theater-infected-fight","initial","main",5,0,0,0xb1c6c76e1442b482,Edit::Health},
     {"ss-t2r-flo-arcade-bloater-fight","spawn-infected","main",5,0,0,0x948fd3f3db4ccfba,Edit::Health},
-    {"ss-t2r-med-ratking-fight-lower-phase","pre-split","main",2,0,0,0x63a3455703805bed,Edit::Health},
+    {"ss-t2r-med-ratking-fight-lower-phase","pre-split","main",2,0,0,0x63a3455703805bed,Edit::PhaseMain},
     {"ss-bloater-king","setup","main",3,0,0,0x3532cc8c6aa26708,Edit::Garage},
-    {"ss-t2r-med-ratking-split","setup-split","main",7,0,0,0x1036995e6c33c234,Edit::Attached},
+    {"ss-t2r-med-ratking-split","setup-split","main",9,0,0,0xcf2121cba0c10d07,Edit::Attached},
     {"ss-t2r-med-ratking-split","wait-for-split","main",10,0,0,0x223830a92fbcecfa,Edit::Detached},
     {"ss-t2r-med-ratking-split","setup-split","main",0,3,0,0x8c9781df825284ec,Edit::Split},
     {"ss-t2r-med-ratking-split","damage-split-active","check-cleanup",0,0,0,0x25cc419abe4c87e8,Edit::Health},
@@ -38,8 +39,20 @@ constexpr Route routes[]{
     {"ss-t2r-flo-arcade-bloater-fight-reinforcements","wait-reinforce","main",0,0,0,0xcc895b0024836ab3,Edit::ArcadeThreshold},
     {"ss-t2r-flo-arcade-bloater-fight-reinforcements","wait-reinforce","main",0,3,0,0xeabfc8917c5567fd,Edit::ArcadeTrigger},
     {"ss-t2r-flo-arcade-bloater-fight-reinforcements","spawn-reinforcements","main",1,0,0,0x7500c461747edee5,Edit::ArcadeMembers},
-    {"ss-t2r-flo-arcade-bloater-fight-reinforcements","spawn-reinforcements","main",3,0,0,0xa4a05841e6c493fc,Edit::ArcadeTimer}
+    {"ss-t2r-flo-arcade-bloater-fight-reinforcements","spawn-reinforcements","main",3,0,0,0xa4a05841e6c493fc,Edit::ArcadeTimer},
+    {"ss-t2r-med-ratking-split","setup-split","main",22,0,0,0x1ce746a477d15363,Edit::Listener},
+    {"ss-t2r-med-ratking-split","setup-split","main",30,0,0,0xcdf500db507878f8,Edit::Released},
+    {"ss-t2r-med-ratking-fight-lower-phase","pre-split","main",0,2,Sid("enable-split"),0xe6c342acf2ef785b,Edit::Received},
+    {"ss-t2r-med-ratking-split","wait-for-split","main",0,0,0,0x646837b34b735ade,Edit::Entered},
+    {"ss-t2r-med-ratking-split","wait-for-split","main",3,0,0,0x14f376bbefc74dd3,Edit::Restored},
+    {"ss-bloater-king","setup","main",4,0,0,0x4c4d9eb51741010f,Edit::PhaseMain},
+    {"ss-bloater-king","setup","main",6,0,0,0x44419bc035e81ae4,Edit::Thresholds},
+    {"ss-bloater-king","phase-one","main",0,0,0,0x4d4c71cc0df6f476,Edit::Released},
+    {"ss-bloater-king","--script--","main",2,3,0,0x20c87fac062af8ab,Edit::GarageCompare},
+    {"ss-bloater-king","phase-two","main",0,0,0,0x86efbda662ddbb69,Edit::Entered},
+    {"ss-bloater-king","phase-three","main",0,0,0,0x9a584d23eedcebc9,Edit::Entered}
 };
+#include "boss_phase_script.inl"
 #include "arcade_script.inl"
 #include "hunted_script.inl"
 inline void Hunted(Code c,Edit edit){
@@ -120,17 +133,15 @@ inline void Boss(Code c,Edit edit,unsigned count){
         auto stock=c.Redirect(count-1);c.Event(es::ResetBoss,46);c.body.push_back(stock);break;
     }
     case Edit::Health:health(count-7,{4,5},false);break;
-    case Edit::Garage:health(11,{2},false);break;
-    case Edit::Split:health(15,{1},true);break;
     case Edit::Attacked:health(5,{1},true);health(17,{1},true);break;
     case Edit::Inactive:health(5,{1},true);health(12,{1},true);health(23,{7},true);break;
-    case Edit::Attached:case Edit::Detached:{
+    case Edit::Detached:{
         auto stock=c.Redirect(count-1);factor();c.Op(U16,32,1);c.Op(30,32,31,32);
         std::vector<unsigned> skip{c.JumpTo(IfNot,32)};
-        c.Sym(33,edit==Edit::Attached?Sid("npc-superstalker-3"):Sid("npc-superstalker-2"));
+        c.Sym(33,Sid("npc-superstalker-2"));
         c.Call(Sid("npc-alive?"),32,{33});skip.push_back(c.JumpTo(IfNot,32));
         c.Call(Sid("get-object-max-health"),34,{33});c.Call(Sid("get-object-health"),35,{33});
-        c.Op(U16,36,edit==Edit::Detached);c.Event(es::Secondary,32,{36,34,35});skip.push_back(c.JumpTo(IfNot,32));
+        c.Op(U16,36,1);c.Event(es::Secondary,32,{36,34,35});skip.push_back(c.JumpTo(IfNot,32));
         // Scale the original floating health before converting to the native
         // integral HP arguments. A wounded secondary retains its health fraction.
         c.Op(26,31,31);c.Op(7,34,34,31);c.Op(7,35,35,31);
@@ -157,6 +168,7 @@ inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Progr
     words.resize(fn.count);out.body=std::move(words);
     Code c{out.body,symbols};
     if(route.edit<=Edit::Full)Hunted(c,route.edit);
+    else if(route.edit>=Edit::Garage&&route.edit<=Edit::Restored)PhaseScript(c,route,fn.count);
     else if(route.edit==Edit::LiveMenu)PauseMenu(c);
     else if(route.edit>=Edit::Preparation)Preparation(c,route.edit);
     else if(route.moduleId==boss_rooms::Reinforcements){

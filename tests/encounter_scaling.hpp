@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/encounter_scaling_channel.hpp"
+#include "boss_phase.hpp"
 #include "../src/assault_director_script.hpp"
 
 namespace encounter_scaling_tests {
@@ -142,8 +143,9 @@ inline void Units(){
 
     ej::Digest key{};key[0]=13;ej::Signer signer(key);key[0]=14;ej::Signer wrong(key);
     es::Channel host,guest;es::Pair h{11,12,15,true},g{11,12,15,false};
-    auto firstOffer=chosen;firstOffer.holdout=1;
-    host.Link(h,chosen);guest.Link(g,es::Defaults);
+    auto hostSettings=chosen;hostSettings.boss=8;
+    auto firstOffer=hostSettings;firstOffer.holdout=1;
+    host.Link(h,hostSettings);guest.Link(g,es::Defaults);
     std::vector<std::uint8_t> wire;
     auto send=[&](auto bytes){wire.assign(bytes.begin(),bytes.end());};
     host.SendDue(signer,100,send);auto offer=wire;offer.back()^=1;
@@ -155,6 +157,15 @@ inline void Units(){
     host.SendDue(signer,310,send);guest.Receive(signer,wire,311);
     Check(guest.Current(311)==firstOffer&&host.Current(311)==firstOffer,"confirmed host settings replace guest INI");
     Check(host.HoldoutGoalAgreed(311)&&guest.HoldoutGoalAgreed(311),"both seats verified target support");
+    boss_phase_tests::Fixture local,remote;
+    local.factor=host.Current(311).boss;remote.factor=guest.Current(311).boss;
+    remote.bodies={{3,9234},{4,12484},0,1};
+    local.Setup();remote.Setup();
+    const auto& localPhase=local.gate.Current();const auto& remotePhase=remote.gate.Current();
+    Check(localPhase.factor==8&&remotePhase.factor==localPhase.factor&&
+          localPhase.main.observedHp==8320&&remotePhase.main.observedHp==localPhase.main.observedHp&&
+          localPhase.carried.observedHp==5600&&remotePhase.carried.observedHp==localPhase.carried.observedHp,
+          "signed host factor gives identical verified main and carried HP on independent lives");
     guest.Receive(signer,wire,2110);Check(!guest.Expiry(2111),"replay cannot extend the lease");
     g.rules++;guest.Link(g,es::Defaults);guest.Receive(signer,wire,2112);
     Check(!guest.Expiry(2113),"different run refuses a signed stale commit");

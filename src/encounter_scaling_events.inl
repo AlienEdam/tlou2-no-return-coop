@@ -63,6 +63,49 @@ bool ObserveSpawnChoice(std::uint64_t* out,std::span<const std::uint64_t> a,void
     if(version==enemies::scopeVersion.load())sc::journal.Note(r);
     return true;
 }
+// Use the existing script-ID lookup, including attached actors with no free
+// AI controller. A mode is a component readback, never the requested value.
+boss_phase::Life PhaseBody(std::uint64_t id,int& mode){
+    namespace mem=nj::native;
+    const auto body=peer_death_damage::Resolve(gameBase,id);
+    const auto who=peer_death_damage::Identify(body,id);
+    if(!who.body)return {};
+    const auto health=paired_kill::Primary(body,gameBase+guest_combat::HealthVtable,
+        [](std::uint64_t at,auto& value){return mem::Read(at,value);});
+    if(!who.Same()||peer_death_damage::Resolve(gameBase,id)!=body)return {};
+    if(health&&health->pool==who.component)mode=health->mode;
+    return {who.actor.handle.slot,who.actor.handle.generation};
+}
+unsigned PhaseEvent(std::span<const std::uint64_t> a,std::uint64_t now){
+    namespace es=encounter_scaling;
+    using Step=boss_phase::Step;
+    if(a.size()<3||a[2]>static_cast<unsigned>(Step::Clamped))return 0;
+    const auto step=static_cast<Step>(a[2]);
+    const auto& def=a[1]==boss_phase::Split.room?boss_phase::Split:boss_phase::Garage;
+    if(a[1]!=def.room)return 0;
+    const bool setup=step==Step::Total||step==Step::Main||step==Step::Carried;
+    if(setup&&a.size()==6&&a[3]==4)es::ObserveMode(enemies::scopeVersion.load(),4);
+    auto [key,setting]=es::effective.Phase(def.room,now);
+    boss_phase::Bodies bodies{};
+    if(key&&!nj::practiceProfile){
+        bodies.main=PhaseBody(def.main,bodies.mode);
+        if(def.carried)bodies.carried=PhaseBody(def.carried,bodies.otherMode);
+        std::lock_guard guard(nj::shared.mutex);
+        if(key.ticket!=nj::shared.flow.Attempt()||nj::shared.leavePending||nj::shared.resetPending)key.ticket=0;
+    }else key.ticket=0;
+    std::lock_guard g(es::bossLock);
+    const auto prior=es::phases.Current().key;
+    const auto result=es::phases.Event(key,bodies,setting,step,a.subspan(3),now);
+    if(key&&setup){
+        // Later detached health and damage-sharing edits consume this same
+        // choice even if the network lease expires after the opening.
+        const auto factor=es::phases.Current().factor;
+        if(prior!=key)es::fight={};
+        if(factor)es::fight.factor=factor;
+        es::history.Consume(es::Consumer::Boss,double(factor),1,double(factor),now);
+    }
+    return result;
+}
 // The command and its arguments come from a fingerprinted Standalone script action.
 bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* context){
     namespace es=encounter_scaling;
@@ -70,6 +113,7 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
     if(std::find(es::Commands.begin(),es::Commands.end(),cmd)==es::Commands.end())return false;
     *out=0;
     const auto now=GetTickCount64();
+    if(cmd==boss_phase::Command){*out=PhaseEvent(a,now);return true;}
     if(cmd==arcade::Select||cmd==arcade::Gate||cmd==arcade::Begin||cmd==arcade::Before||cmd==arcade::Append){
         *out=enemies::ArcadeEvent(a,now,context);return true;
     }
@@ -166,7 +210,7 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
     if(cmd==es::Boss||cmd==es::Secondary||cmd==es::ResetBoss){
         std::lock_guard g(es::bossLock);
         if(cmd==es::ResetBoss&&a.size()==1){
-            es::fight={};es::history.ResetSetup();
+            es::fight={};es::phases.Reset();es::history.ResetSetup();
             std::lock_guard clockGuard(es::clockLock);es::clock={};es::huntedWasScaled=false;
         }
         if(cmd==es::Boss&&a.size()==2){

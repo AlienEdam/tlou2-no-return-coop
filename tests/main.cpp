@@ -1299,6 +1299,7 @@ namespace human_follow_tests {void Run();}
 #include "infected_navigation.hpp"
 #include "runner_chase.hpp"
 #include "release_version.hpp"
+#include "boss_phase.hpp"
 #include "encounter_scaling.hpp"
 #include "hunted_settings.hpp"
 #include "hunted_births.hpp"
@@ -1523,7 +1524,7 @@ int main(int argc,char** argv){
         catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     }
     if(argc==2&&std::string_view(argv[1])=="session-fixes"){
-        session_fix_tests::Run();hunted_settings_tests::Run();encounter_scaling_tests::Units();return 0;
+        session_fix_tests::Run();hunted_settings_tests::Run();encounter_scaling_tests::Units();boss_phase_tests::Run();return 0;
     }
 
     if(argc==2&&(std::string_view(argv[1])=="victim-camera"||std::string_view(argv[1])=="victim-camera-off")){
@@ -2184,6 +2185,7 @@ int main(int argc,char** argv){
     r226_tests::Run();
     r227_tests::Run();
     encounter_scaling_tests::Units();
+    boss_phase_tests::Run();
     coop_time_tests::Run();
     hunted_settings_tests::Run();
     r228_tests::Run();
