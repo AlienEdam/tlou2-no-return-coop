@@ -356,7 +356,8 @@ inline std::string Status(){
        <<",\"patientPosePreserved\":"<<revive_tracks::stancePreserved
        <<",\"ownerPatientStandRequests\":"<<patientStandRequests[0]<<",\"remotePatientStandRequests\":"<<patientStandRequests[1]
        <<",\"ownerPatientStandReadbacks\":"<<patientStandReadbacks[0]<<",\"remotePatientStandReadbacks\":"<<patientStandReadbacks[1]
-       <<",\"ownerPatientMovementExits\":"<<patientMovementExits[0]<<",\"remotePatientMovementExits\":"<<patientMovementExits[1]<<'}';
+       <<",\"ownerPatientMovementExits\":"<<patientMovementExits[0]<<",\"remotePatientMovementExits\":"<<patientMovementExits[1]
+       <<",\"stuckArrowsRemoved\":"<<arrowsRemoved<<",\"stuckArrowsRefused\":"<<arrowsRefused<<'}';
     return out.str();
 }
 }

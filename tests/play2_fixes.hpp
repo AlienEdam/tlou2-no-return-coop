@@ -2,6 +2,7 @@
 #include "../src/fall_guard.hpp"
 #include "../src/spawn_distance.hpp"
 #include "../src/dog_release.hpp"
+#include "../src/stuck_arrow.hpp"
 #include "../src/boss_infected.hpp"
 #include "../src/hunted_adapter.hpp"
 #include <map>
@@ -34,6 +35,20 @@ inline void Falls(){
     Check(!fg::Keep(base,actor,read,write)&&!writes,"another class has no such count");
     words[table+fg::UpdateSlot]=base+fg::Update;timer=NAN;
     Check(!fg::Keep(base,actor,read,write)&&!writes&&!fg::Keep(base,0,read,write),"unreadable body");
+}
+// Play 3: an arrow took four 10 HP debits after each revive and Tommy stayed locked.
+inline void Arrows(){
+    standalone::stuck_arrow::Clear c;bool lodged=true,readable=true,works=true;unsigned calls=0;
+    const auto tick=[&](bool down,Id now){return c.Tick(down,now,[&]()->std::optional<bool>{if(!readable)return {};return lodged;},
+        [&]{++calls;if(works)lodged=false;return works;});};
+    Check(!tick(false,1000)&&lodged&&!calls,"a standing player pulls the arrow out as usual");
+    Check(tick(true,1016)&&!lodged&&calls==1,"going down removes it");
+    Check(!tick(true,1032)&&calls==1,"nothing left to remove");
+    lodged=true;Check(tick(true,1300)&&calls==2,"another arrow while down");
+    lodged=true;Check(!tick(false,1600)&&lodged,"after the revive stock rules apply again");
+    works=false;Check(!tick(true,2000)&&c.refused==1&&!tick(true,2016)&&c.refused==1,"a refusal is not repeated every frame");
+    works=true;Check(tick(true,2250)&&!lodged,"it is tried again");
+    lodged=true;readable=false;Check(!tick(true,3000)&&lodged&&calls==4,"an unreadable state changes nothing");
 }
 inline void Spawns(){
     namespace sd=standalone::spawn_distance;
@@ -148,7 +163,7 @@ inline void Countdown(){
     Check(at==std::vector<unsigned>{5,9},"the display changes once when a backpack pauses it and once when it resumes");
 }
 inline void Run(){
-    Falls();Spawns();BossDogs();DogHold();Countdown();
+    Falls();Arrows();Spawns();BossDogs();DogHold();Countdown();
     std::puts("PASS r817 guest falls, clear spawn markers, Captain dogs, dog hold release and one Hunted display");
 }
 }
