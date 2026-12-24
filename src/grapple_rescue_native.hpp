@@ -2088,23 +2088,29 @@ inline void GuestCamera(const Script& api,const nr_enemy::Link& link,const Messa
         camera::Frame(p,m,link.host,now,[&](Id actor,Id clip){return api.CurrentPhase(actor,clip);},ready,submit);
     RecordGuestCamera(link,now,p,m,reason);
 }
+// The dog's hold on this PC's own player, read from both seats of the action.
+inline dog_release::Reading ReadDogHold(const Actor& dog,std::optional<Action>& held){
+    using dog_release::Look;
+    held.reset();
+    const auto body=mem::Resolve(dog.handle);
+    if(!dog.Matches(body))return {Look::Free};
+    const auto action=pd::StageController(dog,body);
+    std::array<mem::Handle,2> roles{};
+    if(!action)return {Look::Unreadable};
+    if(!action->instance)return {Look::Free};
+    if(!mem::Read(action->instance+0x1108,roles))return {Look::Unreadable};
+    if(!SameActor(roles[0],dog.handle)||!SameActor(roles[1],mem::Seat(0)))return {Look::Other};
+    held=action;return {Look::Holding,{action->instance,action->generation}};
+}
+inline const bool dogHoldReader=[]{
+    guest_combat::readDogHold=[](const Actor& dog){std::optional<Action> held;return ReadDogHold(dog,held);};
+    return true;
+}();
 // The stock exit is the one a verified rescue uses. It changes no health.
 inline void ReleaseDogHold(Id now){
     std::optional<Action> held;
-    guest_combat::dogShots.Service(runtimeScope,now,[&](const Actor& dog){
-        using dog_release::Look;
-        held.reset();
-        const auto body=mem::Resolve(dog.handle);
-        const auto player=mem::Seat(0);
-        if(!dog.Matches(body))return Look::Free;
-        const auto action=pd::StageController(dog,body);
-        std::array<mem::Handle,2> roles{};
-        if(!action)return Look::Unreadable;
-        if(!action->instance)return Look::Free;
-        if(!mem::Read(action->instance+0x1108,roles))return Look::Unreadable;
-        if(!SameActor(roles[0],dog.handle)||!SameActor(roles[1],player))return Look::Other;
-        held=action;return Look::Holding;
-    },[]{return VictimStanding();},[&](const Actor& dog){
+    guest_combat::dogShots.Service(runtimeScope,now,[&](const Actor& dog){return ReadDogHold(dog,held);},
+        []{return VictimStanding();},[&](const Actor& dog){
         return held&&victim_roots::AbortExact(dog,mem::Resolve(dog.handle),*held,false,+[]{return VictimStanding();});
     });
 }

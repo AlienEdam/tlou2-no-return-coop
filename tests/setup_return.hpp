@@ -151,7 +151,22 @@ inline void ArrivalResponse(){
         shared.entryReturnAttempt=0;shared.leaveKind=ControlKind::Leave;
         ui::modal={};ui::setupPanel=ui::Panel::None;ui::panelTicket=0;ui::panelLife={};m::visible=nullptr;
     }
+    // The waiting host sees no box, cursor or buttons, before and after trying the board.
+    Load(shared,false);
+    shared.preRun.link.arrivalReturn=true;
+    for(unsigned i=0;i<4;++i){
+        shared.PublishFrameScene(Scene::Hub,Hub::Theater,0,300+i);
+        ++shared.frames;
+        ui::SetupFrameWith(Scene::Hub,&m::Blocker,&m::Current,&m::Pop,&m::Panel);
+        Check(shared.WaitingForGuest()&&!ui::modal.page&&ui::setupPanel==ui::Panel::None&&shared.preRun.Active(),
+              "the waiting host got a menu box");
+        Check(shared.BlockBoardStart(2)&&shared.BlockBoardStart(3),"the waiting host started an encounter alone");
+    }
+    shared.Cancel();
+    shared.resetPending=shared.leavePending=shared.failurePending=false;
+    shared.entryReturnAttempt=0;shared.leaveKind=ControlKind::Leave;
     ui::setupForeground=nullptr;
+    std::cout<<"PASS r817 waiting host has no menu box and cannot start alone\n";
     std::cout<<"PASS r732 guest arrival Back and button before and after joining, foreground and covered\n";
 }
 inline void ArrivalControl(){

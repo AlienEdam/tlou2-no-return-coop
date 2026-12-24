@@ -67,9 +67,12 @@ inline hits::ReceiptTrace hitReceipts;
 inline hits::Channel channel{hits::Origin::Guest,&hitReceipts};
 namespace captive {inline bool Protected(const Copy&);}
 inline dog_release::Queue<Actor> dogShots;
+// Set by the rescue code, which can read both sides of a paired action.
+inline dog_release::Reading (*readDogHold)(const Actor&){};
 inline void NoteDogShot(const hits::Event& e,std::uint64_t id,const hits::Stamp& victim){
-    if(dog::Recipe(e.target.spawner)&&clicker_reaction::Bullet(e.cause)&&id&&victim)
-        dogShots.Note(enemies::scopeVersion.load(),GetTickCount64(),Actor{{victim.entry,victim.generation,0},id});
+    if(!readDogHold||!dog::Recipe(e.target.spawner)||!clicker_reaction::Bullet(e.cause)||!id||!victim)return;
+    const Actor actor{{victim.entry,victim.generation,0},id};
+    dogShots.Note(enemies::scopeVersion.load(),GetTickCount64(),actor,readDogHold(actor));
 }
 inline ProtectedCopies copies{captive::Protected};
 inline std::atomic<bool> activeGuest{},activeHost{},captureLethalContacts{},captureStockProjectile{},captureHostThrow{};
@@ -1031,7 +1034,8 @@ inline void Script(void* context,std::uint64_t now,bool held) {
             const auto body=VerifiedDeathBody(native::game,hit.target.guestId,progress.victim);
             lethal_contacts::Remember(hit,progress.victim,enemies::book.Local(hit.target.guestId),false,body);
         }
-        if(result==hits::Result::Applied&&hit.health.after>0&&!progress.wound.rosterOnly)
+        // A killing shot also frees the player. The death then follows its own path.
+        if(result==hits::Result::Applied&&!progress.wound.rosterOnly)
             NoteDogShot(hit,hit.target.guestId,progress.victim);
         if(result==hits::Result::Applied&&hit.health.after>0&&progress.victim&&progress.wound.observed&&
            !progress.wound.rosterOnly&&progress.wound.after==hit.health.after){

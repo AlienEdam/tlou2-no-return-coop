@@ -351,6 +351,10 @@ struct NativeHost {
         }
         bulletWaitReason=nullptr;
         const bool entered=IssueBound<World>(e,obs,amount,route,why);
+        // A killing shot waits for the dog's hold to end. End that hold.
+        if(!entered&&dog::Recipe(e.target.spawner)&&clicker_reaction::Bullet(e.cause)&&!Outside(e)&&
+           ((e.health.Valid()&&e.health.after==0.f)||hits::DebitAmount(e)>=obs.health))
+            NoteDogShot(e,victim.id,obs.victim);
         watch.End(entered);
         return entered;
     }
