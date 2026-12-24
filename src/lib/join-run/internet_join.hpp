@@ -81,7 +81,8 @@ inline Snapshot Current() {
 }
 inline constexpr unsigned LeaseSeconds = 3600, HostLeaseSeconds = 600;
 inline constexpr std::uint64_t RetryMs = 60000;
-enum class AddResult { Ok, Conflict, Refused, LeaseRefused };
+// Relabeled: the rule still reaches this PC and port, but its label differs.
+enum class AddResult { Ok, Conflict, Refused, LeaseRefused, Relabeled };
 
 template<class Router> bool ClearPorts(Router& router,unsigned base,bool verify){
     bool control{},game{};
@@ -107,6 +108,8 @@ template<class Router> class Mapping {
     AddResult Add(unsigned external,unsigned internal,unsigned& seconds){
         seconds=verify_?HostLeaseSeconds:LeaseSeconds;
         const auto result=router_.Add(external,internal,seconds);
+        // Only a pair this HOST already opened may outlive a rewritten label.
+        if(result==AddResult::Relabeled)return verify_&&owned_?result:AddResult::Conflict;
         if(!verify_||result!=AddResult::LeaseRefused)return result;
         // Retry only a lease refusal, through the same ownership check. Never request a permanent rule.
         seconds=LeaseSeconds;
@@ -151,6 +154,12 @@ template<class Router> class Mapping {
                 lifetime_ = gameLease < controlLease ? gameLease : controlLease;
                 expires_ = now + lifetime_ * 1000ULL; next_ = now + lifetime_ * 500ULL;
                 Show(State::Ready, wan); return;
+            }
+            if (owned_ && now < expires_ && (game == AddResult::Relabeled ||
+                (game == AddResult::Ok && control == AddResult::Relabeled))) {
+                // The router rewrote our label. Nothing may be renewed or deleted, but the
+                // route works until its lease ends. Tick then asks for the same ports again.
+                next_ = expires_; return;
             }
             refused_ = static_cast<std::uint16_t>(base + (game == AddResult::Ok ? 2 : 1));
             if (owned_) {

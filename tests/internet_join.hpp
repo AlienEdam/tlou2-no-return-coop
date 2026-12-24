@@ -22,6 +22,7 @@ struct Router {
     unsigned discoveries{},externalReads{},adds{},deletes{};
     bool discover=true,refuse=false;
     unsigned lifetime=3600;
+    std::map<unsigned,bool> relabeled; // Kept by Remove, like the actual owner check.
     std::uint32_t Lan(){return 0xc0a80107;}
     bool Discover(std::uint32_t){++discoveries;return discover;}
     std::uint32_t External(){++externalReads;return wan;}
@@ -31,9 +32,10 @@ struct Router {
         Require(lease==lifetime,"unexpected router lease length");
         if(refuse)return ij::AddResult::Refused;
         if(ports.contains(ext)&&ports[ext]!=internal)return ij::AddResult::Conflict;
+        if(ports.contains(ext)&&relabeled[ext])return ij::AddResult::Relabeled;
         ports[ext]=internal;return ij::AddResult::Ok;
     }
-    bool Remove(unsigned ext){Require(ports.at(ext)!=1,"foreign port removed");ports.erase(ext);++deletes;return true;}
+    bool Remove(unsigned ext){if(relabeled[ext]||!ports.contains(ext))return true;Require(ports.at(ext)!=1,"foreign port removed");ports.erase(ext);++deletes;return true;}
     bool Remember(unsigned){return true;}
     void Forget(){}
     void Close(){}
@@ -92,6 +94,42 @@ inline void States(){
         Require(m.Tick(900000,false)&&m.Get().state==Waiting&&host.ports.empty(),"expired route still published");
     }
     std::cout<<"PASS r804 ten-minute HOST lease, five-minute renewal, refusal, retry and expiry\n";
+    // Both labels, then each listener alone. Expiry drops the old rules.
+    for(unsigned mask:{3u,1u,2u}){
+        Router pc3;pc3.lifetime=600;
+        ij::Mapping m(pc3,28771,true,true);
+        Require(m.Tick(0,true)&&m.Get().state==Ready,"relabeled pair opens");
+        for(unsigned i=0;i<2;++i)if(mask&(1u<<i))pc3.relabeled[28772+i]=true;
+        const auto first=m.Get().port;
+        Require(m.Tick(300000,true)&&m.Get().state==Ready&&m.Get().port==first,"rewritten label keeps the invite route");
+        for(std::uint64_t at=300100;at<600000;at+=100)
+            Require(!m.Tick(at,true)&&m.Get().state==Ready&&m.Get().port==first,"no gap or extra pair before expiry");
+        Require(pc3.ports.size()==2,"no second pair while the first works");
+        const unsigned adds=pc3.adds;
+        pc3.relabeled.clear();pc3.ports.clear();
+        Require(m.Tick(600000,true)&&m.Get().state==Ready&&m.Get().port==first&&pc3.adds==adds+2,"same ports in the expiry pass");
+    }
+    {   // The router is late to expire the old rules. Take the next free pair at once.
+        Router late;late.lifetime=600;
+        ij::Mapping m(late,28771,true,true);
+        m.Tick(0,true);late.relabeled[28772]=late.relabeled[28773]=true;m.Tick(300000,true);
+        Require(m.Tick(600000,true)&&m.Get().state==Ready&&m.Get().port==28773,"late expiry has no one-minute gap");
+    }
+    {   // Another PC or port took the rule. Drop it as before.
+        Router taken;taken.lifetime=600;
+        ij::Mapping m(taken,28771,true,true);
+        m.Tick(0,true);taken.ports[28772]=1;taken.relabeled[28772]=true;
+        Require(m.Tick(300000,true)&&m.Get().state==Refused,"a rule for another target is still a conflict");
+    }
+    {   // A pair from another session is never adopted, and COPY keeps its old rule.
+        Router foreign;foreign.lifetime=600;foreign.ports[28772]=28772;foreign.relabeled[28772]=true;
+        ij::Mapping m(foreign,28771,true,true);
+        Require(m.Tick(0,true)&&m.Get().state==Ready&&m.Get().port!=28771,"foreign label is not adopted");
+        Router copy;ij::Mapping c(copy,28771,true);
+        c.Tick(0,true);copy.relabeled[28772]=true;
+        Require(c.Tick(1800000,true)&&c.Get().state==Refused,"COPY conflict unchanged");
+    }
+    std::cout<<"PASS r804 rewritten labels keep the HOST route to expiry, reuse its ports and never adopt a foreign rule\n";
     Router switchRole;
     {ij::Mapping m(switchRole,28771,true);m.Tick(10,true);
      Require(m.Tick(11,false,false)&&switchRole.ports.empty()&&m.Get().field.empty(),"guest releases its hosting lease");
