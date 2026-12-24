@@ -287,8 +287,8 @@ inline void Theater(){
     encounter_join::Digest secret{};secret[0]=9;encounter_join::Signer signer(secret);
     auto start=[&](bool host,unsigned factor){
         th::State s;s.scope=host?86:25;s.room=room;s.host=host;s.factor=factor;
-        s.path=host?th::Path::Repeat:th::Path::Committed;
-        s.peer=host?th::Path::Committed:th::Path::Repeat;
+        s.path.fill(host?th::Path::Repeat:th::Path::Committed);
+        s.peer.fill(host?th::Path::Committed:th::Path::Repeat);
         s.until=ticks[5]+10000;s.peerAt=ticks[0];return s;
     };
     for(unsigned factor=1;factor<=8;++factor){
@@ -308,7 +308,7 @@ inline void Theater(){
                 th::Proof proof{ord,40,th::Witness::Missing,true,false};
                 g.peerAt=h.peerAt=now;
                 if(factor==1){
-                    Check(!h.Ready(now)&&id==ids[j],"stock helper keeps six original occurrences");++rows;++n[type];break;
+                    Check(!h.Ready(request.phase,now)&&id==ids[j],"stock helper keeps six original occurrences");++rows;++n[type];break;
                 }
                 Check(g.Prepare(g.scope,request,proof,now)==th::Wait,"no construction before a matching decision");
                 Check(h.Prepare(h.scope,request,proof,now)==th::Construct&&h.Allowed(h.armed[type],proof,now),
@@ -317,7 +317,7 @@ inline void Theater(){
                 h.Constructed({ticket,3,0,id,th::Types[type],gen,0,0,0,true});
                 const bool more=h.Finish(h.scope,request,id,true,40,now);
                 Check(!h.Finish(h.scope,request,id,true,40,now),"duplicate append cannot commit twice");
-                th::Update send{room,true,++h.serial,factor,h.committed,th::Path::Repeat},got{};
+                th::Update send{room,true,++h.serial,factor,h.committed,h.path},got{};
                 auto packet=th::Encode(signer,send);
                 packet.back()^=1;
                 Check(!th::Decode(signer,packet,got),"unsigned decision rejected");packet.back()^=1;
@@ -364,12 +364,24 @@ inline void Theater(){
     Check(h.Prepare(h.scope,original,p,at)==th::Construct&&!h.Finish(h.scope,original,0,false,40,at)&&
           !h.successes&&!h.extras,"failed stock allocation never earns extras");
     h=start(true,2);h.peerAt=0;
-    Check(!h.Ready(at)&&h.Prepare(h.scope,extra,p,at)==th::Skip,"legacy peer cannot repeat");
+    Check(!h.Ready(1,at)&&h.Prepare(h.scope,extra,p,at)==th::Skip,"legacy peer cannot repeat");
     auto g=start(false,2);
     Check(g.Prepare(g.scope,extra,p,at)==th::Wait,"missing decision yields");
     g.peerAt=at+2500;
-    Check(g.Prepare(g.scope,extra,p,at+2500)==th::Skip&&g.timeouts&&g.quarantined[0]&&
+    Check(g.Prepare(g.scope,extra,p,at+2500)==th::Skip&&g.timeouts&&g.path[0]==th::Path::Stock&&
           g.Prepare(g.scope,original,p,at+2501)==th::Construct&&!g.armed[0],"lost decision preserves original without ordinal substitution");
+    // A refused repeat must not consume an occurrence or exclude any original.
+    auto roster=std::make_unique<Book>();boss_infected_tests::Start(*roster);
+    for(unsigned j=0;j<3;++j){
+        const auto source=th::Sources[j==0?0:2];
+        const th::Request r{source,2,j,0};
+        Check(g.Prepare(g.scope,r,p,at+2600+j)==th::Construct&&!g.armed[th::Source(source)],"ordinary after refusal");
+        const auto key=roster->NaturalSpawn(source).key;
+        const auto id=bi::ScriptId(source,key.occurrence);
+        Check(key.occurrence==(j==2?1u:0u)&&roster->RecordSpawn(key,0,id,0,false,at+2600+j,false,0,true,17)&&
+              roster->Local(id).key.id==id&&roster->PeekNaturalSpawn(source).occurrence==key.occurrence+1,
+              "originals still enter the natural roster in order");
+    }
     for(auto event:{E::Score,E::Credited,E::RunFailed,E::ObjectiveFailed,E::Complete,E::Abandoned,E::Hideout,E::PostFlow}){
         outcome::Journal journal;journal.Begin(41,6,bi::Theater,{at,6},true);
         Check(journal.OpenForBirths(6,bi::Theater,41),"live attempt");

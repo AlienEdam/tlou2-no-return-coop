@@ -57,10 +57,10 @@ inline theater::Ticket TheaterTicket(std::uint64_t source){
 inline bool TheaterAllowed(theater::Ticket ticket,const nr_enemy::Link& link){
     const auto now=GetTickCount64();
     const auto proof=TheaterProof(link,ticket.scope,ticket.row.request.source,now);
-    const auto s=theater::arrivals.Snapshot();
-    return s.room==theater::Room{link.hostBoot,link.joinBoot,link.run,link.encounter}&&
-           s.host==link.host&&s.attempt==native_join::shared.actorAttempt.load()&&
-           encounter_outcome::journal.BirthsCurrent(s.birthToken)&&s.Allowed(ticket,proof,now);
+    const theater::Room room{link.hostBoot,link.joinBoot,link.run,link.encounter};
+    std::uint64_t token{};
+    return theater::arrivals.Allowed(ticket,proof,now,room,link.host,native_join::shared.actorAttempt.load(),token)&&
+           encounter_outcome::journal.BirthsCurrent(token);
 }
 inline void TheaterReceipt(theater::Ticket ticket,std::uint64_t count,std::uint64_t marker,
                            std::uint64_t process,std::uint64_t id,unsigned generation,bool registered){

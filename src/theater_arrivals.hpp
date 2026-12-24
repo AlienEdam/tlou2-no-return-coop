@@ -88,16 +88,22 @@ struct Plan {
 // The sender repeats its complete, append-only prefix. Each entry commits
 // one actual append. Announcing a range alone never authorizes a guest birth.
 constexpr unsigned Header=56,Stride=20,Mac=32;
-// Ready only advertises support. A guest commitment is irrevocable until
-// the host selects stock. Only a committed guest can receive a repeat plan.
+// Both thresholds travel in every signed update. A completed first track
+// can still have receipts in flight when the other track asks to start.
 enum class Path : unsigned char {Ready,Committed,Repeat,Stock};
+using Paths=std::array<Path,2>;
+inline void Stock(Paths& paths,unsigned track){
+    // Once an original has bypassed the plan, later source ordinals cannot
+    // be inferred from that plan. Keep the earlier prefix for its own track.
+    for(;track<paths.size();++track)paths[track]=Path::Stock;
+}
 struct Update {
-    Room room{};bool host{};Id serial{};unsigned factor{};Plan plan{};Path path{};
+    Room room{};bool host{};Id serial{};unsigned factor{};Plan plan{};Paths path{};
 };
 template<class Signer> std::vector<std::uint8_t> Encode(const Signer& signer,const Update& u){
-    std::vector<std::uint8_t> b{'T','H','R','2'};
+    std::vector<std::uint8_t> b{'T','H','R','3'};
     auto put=[&](Id v,unsigned n){for(unsigned i=0;i<n;++i)b.push_back(static_cast<std::uint8_t>(v>>(i*8)));};
-    put(u.host,1);put(u.factor,1);put(u.plan.count,1);put(static_cast<unsigned>(u.path),1);
+    put(u.host,1);put(u.factor,1);put(u.plan.count,1);put(unsigned(u.path[0])|(unsigned(u.path[1])<<2),1);
     for(Id v:{u.room.host,u.room.guest,u.room.run,u.room.encounter,boss_infected::Theater,u.serial})put(v,8);
     for(unsigned i=0;i<u.plan.count;++i){
         const auto& row=u.plan.rows[i];const auto& r=row.request;
@@ -105,23 +111,24 @@ template<class Signer> std::vector<std::uint8_t> Encode(const Signer& signer,con
     }
     const auto mac=signer.ExtensionMac(b);b.insert(b.end(),mac.begin(),mac.end());return b;
 }
-inline bool Marker(std::span<const std::uint8_t> b){return b.size()>=4&&!std::memcmp(b.data(),"THR2",4);}
+inline bool Marker(std::span<const std::uint8_t> b){return b.size()>=4&&!std::memcmp(b.data(),"THR3",4);}
 template<class Signer> bool Decode(const Signer& signer,std::span<const std::uint8_t> b,Update& result){
-    if(!Marker(b)||b.size()<Header+Mac||b[4]>1||b[5]<2||b[5]>8||b[6]>MaxRows||b[7]>unsigned(Path::Stock)||
-       (b[4]?b[7]==unsigned(Path::Committed):b[7]==unsigned(Path::Repeat))||
-       (b[6]&&b[7]!=unsigned(Path::Repeat))||
+    if(!Marker(b)||b.size()<Header+Mac||b[4]>1||b[5]<2||b[5]>8||b[6]>MaxRows||b[7]>15||
        (!b[4]&&b[6])||b.size()!=Header+Stride*b[6]+Mac)return false;
     const auto mac=signer.ExtensionMac(b.first(b.size()-Mac));unsigned diff{};
     for(unsigned i=0;i<Mac;++i)diff|=mac[i]^b[b.size()-Mac+i];
     if(diff)return false;
     unsigned at=8;
     auto word=[&]{Id v{};for(unsigned i=0;i<8;++i)v|=Id{b[at++]}<<(i*8);return v;};
-    Update u{};u.room={word(),word(),word(),word()};u.host=b[4]!=0;u.factor=b[5];u.path=Path(b[7]);
+    Update u{};u.room={word(),word(),word(),word()};u.host=b[4]!=0;u.factor=b[5];
+    u.path={Path(b[7]&3),Path(b[7]>>2)};
+    for(auto path:u.path)if(path==(u.host?Path::Committed:Path::Repeat))return false;
+    if(u.path[0]==Path::Stock&&u.path[1]!=Path::Stock)return false;
     if(!u.room||word()!=boss_infected::Theater||!(u.serial=word()))return false;
     for(unsigned i=0;i<b[6];++i){
         Row row{};auto& r=row.request;r.source=word();row.id=word();
         r.phase=1u+b[at]/4;r.index=b[at++]%4;r.copy=b[at++];row.ordinal=b[at++];row.extras=b[at++];
-        if(row.extras>2*(u.factor-1)||!u.plan.Push(row))return false;
+        if(row.extras>2*(u.factor-1)||!u.plan.Push(row)||u.path[r.phase-1]==Path::Ready)return false;
     }
     result=u;return true;
 }
@@ -133,18 +140,19 @@ struct Peer {
     const char* firstReply{"none"};
     bool host{},closed{};
     unsigned factor{};
-    Path peer{};
+    Paths peer{};
+    unsigned stoppedFrom{2};
     Plan committed{};
     std::array<Proof,3> members{};
     bool Agreed(Id now)const{return scope&&room&&!closed&&factor>=2&&factor<=8&&now&&now<until;}
     bool Fresh(Id now)const{return Agreed(now)&&peerAt&&now>=peerAt&&now-peerAt<1800;}
+    bool Stopped(unsigned track)const{return closed||track>=stoppedFrom||peer[track]==Path::Stock;}
     bool Receive(const Update& u,Id now){
         if(!scope||closed||u.room!=room||u.host==host||u.factor!=factor||u.serial<=seen||
-           (!Agreed(now)&&u.path!=Path::Stock))return false;
-        // Do not let reordered readiness erase a terminal verdict. In
-        // particular, a delayed commitment cannot reopen a stock attempt.
-        if(peer!=Path::Ready&&u.path!=peer&&u.path!=Path::Stock)return false;
-        if(!host&&u.path!=Path::Stock){
+           (!Agreed(now)&&u.path[1]!=Path::Stock))return false;
+        for(unsigned i=0;i<peer.size();++i)
+            if(peer[i]!=Path::Ready&&u.path[i]!=peer[i]&&u.path[i]!=Path::Stock)return false;
+        if(!host&&u.path[0]!=Path::Stock){
             if(u.plan.count<committed.count)return false;
             for(unsigned i=0;i<committed.count;++i)if(u.plan.rows[i]!=committed.rows[i])return false;
             committed=u.plan;
@@ -155,62 +163,60 @@ struct Peer {
 struct State : Peer {
     Id firstMember{};
     Request member{};
-    Path path{};
+    Paths path{};
     unsigned successes{},extras{},reserved{},capped{},refused{},timeouts{};
     Plan local{};
     std::array<Ticket,3> armed{};
-    std::array<bool,3> quarantined{};
     std::array<Id,2> waitAt{};
     std::array<Receipt,MaxRows> records{};
     unsigned recorded{};
-    bool Ready(Id now)const{
-        return Fresh(now)&&(host?(path==Path::Repeat&&peer==Path::Committed):
-            (path==Path::Committed&&peer==Path::Repeat));
+    bool Ready(unsigned phase,Id now)const{
+        if(phase<1||phase>2||!Fresh(now))return false;
+        const auto t=phase-1;
+        return !Stopped(t)&&path[t]==(host?Path::Repeat:Path::Committed)&&peer[t]==(host?Path::Committed:Path::Repeat);
     }
-    void Stop(unsigned source){
-        ++refused;quarantined[source]=true;armed[source]={};
+    void Stop(Request r){
+        ++refused;
+        Stock(path,r.phase-1);
     }
     Choice Prepare(Id token,Request r,Proof p,Id now){
         const auto fallback=r.copy?Skip:Construct;
         if(!r.Valid()||!token||token!=scope)return fallback;
         if(!firstMember){firstMember=now;member=r;}
         const auto i=Source(r.source);
-        // The host can choose stock while the committed guest is already
-        // in the private helper. Before the first append its originals
-        // still use the normal roster, with no poisoned source ordinals.
-        if(!local.count&&(peer==Path::Stock||path==Path::Stock))return fallback;
-        if(quarantined[i])return fallback;
-        auto& waiting=waitAt[r.phase-1];
+        const unsigned t=r.phase-1;
+        if(local.Find(r))return Skip;
+        if(Stopped(t)||path[t]==Path::Stock){Stock(path,t);return fallback;}
+        auto& waiting=waitAt[t];
         auto wait=[&]{
             if(!waiting)waiting=now;
             if(now>=waiting&&now-waiting<2500)return Wait;
-            ++timeouts;Stop(i);waiting=0;return fallback;
+            ++timeouts;Stop(r);waiting=0;return fallback;
         };
-        if(!host&&path==Path::Committed&&peer==Path::Ready&&Agreed(now))return wait();
-        if(!Ready(now)||!p.current){Stop(i);return fallback;}
-        if(local.Find(r))return Skip;
+        if(!host&&path[t]==Path::Committed&&peer[t]==Path::Ready&&Fresh(now))return wait();
+        if(!Ready(r.phase,now)||!p.current){Stop(r);return fallback;}
         if(armed[i])return wait();
         Row row{r,p.ordinal,0,ScriptId(r.source,static_cast<std::uint16_t>(p.ordinal))};
         if(!host){
             const auto* decision=committed.Find(r);
             if(!decision||decision->ordinal>p.ordinal)return wait();
-            if(decision->ordinal!=p.ordinal||decision->id!=row.id){Stop(i);return fallback;}
+            if(decision->ordinal!=p.ordinal||decision->id!=row.id){Stop(r);return fallback;}
             row=*decision;
-            if(r.copy&&p.peer==Witness::Terminal){Stop(i);return Skip;}
+            if(r.copy&&p.peer==Witness::Terminal){Stop(r);return Skip;}
             if(r.copy&&p.peer!=Witness::Live)return wait();
         }else if(r.copy){
             auto parent=r;parent.copy=0;
             const auto* original=local.Find(parent);
-            if(!original||original->extras<r.copy){Stop(i);return Skip;}
+            if(!original||original->extras<r.copy){Stop(r);return Skip;}
             row.extras=original->extras;
         }
-        if(r.copy&&(p.existing||p.free<=Originals-successes)){Stop(i);return Skip;}
-        if(p.ordinal>=MaxRows){Stop(i);return fallback;}
+        if(r.copy&&(p.existing||p.free<=Originals-successes)){Stop(r);return Skip;}
+        if(p.ordinal>=MaxRows){Stop(r);return fallback;}
         waiting=0;armed[i]={token,row};return Construct;
     }
     bool Allowed(Ticket ticket,Proof p,Id now)const{
         const auto& r=ticket.row.request;
-        return ticket&&r.Valid()&&armed[Source(r.source)]==ticket&&ticket.scope==scope&&Ready(now)&&
+        return ticket&&r.Valid()&&armed[Source(r.source)]==ticket&&ticket.scope==scope&&Ready(r.phase,now)&&
             p.current&&!p.existing&&p.ordinal==ticket.row.ordinal&&
             (!r.copy||(p.free>Originals-successes&&(host||p.peer==Witness::Live)));
     }
@@ -221,43 +227,48 @@ struct State : Peer {
     bool Finish(Id token,Request request,Id id,bool appended,unsigned free,Id now){
         if(!request.Valid()||!token||token!=scope)return false;
         const auto i=Source(request.source);const auto ticket=armed[i];
-        if(!ticket||ticket.row.request!=request)return false;
+        if(!ticket||ticket.row.request!=request){
+            if(!local.Find(request)&&path[request.phase-1]!=Path::Stock)Stop(request);
+            return false;
+        }
         armed[i]={};
         Receipt* rec{};
         for(unsigned n=0;n<recorded;++n)if(records[n].ticket==ticket)rec=&records[n];
         if(rec)rec->appended=appended;
-        if(!Ready(now)||!appended||!rec||!rec->registered||!rec->generation||rec->id!=id||
-           rec->type!=Types[i]||id!=ticket.row.id){Stop(i);return false;}
+        if(!Ready(request.phase,now)||!appended||!rec||!rec->registered||!rec->generation||rec->id!=id||
+           rec->type!=Types[i]||id!=ticket.row.id){Stop(request);return false;}
         auto row=ticket.row;
+        if(!request.copy&&host)row.extras=Budget(factor,successes,reserved,free);
+        if(!local.Push(row)){Stop(request);return false;}
         if(!request.copy){
             if(host){
-                row.extras=Budget(factor,successes,reserved,free);
                 if(row.extras<(factor-1)*(successes<Opening?2u:1u))++capped;
                 reserved+=row.extras;
             }
             ++successes;
         }else ++extras;
-        if(!local.Push(row)){Stop(i);return false;}
         if(host)committed=local;
         return request.copy<row.extras;
     }
 };
 class Channel {
     struct Opening {
-        boss_setup::Key key{};
-        Id first{},phase{},scope{},peerAt{},at{};
+        Id first{},scope{},peerAt{},at{};
         bool match{};
         const char* firstDecision{"none"};
         const char* decision{"none"};
-        Path path{};
-        bool started{};
+        bool started{},finished{};
     };
-    struct Report {Opening opening{};State state{};};
+    struct Report {
+        boss_setup::Key key{};
+        std::array<Opening,2> openings{};
+        State state{};
+    };
     // The worker and the VM publish in opposite directions. Neither
     // waits for the other. Only the worker touches wire_.
     Peer wire_{};
     MotionSnapshot<Peer> incoming_;
-    Path advertised_{};
+    Paths advertised_{};
     MotionSnapshot<Report> outgoing_;
     Report local_{};
     std::atomic_flag editing_{};
@@ -277,13 +288,15 @@ class Channel {
         auto& s=local_.state;
         const auto prior=s.armed;
         if(p.room){
-            if(p.room!=s.room||p.scope!=s.scope||p.attempt!=s.attempt||p.host!=s.host)s={};
+            if(p.room!=s.room||p.scope!=s.scope||p.attempt!=s.attempt||p.host!=s.host){
+                const auto paths=s.path; // a decision can precede the worker's first Link
+                s={};s.path=paths;
+            }
             static_cast<Peer&>(s)=p;
             if(s.host)s.committed=s.local;
         }else s.until=0;
-        const Id result=change(s,local_.opening);
+        const Id result=change(s,local_);
         for(unsigned i=0;i<3;++i)if(prior[i]!=s.armed[i])tickets_[i].Store(s.armed[i]);
-        s.path=local_.opening.path;
         outgoing_.Store(local_);
         editing_.clear();
         return result;
@@ -298,42 +311,47 @@ public:
         if(!key||key.sub!=boss_infected::Theater||key.attempt!=attempt)return 0;
         return Open(key,scope,phase,now,start.choice,active,!matches(key));
     }
-    // Ready is never permission. Only an actual guest callback can
-    // commit to following this host's plan before its first deadline.
+    // Only this track's guest callback can promise to follow its host.
+    // A heartbeat or permission from the other track is insufficient.
     Id Open(boss_setup::Key key,Id scope,Id phase,Id now,boss_setup::Choice choice,bool current,bool closed){
-        if(!key||key.sub!=boss_infected::Theater||choice.sub!=key.sub||!choice.agreed||choice.count<=1)return 0;
-        return Edit(Pending,[&](State& s,Opening& o)->Id{
+        if(!key||key.sub!=boss_infected::Theater||choice.sub!=key.sub||!choice.agreed||choice.count<=1||
+           phase<1||phase>2)return 0;
+        return Edit(Pending,[&](State& s,Report& view)->Id{
+            if(view.key!=key){view.key=key;view.openings={};s.path={};}
+            const unsigned t=static_cast<unsigned>(phase-1);
+            auto& o=view.openings[t];
+            auto& path=s.path[t];
             const bool match=Key(s)==key;
             const bool bound=match&&scope&&s.scope==scope&&s.room;
-            const bool first=!o.first||o.key!=key;
-            if(first)o={key,now,phase,scope,bound?s.peerAt:0,now,true};
+            const bool first=!o.first;
+            if(first)o={now,scope,bound?s.peerAt:0,now,bound};
             auto finish=[&](const char* why,Id result){
                 if(first)o.firstDecision=why;
                 o.at=now;o.decision=why;return result;
             };
             auto stock=[&](const char* why){
-                o.path=Path::Stock;
+                Stock(s.path,t);
                 return finish(why,0);
             };
-            if(o.path==Path::Stock)return 0;
-            if(closed||(match&&(s.closed||s.peer==Path::Stock)))return stock("closed or peer stock");
+            if(path==Path::Stock)return stock("stock");
+            if(closed||(match&&s.Stopped(t)))return stock("closed or peer stock");
             const bool ready=bound&&current&&s.factor==choice.count&&s.Fresh(now);
             const bool waiting=now>=o.first&&now-o.first<600;
-            if(o.path!=Path::Ready&&(!bound||o.scope!=scope))return stock("scope changed");
+            if(path!=Path::Ready&&(!ready||o.scope!=scope))return stock("lost proof");
             if(o.started)return scope;
-            if(o.path==Path::Ready){
+            if(path==Path::Ready){
                 if(!waiting)return stock("stock after missed agreement");
                 if(!ready)return finish(!bound||!current?"waiting for room":"waiting for peer",Pending);
                 if(s.host){
-                    if(s.peer!=Path::Committed)return finish("waiting for guest commitment",Pending);
-                    o.path=Path::Repeat;
-                }else o.path=Path::Committed;
+                    if(s.peer[t]!=Path::Committed)return finish("waiting for guest commitment",Pending);
+                    path=Path::Repeat;
+                }else path=Path::Committed;
                 o.scope=scope;
             }
             // After promising to follow, the guest may no longer time
             // out to the original helper on its own. At the deadline the
             // private helper still waits for each signed host append.
-            if(o.path==Path::Committed&&(!bound||s.peer!=Path::Repeat)&&waiting)
+            if(path==Path::Committed&&s.peer[t]!=Path::Repeat&&waiting)
                 return finish("committed to host plan",Pending);
             o.started=true;
             return finish("peer agreed",o.scope);
@@ -350,9 +368,9 @@ public:
         const bool same=s.room==room&&s.host==host&&s.attempt==attempt;
         if(!same){
             s={};s.room=room;s.scope=scope;s.host=host;s.factor=factor;s.attempt=attempt;
-            advertised_=Path::Ready;
+            advertised_={};
         }else if(s.scope!=scope){
-            if(advertised_!=Path::Ready||s.peer!=Path::Ready)s.closed=true;
+            if(advertised_!=Paths{}||s.peer!=Paths{})s.closed=true;
             s.scope=scope;
         }
         if(closed||s.factor!=factor)s.closed=true;
@@ -361,21 +379,35 @@ public:
     }
     bool Requested()const{
         const auto data=outgoing_.Load();
-        return data.opening.first&&data.opening.key==Key(wire_)&&data.opening.path!=Path::Stock;
+        if(data.key!=Key(wire_))return false;
+        for(unsigned i=0;i<2;++i)
+            if(data.openings[i].first&&!data.openings[i].finished&&data.state.path[i]!=Path::Stock&&!wire_.Stopped(i))return true;
+        return false;
     }
     template<class Signer,class Send> void SendDue(const Signer& signer,Id now,Send send){
         auto& s=wire_;
         Report view{};
         if(outgoing_.stamp.load()&&!outgoing_.Read(view))return;
-        auto path=view.opening.key==Key(s)?view.opening.path:Path::Ready;
-        if((path==Path::Repeat||path==Path::Committed)&&
-           (view.opening.scope!=s.scope||view.state.room!=s.room))s.closed=true;
-        if(s.closed||s.peer==Path::Stock)path=Path::Stock;
-        if(!s.room||s.factor<2||s.factor>8||(path!=Path::Stock&&!s.Agreed(now))||
-           (s.lastSent&&advertised_==path&&now-s.lastSent<125))return;
-        if(path==Path::Repeat&&(s.peer!=Path::Committed||view.state.scope!=s.scope))return;
+        if(!s.room||s.factor<2||s.factor>8)return;
+        auto path=view.key==Key(s)?view.state.path:Paths{};
+        for(unsigned i=0;i<2;++i){
+            const auto& o=view.openings[i];
+            const bool active=path[i]==Path::Repeat||path[i]==Path::Committed;
+            // A script may be between callbacks when its lease expires.
+            // Publish a permanent veto before sending another promise.
+            if(active&&(o.scope!=s.scope||view.state.room!=s.room||
+               (!o.finished&&!s.Fresh(now))||(path[i]==Path::Repeat&&s.peer[i]!=Path::Committed)))
+                Stock(path,i);
+            if(s.Stopped(i)||path[i]==Path::Stock){
+                Stock(path,i);
+                if(i<s.stoppedFrom){s.stoppedFrom=i;incoming_.Store(s);}
+                break;
+            }
+        }
+        if((path[1]!=Path::Stock&&!s.Agreed(now))||(s.lastSent&&advertised_==path&&now-s.lastSent<125))return;
         s.lastSent=now;advertised_=path;
-        send(Encode(signer,{s.room,s.host,++s.serial,s.factor,path==Path::Repeat?view.state.local:Plan{},path}));
+        const bool plan=path[0]==Path::Repeat||path[1]==Path::Repeat;
+        send(Encode(signer,{s.room,s.host,++s.serial,s.factor,plan?view.state.local:Plan{},path}));
     }
     template<class Signer> bool Receive(const Signer& signer,std::span<const std::uint8_t> bytes,Id now){
         if(!Marker(bytes))return false;
@@ -396,20 +428,26 @@ public:
     // older than our own last append is pending, not an ordinal mismatch.
     template<class Current>
     Id Member(Id token,Request r,Id now,bool before,Id id,Current current){
-        return Edit(before?Id{Wait}:Pending,[&](State& s,Opening& o)->Id{
+        return Edit(before?Id{Wait}:Pending,[&](State& s,Report& view)->Id{
             const auto i=Source(r.source);
-            if(i>=3||!r.Valid()||!token||s.scope!=token||!o.started||o.scope!=token||o.key!=Key(s))
+            if(r.phase<1||r.phase>2||!token||view.key!=Key(s))
                 return before&&!r.copy?1:0;
+            const unsigned t=r.phase-1;
+            auto& o=view.openings[t];
+            if(!o.started||o.scope!=token)return before&&!r.copy?1:0;
+            if(!r.Valid()){s.Stop(r);return before&&!r.copy?1:0;}
+            if(s.scope!=token||s.Stopped(t))Stock(s.path,t);
             auto p=s.members[i];
             const bool live=current(s)&&s.Agreed(now);
             if(before){
+                if(!live&&s.path[t]!=Path::Stock)s.Stop(r);
                 unsigned used{};
                 for(unsigned n=0;n<s.local.count;++n)if(s.local.rows[n].request.source==r.source)++used;
-                if(live&&s.peer!=Path::Stock&&(!p.current||p.ordinal<used)&&!s.quarantined[i]){
-                    auto& at=s.waitAt[r.phase-1];
+                if(live&&s.Fresh(now)&&s.path[t]!=Path::Stock&&(!p.current||p.ordinal<used)){
+                    auto& at=s.waitAt[t];
                     if(!at)at=now;
                     if(now>=at&&now-at<2500)return Wait;
-                    ++s.timeouts;s.Stop(i);at=0;
+                    ++s.timeouts;s.Stop(r);at=0;
                 }
                 p.current=p.current&&live;
                 return s.Prepare(token,r,p,now);
@@ -418,36 +456,51 @@ public:
             if(s.armed[i]&&rec.ticket==s.armed[i]&&rec.ticket.row.request==r)s.Constructed(rec);
             // Account for the constructor if the worker has not seen it yet.
             if(s.armed[i]&&p.ordinal<=s.armed[i].row.ordinal&&p.free)--p.free;
-            return s.Finish(token,r,id,id&&live,p.free,now);
+            const bool more=s.Finish(token,r,id,id&&live,p.free,now);
+            if(!more&&r.index==2&&s.local.Find(r))o.finished=true;
+            return more;
         });
     }
     void Constructed(Receipt r){
         const auto i=Source(r.ticket.row.request.source);
         if(i<3)receipts_[i].Store(r);
     }
-    bool Quarantined(Id scope,unsigned type)const{
-        const auto s=Snapshot();return s.scope==scope&&s.quarantined[type];
+    // A veto can arrive after Before and before the synchronous constructor.
+    // Recheck the latest worker publication without waiting for another VM edit.
+    bool Allowed(Ticket ticket,Proof proof,Id now,Room room,bool host,Id attempt,Id& birthToken)const{
+        Peer p{};
+        if(!incoming_.Read(p)||p.scope!=ticket.scope||p.room!=room||p.host!=host||p.attempt!=attempt)return false;
+        auto s=Snapshot();
+        if(s.scope!=p.scope||s.room!=room||s.attempt!=attempt||s.host!=host||s.birthToken!=p.birthToken)return false;
+        static_cast<Peer&>(s)=p;birthToken=p.birthToken;
+        return s.Allowed(ticket,proof,now);
     }
     State Snapshot()const{return outgoing_.Load().state;}
     Ticket TicketFor(unsigned type)const{return tickets_[type].Load();}
     void Json(std::ostream& out)const{
         auto report=outgoing_.Load();
-        auto& s=report.state;auto& o=report.opening;
+        auto& s=report.state;
         Peer p{};
         if(incoming_.Read(p)){
-            if(Key(p)!=o.key){s={};o={};}
+            if(Key(p)!=report.key)report={};
             static_cast<Peer&>(s)=p;
+            for(unsigned i=0;i<2;++i)if(s.Stopped(i))Stock(s.path,i);
         }
         out<<",\"theaterArrivals\":{\"scope\":"<<s.scope<<",\"factor\":"<<s.factor<<",\"peerTick\":"<<s.peerAt
-           <<",\"path\":"<<unsigned(o.path)<<",\"peerPath\":"<<unsigned(s.peer)
+           <<",\"path\":"<<unsigned(s.path[0])<<",\"peerPath\":"<<unsigned(s.peer[0])
+           <<",\"secondPath\":"<<unsigned(s.path[1])<<",\"secondPeerPath\":"<<unsigned(s.peer[1])
            <<",\"attempt\":"<<s.attempt<<",\"closed\":"<<s.closed<<",\"sent\":"<<s.serial
            <<",\"firstPeerTick\":"<<s.firstPeer<<",\"firstPeerDecision\":\""<<s.firstReply
-           <<"\",\"firstAccepted\":"<<s.firstAccepted<<",\"firstRequest\":";
-        if(!o.first)out<<"null";
-        else out<<"{\"tick\":"<<o.first<<",\"phase\":"<<o.phase<<",\"scope\":"<<o.scope
-                <<",\"start\":"<<o.key.start<<",\"attempt\":"<<o.key.attempt<<",\"roomMatch\":"<<o.match
-                <<",\"peerTick\":"<<o.peerAt<<",\"decision\":\""<<o.firstDecision<<"\",\"lastTick\":"<<o.at
-                <<",\"lastDecision\":\""<<o.decision<<"\"}";
+           <<"\",\"firstAccepted\":"<<s.firstAccepted;
+        for(unsigned i=0;i<2;++i){
+            const auto& o=report.openings[i];
+            out<<(i?",\"secondRequest\":":",\"firstRequest\":");
+            if(!o.first)out<<"null";
+            else out<<"{\"tick\":"<<o.first<<",\"phase\":"<<i+1<<",\"scope\":"<<o.scope
+                    <<",\"start\":"<<report.key.start<<",\"attempt\":"<<report.key.attempt<<",\"roomMatch\":"<<o.match
+                    <<",\"peerTick\":"<<o.peerAt<<",\"decision\":\""<<o.firstDecision<<"\",\"lastTick\":"<<o.at
+                    <<",\"lastDecision\":\""<<o.decision<<"\"}";
+        }
         out<<",\"firstMemberTick\":"<<s.firstMember<<",\"firstSource\":"<<s.member.source
            <<",\"originals\":"<<s.successes<<",\"extras\":"<<s.extras<<",\"caps\":"<<s.capped
            <<",\"refused\":"<<s.refused<<",\"timeouts\":"<<s.timeouts<<",\"rows\":[";

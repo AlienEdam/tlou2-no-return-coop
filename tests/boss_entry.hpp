@@ -197,7 +197,7 @@ inline void Deadlines(const ej::Signer& signer){
         auto exchange=[&](th::Channel& from,th::Channel& to,Id at){
             const auto bytes=packet(from,at);
             th::Update u{};Check(th::Decode(signer,bytes,u),"signed path retransmitted");
-            Check(to.Receive(signer,bytes,at+1),"decision received");return u.path;
+            Check(to.Receive(signer,bytes,at+1),"decision received");return u.path[0];
         };
         if(ht-hostAt>=600)Check(exchange(h,g,1660)==Path::Stock,"host timeout ends the guest promise");
         if(gt-guestAt>=600)Check(exchange(g,h,1660)==Path::Stock,"guest timeout vetoes repeats");
@@ -209,7 +209,8 @@ inline void Deadlines(const ej::Signer& signer){
         Check(!host(1900,2)&&!guest(1900,2),"late or reordered packets cannot change either decision");
         for(auto* side:{&h,&g}){
             const auto s=side->Snapshot();
-            Check(!s.Ready(1900)&&s.path==Path::Stock&&!s.reserved&&!s.extras,"ten original lives only");
+            Check(!s.Ready(1,1900)&&s.path==th::Paths{Path::Stock,Path::Stock}&&!s.reserved&&!s.extras,
+                  "ten original lives only");
         }
     }
     th::Channel late;
@@ -217,12 +218,146 @@ inline void Deadlines(const ej::Signer& signer){
     late.Receive(signer,th::Encode(signer,{room,true,1,2}),1000);
     Check(late.Open(gk,25,1,1000,c,true,false)==th::Pending&&late.Open(gk,25,1,1600,c,true,false)==25,
           "commitment survives the wait for the final decision");
-    late.Receive(signer,th::Encode(signer,{room,true,2,2,{},Path::Stock}),1610);
+    late.Receive(signer,th::Encode(signer,{room,true,2,2,{},{Path::Stock,Path::Stock}}),1610);
     const th::Request original{th::Sources[0],1,0,0};
     Check(late.Member(25,original,1611,true,0,[](const auto&){return true;})==th::Construct&&
-          !late.Quarantined(25,0)&&!late.TicketFor(0),"late stock preserves normal original pairing");
+          late.Snapshot().path[0]==Path::Stock&&!late.TicketFor(0),"late stock preserves normal original pairing");
     Check(!late.Open(gk,25,2,2000,c,true,false),"later threshold remains stock");
     std::puts("PASS r811 Theater 592/608 ms and 256 ms skew in both orders, signed stock, late proof and zero reservations");
+}
+
+// Run the real signed channel with successful simulated constructors. Keep
+// the play6 spawner order, including the stalker shared by the two tracks.
+struct TheaterPair {
+    const ej::Signer& signer;
+    th::Channel h,g;
+    const th::Room room{11,12,6,1};
+    const bs::Key hk{11,12,6,3,br::Theater},gk{11,12,6,1,br::Theater};
+    const bs::Choice choice{br::Theater,2,2,true};
+    std::array<th::Proof,3> proof{};
+    Id now{1000};
+    explicit TheaterPair(const ej::Signer& sign):signer(sign){
+        proof.fill({0,40,th::Witness::Live,true,false});
+        Link();
+    }
+    void Link(){
+        h.Link(room,18,true,2,100000,false,3,7,proof);
+        g.Link(room,25,false,2,100000,false,1,8,proof);
+    }
+    Id Open(bool host,unsigned phase,Id at){
+        return host?h.Open(hk,18,phase,at,choice,true,false):g.Open(gk,25,phase,at,choice,true,false);
+    }
+    th::Paths Send(bool host,Id sent,Id delivered){
+        th::Update u{};
+        (host?h:g).SendDue(signer,sent,[&](const auto& b){
+            Check(th::Decode(signer,b,u),"both threshold decisions are signed");
+            if(delivered)Check((host?g:h).Receive(signer,b,delivered),"peer recognizes threshold update");
+        });
+        Check(u.serial!=0,"a change of decision is sent immediately");
+        return u.path;
+    }
+    void Agree(unsigned phase){
+        now+=128;
+        Send(true,now,now);Send(false,now,now);
+        Check(Open(true,phase,now)==th::Pending&&Open(false,phase,now)==th::Pending,
+              "neither readiness nor an earlier wave grants copies");
+        Check(Send(false,now,now)[phase-1]==th::Path::Committed&&Open(true,phase,now)==18,"current guest promise");
+        Check(Send(true,now,now)[phase-1]==th::Path::Repeat&&Open(false,phase,now)==25,"current host plan");
+    }
+    static bool Live(const th::State&){return true;}
+    void Append(th::Request r,bool more){
+        now+=128;Link();
+        const auto i=th::Source(r.source);
+        auto add=[&](th::Channel& side,Id scope){
+            Check(side.Member(scope,r,now,true,0,Live)==th::Construct,"authorized member");
+            const auto ticket=side.TicketFor(i);
+            Check(ticket&&ticket.row.ordinal==proof[i].ordinal&&ticket.row.request==r,"exact occurrence");
+            side.Constructed({ticket,3,0,ticket.row.id,th::Types[i],42,0,0,0,true});
+            Check(side.Member(scope,r,now,false,ticket.row.id,Live)==Id(more),"shared append count");
+        };
+        add(h,18);Send(true,now,now);add(g,25);Send(false,now,now);
+        ++proof[i].ordinal;
+    }
+    void First(){
+        Agree(1);
+        constexpr unsigned order[]{0,2,1};
+        for(unsigned i=0;i<3;++i)for(unsigned copy=0;copy<3;++copy)
+            Append({th::Sources[order[i]],1,i,copy},copy<2);
+        Check(h.Snapshot().local.count==9&&g.Snapshot().local.count==9,"13 lives before second threshold");
+    }
+};
+
+inline void Thresholds(const ej::Signer& signer){
+    using th::Path;
+    for(unsigned phase:{1u,2u})for(bool earlyHost:{false,true}){
+        TheaterPair p(signer);
+        if(phase==2)p.First();
+        else{p.Send(true,p.now,p.now);p.Send(false,p.now,p.now);}
+        const auto at=p.now+1904;
+        Check(p.Open(true,phase,at)==th::Pending&&p.Open(false,phase,at)==th::Pending,"stale at threshold");
+        Check(p.Send(!earlyHost,at,at+96)[phase-1]==Path::Ready,"no recycled approval");
+        Check(p.Open(earlyHost,phase,at+96)==th::Pending,"one early receipt cannot approve");
+        Check(!p.Open(!earlyHost,phase,at+600),"missing proof selects original helper");
+        Check(p.Send(!earlyHost,at+600,at+601)[phase-1]==Path::Stock,"send stock even to a committed guest");
+        Check(!p.Open(earlyHost,phase,at+601),"peer follows stock");
+        Check(p.Send(earlyHost,at+601,at+2096)[phase-1]==Path::Stock,"late receipt carries stock");
+        th::Paths late{Path::Committed,Path::Committed};
+        p.h.Receive(signer,th::Encode(signer,{p.room,false,900,2,{},late}),at+2097);
+        late.fill(Path::Repeat);
+        p.g.Receive(signer,th::Encode(signer,{p.room,true,900,2,p.h.Snapshot().local,late}),at+2097);
+        for(bool host:{false,true}){
+            Check(!p.Open(host,phase,at+2098)&&!p.Open(host,2,at+6000),"late permission cannot revise stock");
+            const auto state=(host?p.h:p.g).Snapshot();
+            Check(state.path[phase-1]==Path::Stock&&state.reserved==(host&&phase==2?6u:0u)&&
+                  th::Opening+th::Originals+state.extras==(phase==1?10u:16u),"ten or sixteen on both seats");
+        }
+    }
+    for(unsigned phase:{1u,2u})for(bool host:{false,true}){
+        TheaterPair p(signer);
+        if(phase==2)p.First();
+        p.Agree(phase);
+        const th::Request r{th::Sources[1],phase,0,0};
+        auto& side=host?p.h:p.g;
+        const auto scope=host?18u:25u;
+        const auto at=p.now+1;
+        Check(side.Member(scope,r,at,true,0,[](const auto&){return false;})==th::Construct&&
+              !side.TicketFor(1),"refused original keeps ordinary registration");
+        Check(p.Send(host,at,at)[phase-1]==Path::Stock&&p.Send(!host,at,at)[phase-1]==Path::Stock,
+              "refusal overrides the send interval on both seats");
+        for(bool owner:{false,true}){
+            auto& channel=owner?p.h:p.g;
+            const auto token=owner?18u:25u;
+            for(unsigned type:{1u,2u}){
+                const th::Request next{th::Sources[type],phase,1,0},copy{next.source,phase,1,1};
+                Check(channel.Member(token,next,at+1,true,0,p.Live)==th::Construct&&!channel.TicketFor(type)&&
+                      channel.Member(token,copy,at+1,true,0,p.Live)==th::Skip,"ordinary originals only after refusal");
+            }
+        }
+    }
+    for(unsigned phase:{1u,2u})for(bool host:{false,true}){
+        TheaterPair gap(signer);
+        if(phase==2)gap.First();
+        gap.Agree(phase);
+        const auto at=gap.now+1800;
+        Check(gap.Send(host,at,0)[phase-1]==Path::Stock,"expiry between callbacks stops the promise");
+        Check(gap.Send(host,at+128,at+128)[phase-1]==Path::Stock,"repeat lost veto");
+        Check(!gap.Open(!host,phase,at+129)&&gap.Send(!host,at+129,at+129)[phase-1]==Path::Stock&&
+              !gap.Open(host,phase,at+130),"a fresh reply cannot restart a stopped track");
+    }
+    TheaterPair p(signer);
+    p.First();p.Agree(2);
+    p.Append({th::Sources[1],2,0,0},true);
+    p.Link();
+    const th::Request extra{th::Sources[1],2,0,1};
+    const auto t=p.now+1;
+    Check(p.h.Member(18,extra,t,true,0,p.Live)==th::Construct,"reserve before late stock");
+    const auto ticket=p.h.TicketFor(1);
+    Id token{};
+    Check(p.h.Allowed(ticket,p.proof[1],t,p.room,true,3,token)&&token==7,"live reservation");
+    Check(p.g.Member(25,extra,t,true,0,[](const auto&){return false;})==th::Skip&&
+          p.Send(false,t,t)[1]==Path::Stock,"guest cancellation between script and constructor");
+    Check(!p.h.Allowed(ticket,p.proof[1],t,p.room,true,3,token),"worker veto reaches the constructor before append");
+    std::puts("PASS r811 Theater per-threshold agreement, 1904 ms lapse, 96/2096 ms both ways, 10/16 lives and stock veto");
 }
 
 inline void Publication(const ej::Signer& signer){
@@ -258,7 +393,9 @@ inline void Publication(const ej::Signer& signer){
         Check(entry.Resolve(request).rules.health==2,"readiness cannot downgrade signed health");
     });
     Check(open(true)==18&&entry.Resolve(request).rules.health==2,"both callbacks recover after publication");
-    Check(h.Open(key,18,2,1600,choice,true,false)==18,"late threshold keeps the selected path");
+    Check(h.Open(key,18,2,1600,choice,true,false)==th::Pending,"first approval cannot start second threshold");
+    h.Receive(signer,th::Encode(signer,{room,false,2,2,{},{th::Path::Committed,th::Path::Committed}}),1610);
+    Check(h.Open(key,18,2,1610,choice,true,false)==18,"second threshold needs its own commitment");
     std::puts("PASS r811 paused signed choice and readiness publishers, 512 paired yields, solo bypass and 2x recovery");
 }
 
@@ -319,6 +456,6 @@ inline void Survivors(){
 
 inline void Run(){
     ej::Signer signer(ej::Digest{});
-    Health(signer);Arrivals(signer);Deadlines(signer);Publication(signer);Survivors();
+    Health(signer);Arrivals(signer);Deadlines(signer);Thresholds(signer);Publication(signer);Survivors();
 }
 }
