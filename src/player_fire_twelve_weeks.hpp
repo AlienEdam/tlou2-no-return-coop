@@ -119,7 +119,8 @@ inline shot::Event Source(const Gun& g,Ptr args){
     }
     return e;
 }
-inline bool CopyWorld(shot::Event& e,const native_join::Body& world){
+inline bool CopyWorld(shot::Event& e,native_join::Body world){
+    world.v[3]=1.f; // A pose read through an attached parent can carry any w.
     if(!native_join::ValidBody(world))return false;
     std::copy_n(world.v.begin(),3,e.start.begin());e.origin|=1;
     std::array<float,4> q{};std::copy_n(world.v.begin()+4,4,q.begin());

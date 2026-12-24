@@ -18,6 +18,16 @@ inline void Run(){
     auto event=m::Event(plain,weapon,pose);
     Require(m::Qualified(event)&&m::Authored(bottle)&&m::Authored(can)&&m::Groups.size()==14,"retail handgun emission and two suppressors accepted");
     Require(event.start==s::Vec{-144.f,6.f,230.f}&&event.rotation==std::array<float,4>{0.f,.70710677f,0.f,.70710677f},"world muzzle point and orientation survive");
+    for(float w:{0.f,1.f,2.f,-6.337501f}){
+        auto attached=pose;attached.v[3]=w;s::Event fire{};bool fixed{};
+        Require(m::Usable(attached,&fixed)&&fixed==(w>1.01f||w<-1.01f)&&attached.v[3]==1.f&&
+                m::Event(plain,weapon,attached).start==event.start,"attached shooter keeps the muzzle flash");
+        attached.v[3]=w;
+        Require(standalone::player_fire_twelve_weeks::CopyWorld(fire,attached)&&fire.origin==3&&fire.start==event.start,
+                "attached shooter keeps the shot origin");
+    }
+    auto broken=pose;broken.v[7]=5.f;Require(!m::Usable(broken),"bad rotation still refused");
+    broken=pose;broken.v[0]=200000.f;Require(!m::Usable(broken),"bad position still refused");
     standalone::equipment::Observation held{true,false,false,weapon,0x41500};
     unsigned issued{};
     const auto good=[&]{++issued;return true;};
