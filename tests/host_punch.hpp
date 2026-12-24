@@ -1,0 +1,261 @@
+#pragma once
+#include "direct_internet.hpp"
+
+namespace host_punch_tests {
+using namespace native_join;
+namespace net=direct_internet_tests;
+namespace rv=rendezvous_tests;
+using r258_public_join_tests::Check;
+using join_flow::Endpoint;
+using join_flow::Span;
+using join_flow::Datagram;
+using Time=std::uint64_t;
+using M=net::Mapping;
+using F=net::Filter;
+inline constexpr Endpoint lan{0x0a000003,28771},outside{net::hostEp.ip,28775};
+inline constexpr Time start=200;
+struct Pair {
+    std::unique_ptr<Shared> host=std::make_unique<Shared>(),guest=std::make_unique<Shared>();
+    direct::Service h,g;
+    rv::Fake bus;
+    std::unique_ptr<lobby::Exchange> server,client;
+    setup::Invite invite;
+    static void Listen(setup::Session& s,Time at){
+        Check(s.Poll(at,{},false,[](auto,const auto&){})==Failure::None,"HOST listeners");
+    }
+    Pair(Endpoint hostEp,Endpoint guestEp,bool early=false){
+        host->ready=host->menuHooks=true;
+        Check(host->BeginHosting(),"HOST menu");
+        auto& s=host->preRun;
+        Listen(s,100);
+        BeginMenuDirect(s,h,110);
+        Listen(s,120);
+        h.path.advertised=hostEp;
+        invite={outside,lan,s.code,false,early?Endpoint{}:hostEp,s.tag};
+        const auto code=invite.Text();
+        auto pasted=setup::Invite::Read(net::Wide(code));
+        Check(pasted&&*pasted==invite&&code.size()==(early?39u:51u),"single compact paste");
+        guest->Apply(guest->flow.EnterAddress(true));
+        Check(guest->BeginJoining(guest->flow.Attempt(),*pasted,start),"JOIN menu");
+        BeginMenuDirect(guest->preRun,g,start);
+        Check(h.lobby.phase==lobby::Phase::Ready&&g.lobby.phase==lobby::Phase::Lookup&&
+              h.dns.generation&&g.dns.generation&&h.path.secret==g.path.secret&&
+              g.lobby.deadline==start+setup::RaceMs&&h.lobby.deadline==100+join_flow::CodeLifetimeMs,
+              "discovery on both gameplay sockets with original menu keys and deadlines");
+        g.path.advertised=guestEp;
+    }
+    lobby::Result Pump(bool joining,Time now){
+        auto& svc=joining?g:h;
+        auto& menu=joining?*guest:*host;
+        auto& exchange=joining?client:server;
+        const auto& job=svc.lobby;
+        if(!lobby::Current(job,svc,menu,now))return {};
+        if(!exchange)exchange=std::make_unique<lobby::Exchange>(job.code,job.menuTag);
+        return rv::Pump(*exchange,bus,svc,menu,now);
+    }
+    void Offer(){
+        Pump(true,500);Pump(false,600);
+        const auto result=Pump(true,1300);
+        Check(result.remote&&g.lobby.phase==lobby::Phase::Joining&&g.path.candidate==h.path.advertised&&
+            !guest->probePending&&!guest->connectPending&&guest->flow.State()==Stage::CheckingHost,
+            "encrypted menu offer preserves the existing setup");
+    }
+};
+
+// Use the same translators and delivery rules as the INVITE matrix. Only
+// gameplay packets can get through. The LAN and mapped routes are black holes.
+inline bool MenuTrial(M a,F af,M b,F bf,unsigned skew,unsigned loss,bool online){
+    net::Nat nat[]={{a,af,net::hostEp.ip,{}},{b,bf,net::guestEp.ip,{}}};
+    Endpoint observed[2]{};
+    for(unsigned seat=0;seat<2;++seat){
+        stun::Discovery d;
+        d.Begin({net::servers[0],net::servers[1],net::servers[2]},100);
+        d.Tick(100,[&](Endpoint to,Span){nat[seat].Send(to);});
+        for(unsigned i=0;i<2;++i)Check(d.Observe(net::servers[i],
+            net::Response(d.probes[i].id,nat[seat].Send(net::servers[i])),101),"gameplay STUN observation");
+        observed[seat]=d.First();
+    }
+    Pair p(observed[0],observed[1]);
+    p.bus.online[0]=p.bus.online[1]=online;
+    direct::Service* services[]{&p.h,&p.g};
+    setup::Session* menus[]{&p.host->preRun,&p.guest->preRun};
+    std::deque<net::Flight> queue;
+    unsigned dropped{},first{},probes{};
+    const auto send=[&](unsigned seat,Endpoint to,Span bytes){
+        const auto from=nat[seat].Send(to);
+        if(direct::Prefix(bytes,"NHP1")&&bytes[5]==1){
+            ++probes;
+            if(probes==1)Check(seat==1&&to==observed[0]&&!p.bus.posts,"guest punches before lookup");
+        }
+        if(dropped<loss){++dropped;return;}
+        queue.push_back({seat,from,to,{bytes.begin(),bytes.end()}});
+    };
+    Time postAt{};
+    for(Time now=start;now<start+setup::RaceMs;now+=50){
+        if((now-start)%150==0){
+            p.Pump(false,now);
+            if(!postAt||now>=postAt)p.Pump(true,now);
+            if(!postAt&&p.g.lobby.phase==lobby::Phase::Joining)postAt=now+skew*100;
+        }
+        for(unsigned seat=0;seat<2;++seat){
+            auto& svc=*services[seat];auto& s=*menus[seat];auto& path=svc.path;
+            auto wire=[&](Endpoint to,Span bytes){send(seat,to,bytes);};
+            auto transport=[&](Endpoint to,const Datagram& bytes,join_observation::Route lane,bool){
+                if(lane==join_observation::Punch){
+                    Check(path.Verified(to),"only challenge-proved endpoints receive setup");
+                    send(seat,to,path.Wrap(bytes,true));
+                }else if(now==start&&seat==1){
+                    Check(to==outside.ControlEndpoint()||to==lan.ControlEndpoint(),"original direct control targets");
+                    ++first;
+                }
+            };
+            path.Tick(now,wire);
+            if(seat&&!s.link.Bound())s.targets.verifiedPeer=path.peer;
+            for(auto n=queue.size();n;--n){
+                auto f=std::move(queue.front());queue.pop_front();
+                if(f.sender==seat){queue.push_back(std::move(f));continue;}
+                if(!nat[seat].Admits(f.to,f.from))continue;
+                if(direct::Prefix(f.wire,"NHP1"))path.Receive(f.from,f.wire,now,wire);
+                else if(auto data=path.Unwrap(f.from,f.wire,true);!data.empty())
+                    Check(s.Receive(f.from,data,now,transport,true)==Failure::None,"signed menu receive");
+            }
+            Check(s.Poll(now,{},false,transport)==Failure::None,"live menu race");
+            KeepSetupRoute(s,path,svc.guestTicket);
+        }
+        if(now==start)Check(first==2&&probes==1&&!p.client,"no delay to any direct candidate");
+        if(menus[0]->link.verified&&menus[1]->link.verified){
+            Check(menus[0]->link.key==menus[1]->link.key&&p.h.path.setupPinned&&p.g.path.setupPinned&&
+                p.h.path.peer==nat[1].Send(p.g.path.peer)&&p.g.path.peer==nat[0].Send(p.h.path.peer),
+                "same signed setup and actual gameplay peers");
+            if(af==F::Exact&&bf==F::Exact)Check(postAt&&p.bus.posts>=3,"strict pair needed automatic reply");
+            return true;
+        }
+    }
+    Check(!menus[0]->link.verified&&!menus[1]->link.verified,"no split selection");
+    if(!online)Check(p.h.lobby.MenuUnavailable()&&p.g.lobby.MenuUnavailable(),"offline fallback visible");
+    return false;
+}
+
+inline void Matrix(){
+    struct Row {const char* name;M a;F af;M b;F bf;bool online,works;};
+    const Row rows[]={
+        {"stable exact, both know",M::Independent,F::Exact,M::Independent,F::Exact,true,true},
+        {"address filter, address-dependent guest",M::Independent,F::Address,M::Address,F::Exact,true,true},
+        {"address filter, symmetric guest",M::Independent,F::Address,M::Symmetric,F::Exact,true,true},
+        {"exact filter, symmetric guest",M::Independent,F::Exact,M::Symmetric,F::Exact,true,false},
+        {"address-dependent and symmetric, exact",M::Address,F::Exact,M::Symmetric,F::Exact,true,false},
+        {"two symmetric, exact",M::Symmetric,F::Exact,M::Symmetric,F::Exact,true,false},
+        {"reachable host, offline",M::Independent,F::Any,M::Symmetric,F::Exact,false,true},
+        {"stable exact, guest alone knows",M::Independent,F::Exact,M::Independent,F::Exact,false,false}};
+    for(const auto& row:rows){
+        unsigned connected{};
+        for(unsigned delay=0;delay<=12;++delay)for(unsigned loss=0;loss<=2;++loss)
+            if(MenuTrial(row.a,row.af,row.b,row.bf,delay,loss,row.online))++connected;
+        std::printf("Menu NAT %s | %u/39\n",row.name,connected);
+        Check(connected==(row.works?39u:0u),row.name);
+    }
+    std::puts("PASS r804 all 312 menu NAT schedules through encrypted exchange, UDP proof and signed setup");
+}
+
+inline void Edges(){
+    {
+        Pair p(net::hostEp,net::guestEp,true);
+        p.bus.online[0]=false;
+        Check(!p.g.path.candidate.port,"early M2 has no made-up gameplay port");
+        p.Offer();
+        p.Pump(true,1450);
+        Check(p.Pump(false,1700).remote&&p.h.path.candidate==net::guestEp&&
+            !p.h.path.peer.port&&!p.h.path.Verified(net::guestEp),"second provider supplies a candidate only");
+        const auto route=p.h.path.routes.front();
+        Check(!p.Pump(false,3400).remote&&p.h.path.routes.front().until==route.until,"replay did not renew probe");
+        auto job=p.h.lobby;
+        p.host->Cancel();
+        Check(!lobby::Current(job,p.h,*p.host,3500),"cancel fences in-flight host work");
+    }
+    {
+        Pair p(net::hostEp,net::guestEp);
+        const auto ticket=p.g.guestTicket;
+        const auto old=p.g.lobby;
+        p.Pump(true,500);p.Pump(false,600);
+        const auto response=p.client->Step(p.bus,old,p.g.LocalCode(),1300,100001);
+        Check(response.remote.has_value(),"captured a genuine menu offer");
+        p.guest->Cancel();p.guest->resetPending=false;p.g.Clear();
+        p.guest->Apply(p.guest->flow.EnterAddress(true));
+        Check(p.guest->BeginJoining(p.guest->flow.Attempt(),p.invite,1400),"reuse active code after Cancel");
+        BeginMenuDirect(p.guest->preRun,p.g,1400);
+        p.g.path.advertised={net::guestEp.ip,41000};
+        p.client.reset();
+        lobby::Apply(old,response,p.g,*p.guest,1800);
+        Check(ticket!=p.g.guestTicket&&!p.Pump(true,1800).remote&&p.g.lobby.phase==lobby::Phase::Lookup,
+            "old ticket and cached offer cannot answer the retry");
+        p.Pump(false,2700);p.Pump(true,3500);p.Pump(true,3700);
+        Check(p.Pump(false,4200).remote&&p.h.path.candidate==p.g.path.advertised,"only fresh reply admitted");
+        const auto job=p.h.lobby;
+        Check(!lobby::Current(job,p.h,*p.host,job.deadline),"expired host code");
+        p.host->preRun.link.verified=true;
+        Check(!lobby::Current(job,p.h,*p.host,4300),"confirmed direct route ends exchange");
+    }
+    {
+        Pair p(net::hostEp,net::guestEp);
+        auto wrong=p.invite.secret;wrong[0]=wrong[0]=='A'?'B':'A';
+        const auto tag=p.invite.tag;
+        lobby::Cipher right(p.invite.secret,tag),other(wrong,tag),legacy(p.invite.secret),reused(p.invite.secret,tag+1);
+        const auto wire=right.Seal(lobby::GuestRequest(),500);
+        Check(right.Open(wire,590)&&!right.Open(wire,591)&&!other.Open(wire,500)&&!legacy.Open(wire,500)&&
+            !reused.Open(wire,500),"freshness, wrong secret, legacy lobby and reused secret isolation");
+        const auto badKey=setup::MenuCapability(wrong);
+        lobby::Apply(p.g.lobby,{true,false,direct::Code{false,net::guestEp,badKey}},p.g,*p.guest,500);
+        Check(p.g.lobby.phase==lobby::Phase::Lookup&&p.g.path.candidate==net::hostEp,"offer cannot change the menu capability");
+        p.Offer();
+        auto& feed=p.bus.topics[0][right.topic];
+        const auto pos=feed.find('\n');
+        Check(pos!=feed.npos,"offer feed");
+        const auto offer=right.Open(std::string_view(feed).substr(pos+1,240),100001);
+        Check(offer&&offer->kind==lobby::Kind::Offer,"read matching encrypted offer");
+        const auto forged=direct::Code{true,net::guestEp,direct::ReplyTag(badKey,net::guestEp)};
+        feed+=right.Seal({lobby::Kind::Reply,{},offer->id,forged.Text()},100001)+"\n";
+        Check(!p.Pump(false,1800).remote&&p.h.path.routes.empty(),"wrong reply MAC rejected");
+        p.Pump(true,1950);
+        const auto job=p.h.lobby;
+        const auto result=p.server->Step(p.bus,job,p.h.LocalCode(),3500,100003);
+        Check(result.remote.has_value(),"valid reply queued after forgery");
+        p.h.Clear();
+        lobby::Apply(job,result,p.h,*p.host,3600,p.server.get());
+        Check(!p.h.path.active&&p.h.path.routes.empty(),"late reply cannot reopen a cleared HOST");
+    }
+    {
+        Pair p(net::hostEp,net::guestEp);
+        const auto generation=p.g.lobby.generation;
+        p.bus.online[0]=p.bus.online[1]=false;
+        p.Pump(true,500);p.Pump(false,600);
+        Check(p.g.lobby.MenuUnavailable()&&p.h.lobby.MenuUnavailable()&&p.g.lobby.generation==generation&&
+            p.g.path.candidate==net::hostEp&&p.host->preRun.Active()&&p.guest->preRun.Active(),
+            "service outage leaves menu sockets and original timeout intact");
+        p.bus.online[1]=true;
+        p.Pump(true,2750);p.Pump(false,2900);p.Pump(true,3600);p.Pump(true,3800);
+        Check(p.Pump(false,4300).remote&&!p.h.lobby.MenuUnavailable()&&!p.g.lobby.MenuUnavailable(),
+            "recovery on the same code");
+    }
+    for(bool typed:{true,false}){
+        setup::Session s;direct::Service svc;
+        s.Join(1,28771,{{},lan,typed?join_flow::OpenCode:join_flow::NewCode(),typed},100);
+        BeginMenuDirect(s,svc,110);
+        Check(!svc.path.active&&!svc.dns.generation&&svc.lobby.phase==lobby::Phase::Off&&
+            s.targets.until==100+setup::AddressMs,"typed and NR2 unchanged");
+    }
+    setup::internetAllowed=false;
+    setup::Session s;direct::Service svc;
+    s.Join(1,28771,{{},lan,join_flow::NewCode(),false,{},31},100);
+    BeginMenuDirect(s,svc,110);
+    Check(!svc.path.active&&!svc.dns.generation&&svc.lobby.phase==lobby::Phase::Off,"internet disabled");
+    setup::internetAllowed=true;
+    std::puts("PASS r804 M2, provider failure and recovery, wrong secret, replay, reuse, expiry, cancel and legacy controls");
+}
+inline void Run(){
+    const bool enabled=std::exchange(setup::enabled,true);
+    const bool allowed=std::exchange(setup::internetAllowed,true);
+    const auto ticket=setup::requested.load();
+    Edges();Matrix();
+    setup::requested=ticket;setup::internetAllowed=allowed;setup::enabled=enabled;
+}
+}

@@ -21,7 +21,7 @@ struct Targets {
     void Begin(const Invite& value,Tick now){
         invite=value;
         target=value.outside.port?value.outside:value.inside;
-        until=now+(value.observed.port?RaceMs:value.outside.port&&value.inside.port?2*AddressMs:AddressMs);
+        until=now+(value.observed.port||value.MenuExchange()?RaceMs:value.outside.port&&value.inside.port?2*AddressMs:AddressMs);
     }
     Endpoint Destination(unsigned path)const{
         if(path==3)return verifiedPeer;

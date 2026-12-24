@@ -35,17 +35,26 @@ struct AttemptLimit {
 };
 
 inline constexpr std::uint64_t RequestMs=4000,LookupMs=60000;
+inline std::atomic<bool> workerUnavailable{};
 enum class Phase {Off,Publishing,Ready,Fallback,Lookup,Joining};
 struct State {
     Phase phase{};
     Code code{};
     bool degraded{},notifyHost{},atCapacity{};
+    unsigned menuTag{}; // P2/M2 only. Zero keeps the original INVITE protocol.
     std::uint64_t generation{},pairEpoch{},deadline{},ticket{},publishBy{};
     trace::Context Trace()const{return {generation,ticket,pairEpoch,Automatic()};}
     void Stop() {
         ++generation;pairEpoch=0;
         SecureZeroMemory(code.data(),code.size());
-        phase=Phase::Off;deadline=ticket=publishBy=0;degraded=notifyHost=atCapacity=false;
+        phase=Phase::Off;deadline=ticket=publishBy=0;degraded=notifyHost=atCapacity=false;menuTag=0;
+    }
+    // The menu already has its own code, ticket and clock. It never waits for
+    // a publication beacon or enters the JOIN RUN address confirmation flow.
+    void Menu(bool guest,Code input,unsigned tag,std::uint64_t attempt,std::uint64_t now,std::uint64_t until){
+        Stop();code=input;menuTag=tag;ticket=attempt;deadline=until;
+        phase=guest?Phase::Lookup:Phase::Ready;
+        trace::Record(Trace(),now,guest?"menu_join":"menu_host");
     }
     void Host(std::uint64_t now) {
         networkActivity.Begin();
@@ -60,8 +69,9 @@ struct State {
     }
     bool NoOffer(std::uint64_t now)const{return phase==Phase::Lookup&&now>=deadline;}
     bool Automatic() const {return phase==Phase::Lookup||phase==Phase::Joining;}
+    bool MenuUnavailable()const{return menuTag&&(degraded||workerUnavailable.load());}
     bool Expired(std::uint64_t now) const {
-        return (phase==Phase::Ready||phase==Phase::Publishing)&&now>=deadline;
+        return !menuTag&&(phase==Phase::Ready||phase==Phase::Publishing)&&now>=deadline;
     }
     void Fallback(){
         Stop();phase=Phase::Fallback;notifyHost=true;
@@ -126,11 +136,13 @@ class Cipher {
     }
 public:
     std::string topic;
-    explicit Cipher(Code code) {
+    explicit Cipher(Code code,unsigned menuTag=0) {
         Bytes32 root{};
-        unsigned char salt[]="direct-lobby-v1";
+        // A pasted menu secret cannot also name a legacy short-code lobby.
+        std::string salt=menuTag?"menu-lobby-v1/"+std::to_string(menuTag):"direct-lobby-v1";
         if(BCryptDeriveKeyPBKDF2(BCRYPT_HMAC_SHA256_ALG_HANDLE,reinterpret_cast<PUCHAR>(code.data()),
-            static_cast<ULONG>(code.size()),salt,sizeof(salt)-1,200000,root.data(),32,0)<0)throw CryptoError("lobby KDF");
+            static_cast<ULONG>(code.size()),reinterpret_cast<PUCHAR>(salt.data()),static_cast<ULONG>(salt.size()),
+            200000,root.data(),32,0)<0)throw CryptoError("lobby KDF");
         topic=Hex(Sha(root,{Text("topic")}));
         auto key=Sha(root,{Text("AES-256-GCM")});
         SecureZeroMemory(root.data(),root.size());

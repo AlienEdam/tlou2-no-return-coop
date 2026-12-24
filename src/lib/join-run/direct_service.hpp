@@ -80,9 +80,8 @@ public:
         Clear();menu_=menu;Nonce capability=code.value;
         if(!guest&&!menu)join_flow::Random(capability.data(),capability.size());
         path.Begin(guest,capability,now);
-        if(guest)path.Target(code.endpoint,now);
+        if(guest&&code.endpoint.port)path.Target(code.endpoint,now);
         guestTicket=ticket;
-        if(menu&&guest){diag.reach="connecting";return;} // The guest needs no return code or DNS.
         dns.Request();dnsGeneration_=dns.generation.load();diag.reach="discovering";
     }
     void Lookup(join_flow::Code code,std::uint64_t ticket,std::uint64_t now){
@@ -183,7 +182,7 @@ public:
         path.Tick(now,send);
         if(!path.active){if(lobby.Automatic())lobby::trace::Record(lobby.Trace(),now,"punching","timeout");diag.reach="expired";return;}
         if(path.paired||path.setupPinned){discovering_=false;diag.reach="authenticated direct";return;}
-        if(menu_&&path.guest){if(path.peer.port)diag.reach="peer reachable";return;}
+        if(menu_&&path.guest&&path.peer.port){discovering_=false;diag.reach="peer reachable";return;}
         if(dns.unavailable){diag.reach="STUN unavailable";return;}
         if(menu_||!path.peer.port||!path.advertised.port){
             const auto res=dns.result.load();

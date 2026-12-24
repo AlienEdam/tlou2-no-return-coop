@@ -33,7 +33,9 @@ static int Send(SOCKET sock,const char* bytes,int size,int flags,const sockaddr*
     else if(game){
         if(ip!=(guest?wan:client)||port!=base+(guest?71:72))throw std::runtime_error("wrong punch endpoint");
         ++gameSent;
-        if(guest&&(mode=="blocked"||mode=="forward"||mode=="lan")){++dropped;port=base+21;}
+        if(!guest&&mode=="exchange"&&gameSent==1)std::ofstream("opened")<<"host";
+        if(guest&&(mode=="blocked"||mode=="forward"||mode=="lan"||
+            (mode=="outage"&&gameSent<=3)||(mode=="exchange"&&!std::filesystem::exists("opened")))){++dropped;port=base+21;}
         else port=base+(guest?1:6);
         if(guest&&mode=="ack"&&!lostAck&&size>11&&!std::memcmp(bytes,"NDA1",4)&&
            !std::memcmp(bytes+5,"NRJS",4)&&bytes[10]==4){++lostAck;port=base+21;}
@@ -86,6 +88,24 @@ namespace ej=encounter_join;
 static void Check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 #include "punch_routes.hpp"
 namespace fixture {
+// The two processes share only the pasted code and encrypted test feeds.
+// A strict host discards all guest probes until its first outgoing punch.
+struct Feed {
+    bool Post(unsigned i,const std::string& topic,const std::string& body){
+        if(mode=="outage")return false;
+        Check(topic.size()==64&&body.size()==240,"encrypted message");
+        std::ofstream out(topic+std::to_string(i)+(guest?".guest":".host"),std::ios::app);
+        out<<body<<"\n";return out.good();
+    }
+    bool Get(unsigned i,const std::string& topic,std::string& body){
+        if(mode=="outage")return false;
+        for(auto suffix:{".host",".guest"}){
+            std::ifstream in(topic+std::to_string(i)+suffix);
+            for(std::string line;std::getline(in,line);)body+=line+"\n";
+        }
+        return true;
+    }
+};
 static void Respond(SOCKET sock){
     std::array<unsigned char,32> data{};
     sockaddr_in from{};int len=sizeof(from);
@@ -126,9 +146,24 @@ static int Run(){
     std::uint64_t displayedAt{};
     unsigned drained{};
     std::uint64_t finish{};
+    Feed feed;
+    std::unique_ptr<lobby::Exchange> exchange;
+    std::uint64_t poll{};
+    bool learned{},fallback{};
     while(GetTickCount64()-begin<14500){
         const auto now=GetTickCount64();
         network.Before(now);
+        if((mode=="exchange"||mode=="outage")&&now>=poll){
+            poll=now+150;
+            const auto job=svc.lobby;
+            if(lobby::Prepare(job,svc,shared,now,exchange.get(),job.generation)==lobby::Work::Run){
+                if(!exchange)exchange=std::make_unique<lobby::Exchange>(job.code,job.menuTag);
+                const auto result=exchange->Step(feed,job,svc.LocalCode(),now,now/1000);
+                lobby::Apply(job,result,svc,shared,GetTickCount64(),exchange.get());
+                learned|=result.remote.has_value();
+                fallback|=svc.lobby.MenuUnavailable();
+            }
+        }
         if(svc.dns.generation&&!svc.dns.result.load()){
             auto res=std::make_shared<direct::Resolution>();
             res->generation=svc.dns.generation;res->endpoints[0]={server,3478};svc.dns.result.store(res);
@@ -193,6 +228,8 @@ static int Run(){
         if(link.finished&&shared.flow.Paired()){
             if(!finish)finish=now;
             if(now-finish>=300){
+                if(mode=="exchange")Check(learned&&replied&&!fallback,"both observed and exchanged gameplay endpoints");
+                if(mode=="outage")Check(fallback&&!learned,"service failure preserves direct UDP");
                 Check(mode=="race"||link.punched==(mode!="forward"&&mode!="lan"),"wrong winner");
                 if(guest&&!link.punched)Check(link.port==base+(mode=="lan"?0:69),"winning bridge port");
                 Check(network.DirectPeer().port==(link.punched?base+(guest?71:72):0),"actual gameplay endpoint");

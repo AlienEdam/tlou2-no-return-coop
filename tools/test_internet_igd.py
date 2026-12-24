@@ -19,11 +19,16 @@ def envelope(body):
             '"><s:Body>' + body + '</s:Body></s:Envelope>').encode()
 
 
-def run(exe):
+def run(exe, pc3=False):
     entries, calls, errors = {}, [], []
     readbacks = []
     base = 28771
     occupied = base + 2
+    if pc3:
+        for port in (28780, 28781):
+            entries[port] = dict(NewInternalClient="127.0.0.2" if port == 28780 else "127.0.0.1",
+                                 NewInternalPort="28772", NewEnabled="1",
+                                 NewPortMappingDescription="Manual", NewLeaseDuration="0")
 
     class IGD(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -81,7 +86,12 @@ def run(exe):
                             self.fault(714)
                             return
                         values = dict(entries[port])
-                        if port == base + 4 and len(readbacks) < 9:
+                        if pc3 and port in range(28776, 28780):
+                            assert values["NewInternalPort"] == str(28772 + port % 2)
+                            assert values["NewEnabled"] == "1"
+                            values["NewPortMappingDescription"] = "Router label"
+                            readbacks.append(port)
+                        elif port == base + 4 and len(readbacks) < 9:
                             readbacks.append(port)
                             trial = len(readbacks)
                             if trial == 2:
@@ -105,10 +115,14 @@ def run(exe):
                             self.fault(718)
                             return
                         expected = {base + 1: base + 1, base + 3: base + 1, base + 4: base + 2}
+                        if pc3:
+                            expected = {p: 28772 + p % 2 for p in (28776, 28777, 28778, 28779, 28782)}
                         # The attempt at the next base may also meet the existing reservation on its first port.
                         assert int(args["NewInternalPort"]) == expected[port]
                         entries[port] = {key: args[key] for key in ("NewInternalPort", "NewInternalClient",
                                                                     "NewEnabled", "NewPortMappingDescription", "NewLeaseDuration")}
+                        if pc3 and port == 28782:
+                            entries[port]["NewInternalClient"] = "127.0.0.2"
                     elif name == "DeletePortMapping":
                         assert port in entries and port != occupied
                         del entries[port]
@@ -140,18 +154,27 @@ def run(exe):
         server.start()
         discovery.start()
         try:
-            subprocess.run([exe, "internet-igd-loopback", str(ssdp.getsockname()[1])], check=True, timeout=20)
+            mode = "internet-igd-pc3" if pc3 else "internet-igd-loopback"
+            subprocess.run([exe, mode, str(ssdp.getsockname()[1])], check=True, timeout=20)
         finally:
             http.shutdown()
             server.join(3)
             discovery.join(11)
     assert not errors, errors
+    if pc3:
+        assert set(entries) == {28780, 28781, 28782}
+        assert calls.count("AddPortMapping") == 9 and calls.count("DeletePortMapping") == 4
+        # For each port, two additional lookups guard renewal and removal.
+        assert [readbacks.count(p) for p in range(28776, 28780)] == [4, 4, 3, 3]
+        print("PASS r804 PC3 six 7/15 readbacks, both renewals, cleanup, manual rule and other clients protected")
+        return
     assert not entries and calls[:3] == ["SSDP", "description", "GetExternalIPAddress"]
     assert calls.count("AddPortMapping") == 5 and calls.count("DeletePortMapping") == 3, calls
     assert len(readbacks) == 9 and calls.count("GetGenericPortMappingEntry") == 3
-    print("PASS r741 both readbacks, wrong client, port, owner, disabled, missing, generic fallback and unknown lease")
+    print("PASS r741 both readbacks, wrong client, port, rewritten description, disabled, missing, generic fallback and unknown lease")
     print("PASS r270 loopback SSDP discovery, IGD SOAP mapping conflict, external address and owned deletion")
 
 
 if __name__ == "__main__":
     run(sys.argv[1])
+    run(sys.argv[1], pc3=True)

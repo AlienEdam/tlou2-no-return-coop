@@ -274,6 +274,7 @@ inline const char* FailureText(Failure e) {
     case Failure::ProfileMismatch:return "Both players need the same practice settings.";
     case Failure::Full:return "This host already has a partner or is no longer accepting players.";
     case Failure::NoResponse:return "No reply at any address. Check the code, local network and UDP ports.";
+    case Failure::DirectOnlyTimeout:return "Invite service unavailable. No direct reply. Check the code and UDP ports, then retry.";
     case Failure::SetupCancelled:return "Run setup was cancelled.";
     case Failure::WrongInvite:return "This code is incorrect or has expired. Ask the host for a fresh code.";
     case Failure::NoAdapter:return "Network adapter changed or unavailable. Check Ethernet or Wi-Fi and select HOST again.";

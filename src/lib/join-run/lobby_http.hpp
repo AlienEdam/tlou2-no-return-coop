@@ -92,7 +92,7 @@ inline void Serve(std::stop_token stop) {
                     continue;
                 }
                 transport=std::make_unique<Https>(stop);
-                exchange=std::make_unique<Exchange>(job.code);
+                exchange=std::make_unique<Exchange>(job.code,job.menuTag);
                 generation=job.generation;
             }
             transport->Start(job);

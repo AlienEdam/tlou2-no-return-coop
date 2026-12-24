@@ -9,6 +9,16 @@ namespace native_join::lobby {
 inline bool Current(const State& job,const direct::Service& svc,const Shared& session,std::uint64_t now) {
     if(job.generation!=svc.lobby.generation||job.pairEpoch!=svc.lobby.pairEpoch||job.phase!=svc.lobby.phase||now>=job.deadline||
        svc.path.paired||session.flow.Paired()||session.resetPending)return false;
+    if(job.menuTag){
+        const auto& s=session.preRun;
+        if(!setup::enabled||!setup::internetAllowed||!s.Active()||!s.directStarted||s.link.verified||
+           !svc.path.active||svc.path.setupPinned||s.guest!=svc.path.guest||s.tag!=job.menuTag||
+           s.ticket!=job.ticket||svc.guestTicket!=job.ticket||session.flow.Attempt()!=job.ticket||
+           now>=s.InviteDeadline())return false;
+        if(s.guest)return job.Automatic()&&session.flow.State()==Stage::CheckingHost&&
+            !svc.path.peer.port&&now>=s.discoveryAt+setup::RetryMs;
+        return job.phase==Phase::Ready&&session.flow.State()==Stage::Hosting&&svc.path.advertised.port;
+    }
     if(job.phase==Phase::Lookup)
         return session.flow.Attempt()==job.ticket&&session.flow.State()==Stage::EnteringAddress;
     if(job.phase==Phase::Joining)
@@ -32,7 +42,15 @@ inline Work Prepare(const State& job,direct::Service& svc,const Shared& session,
 inline void Apply(const State& job,const Result& result,direct::Service& svc,Shared& session,std::uint64_t now,
                   Exchange* exchange=nullptr) {
     if(!Current(job,svc,session,now))return;
-    if(job.phase==Phase::Ready){
+    if(job.menuTag){
+        // Keep the UDP generation, queued packets and original deadline even
+        // if the exchange fails or the worker refuses another lookup.
+        if(result.unavailable||result.atCapacity){
+            if(!svc.lobby.degraded)trace::Record(job.Trace(),now,"menu_exchange","direct_only");
+            svc.lobby.degraded=true;
+            if(!exchange)svc.lobby.phase=Phase::Fallback;
+        }else if(result.ready)svc.lobby.degraded=false;
+    }else if(job.phase==Phase::Ready){
         if(result.unavailable&&!svc.lobby.degraded){
             svc.lobby.degraded=true;svc.lobby.notifyHost=true;
         }
@@ -54,6 +72,16 @@ inline void Apply(const State& job,const Result& result,direct::Service& svc,Sha
     const auto& code=*result.remote;
     if(job.phase==Phase::Ready&&code.reply&&exchange)exchange->AcceptPending(svc.path,now);
     if(job.phase==Phase::Lookup&&!code.reply){
+        if(job.menuTag){
+            if(!direct::Equal(code.value,svc.path.secret)||!stun::Public(code.endpoint)){
+                trace::Record(job.Trace(),now,"address","offer_mismatch");return;
+            }
+            // M2 can gain a late observation. A refreshed P2 never restarts
+            // the probes to the same destination or replaces a proven peer.
+            if(code.endpoint!=svc.path.candidate)svc.path.Target(code.endpoint,now);
+            svc.lobby.phase=Phase::Joining;
+            trace::Record(job.Trace(),now,"address_accepted");return;
+        }
         svc.Found(code,now);
         if(!session.ConfirmAddress(job.ticket,code.endpoint,{},now,true)){
             trace::Record(job.Trace(),now,"address","confirmation_refused");
@@ -110,5 +138,4 @@ struct CopyIntent {
         return !code.empty()&&std::exchange(requested,false)&&clipboard.Copy(code);
     }
 };
-inline std::atomic<bool> workerUnavailable{};
 }

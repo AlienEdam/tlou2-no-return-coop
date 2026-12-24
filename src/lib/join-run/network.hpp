@@ -31,6 +31,19 @@ inline void KeepSetupRoute(const setup::Session& s,direct::Path& path,std::uint6
        link.verified&&link.punched&&!link.promoted)
         path.KeepSetup(link.peer,link.seen+PeerTimeoutMs);
 }
+// Start all UDP candidates in this pass. The separate lobby worker can
+// supplement a copied P2 or M2 without restarting the menu handshake.
+inline void BeginMenuDirect(setup::Session& s,direct::Service& svc,std::uint64_t now){
+    if(!s.Active()||s.directStarted||s.link.verified||!setup::internetAllowed)return;
+    const auto& invite=s.targets.invite;
+    if(s.guest?(!invite.observed.port&&!invite.MenuExchange()):s.code==setup::Code{})return;
+    const auto secret=s.guest?invite.secret:s.code;
+    svc.Begin(s.guest,{false,invite.observed,setup::MenuCapability(secret)},s.ticket,now,true);
+    s.directStarted=true;s.discoveryAt=now;
+    if(s.tag&&(!s.guest||invite.MenuExchange()))
+        svc.lobby.Menu(s.guest,secret,s.tag,s.ticket,now,s.InviteDeadline());
+    join_observation::Note(join_observation::Menu,s.guest?"join_direct":"host_discovery");
+}
 class Network {
     join_flow::WindowConfig config_;
     join_flow::HandshakeUdp udp_;
@@ -440,7 +453,11 @@ public:
             shared.setupHistory.Current().Poll(session,shared.flow.State(),now);
         if(why!=Failure::None){
             join_observation::Note(join_observation::Menu,session.guest?"join_failed":"host_failed",0,0,unsigned(why));
-            shared.Fail(why);return;
+            const auto& job=direct::service.lobby;
+            const bool fallback=session.guest&&why==Failure::NoResponse&&job.ticket==session.ticket&&job.MenuUnavailable();
+            shared.Fail(why);
+            if(fallback)shared.displayedError=Failure::DirectOnlyTimeout;
+            return;
         }
         auto& link=session.link;
         if(!session.Active()||!link.verified||session.ticket!=shared.flow.Attempt())return;
@@ -484,13 +501,7 @@ public:
                     }
                 }
             }
-            if(s.Active()&&!s.directStarted&&!s.link.verified&&setup::internetAllowed&&
-               (s.guest?s.targets.invite.observed.port!=0:s.code!=setup::Code{})){
-                const auto& invite=s.targets.invite;
-                svc.Begin(s.guest,{false,invite.observed,setup::MenuCapability(s.guest?invite.secret:s.code)},s.ticket,now,true);
-                s.directStarted=true;s.discoveryAt=now;
-                obs::Note(obs::Menu,s.guest?"join_direct":"host_discovery");
-            }
+            BeginMenuDirect(s,svc,now);
         }
         // Recover a changed source port before the native five-second control timeout.
         if(directPair_&&svc.path.paired&&now-control_.SeenAt()>=1000&&now-svc.path.lastProbe>=500)

@@ -31,11 +31,11 @@ class Exchange {
             if(!other||(provider[i]&&delivery.retry[i]&&delivery.retry[i]<=now))return expires;
             return (std::min)(expires,other);
         }
-        std::uint64_t Retry(std::uint64_t now) const {
+        std::uint64_t Retry(std::uint64_t now,std::uint64_t budget) const {
             auto at=expires;
             for(unsigned i:{0u,1u}){
                 const auto due=delivery.retry[i];
-                if(due&&due<at&&(due>now||now+RequestMs<=Limit(i,now)))at=due;
+                if(due&&due<at&&(due>now||now+budget<=Limit(i,now)))at=due;
             }
             return at;
         }
@@ -43,6 +43,7 @@ class Exchange {
     struct Seen {Nonce instance;std::uint64_t attempt;};
     struct Admission {direct::Code code;std::uint64_t until,attempt;unsigned provider;};
     Cipher cipher_;
+    const std::uint64_t budget_,retryMs_;
     Nonce request_{},answerTo_{};
     Delivery requestPost_,replyPost_,beacon_;
     std::optional<Offer> offer_;
@@ -82,19 +83,19 @@ class Exchange {
                  std::string* feed=nullptr) {
         if(d.confirmed[i])return true;
         const auto now=clock();
-        if(now<d.retry[i]||now+RequestMs>until)return false;
+        if(now<d.retry[i]||now+budget_>until)return false;
         d.retry[i]=0;
         const auto step=&d==&requestPost_?"lookup_sent":&d==&replyPost_?"reply_sent":
             offer_ && &d==&offer_->delivery?"offer_sent":"publication_sent";
         if(!d.posted[i]){
-            const auto end=now+RequestMs;
+            const auto end=now+budget_;
             if constexpr(requires{transport.PostUntil(i,cipher_.topic,d.wire,end);})
                 d.posted[i]=transport.PostUntil(i,cipher_.topic,d.wire,end);
             else d.posted[i]=transport.Post(i,cipher_.topic,d.wire);
             Note(clock(),step,d.posted[i]?"ok":clock()>=end?"timeout":"post_failed",i);
         }
         if(d.posted[i]){
-            const auto end=clock()+RequestMs;
+            const auto end=clock()+budget_;
             if(end>until)return false;
             std::string cached;
             auto& body=feed?*feed:cached;
@@ -113,7 +114,7 @@ class Exchange {
         // same authenticated bytes and retry just the read after a good POST.
         if(&d==&beacon_){d.retry[i]=clock()+1000;return false;}
         d.posted[i]=false;
-        d.retry[i]=clock()+15000;
+        d.retry[i]=clock()+retryMs_;
         return false;
     }
     // Keep the most recent complete lines of each bounded response, in feed order.
@@ -198,7 +199,10 @@ class Exchange {
         result.remote=code;
     }
 public:
-    explicit Exchange(Code code):cipher_(code){}
+    // Leave room in the ten-second menu race for the second provider, a
+    // readback and UDP authentication. INVITE retains its longer budgets.
+    explicit Exchange(Code code,unsigned menuTag=0):cipher_(code,menuTag),
+        budget_(menuTag?1500:RequestMs),retryMs_(menuTag?2000:15000){}
     // The worker owns these records. A transient menu reset pauses the worker
     // without changing the invite or the pair epoch. Keep replay tombstones.
     void Sync(const State& state,bool paired,std::uint64_t now){
@@ -236,18 +240,23 @@ public:
             if(local.empty()||!answered_)return result;
             if(replyPost_.wire.empty())replyPost_.wire=cipher_.Seal(New(Kind::Reply,answerTo_,local),seconds);
             for(unsigned i=0;i<2;++i)Deliver(transport,replyPost_,i,clock,state.deadline);
+            if(state.menuTag){
+                result.ready=replyPost_.confirmed[0]||replyPost_.confirmed[1];
+                result.unavailable=!result.ready&&replyPost_.retry[0]&&replyPost_.retry[1];
+            }
             return result;
         }
         // Do not wait for the next feed poll, or start another poll ahead of a retry.
-        if(offer_&&offer_->Retry(now)<=now){
+        const unsigned failures=state.menuTag?1u:2u;
+        if(offer_&&offer_->Retry(now,budget_)<=now){
             SendOffer(transport,clock,state.deadline);
-            result.unavailable=failedRounds_>=2||failedWrites_>=2;
+            result.unavailable=failedRounds_>=failures||failedWrites_>=failures;
             result.ready=!result.unavailable&&failedRounds_==0;
             return result;
         }
         if(state.phase==Phase::Publishing&&now>=state.publishBy){result.unavailable=true;return result;}
         if(now<nextPoll_)return result;
-        nextPoll_=now+(state.phase==Phase::Lookup?1500:5500);
+        nextPoll_=now+(state.menuTag?(state.phase==Phase::Lookup?750:1500):state.phase==Phase::Lookup?1500:5500);
         if(state.phase==Phase::Publishing){
             if(beacon_.wire.empty())beacon_.wire=cipher_.Seal(New(Kind::Ready),seconds);
             for(unsigned i=0;i<2&&clock()<state.publishBy;++i){
@@ -281,24 +290,25 @@ public:
         bool attempted=false,online=false;
         for(unsigned i=0;i<2&&!result.remote;++i){
             if(clock()<retry_[i])continue;
-            if(clock()+RequestMs>state.deadline)break;
-            const auto until=offer_?(std::min)(state.deadline,offer_->Retry(clock())):state.deadline;
+            if(clock()+budget_>state.deadline)break;
+            const auto until=offer_?(std::min)(state.deadline,offer_->Retry(clock(),budget_)):state.deadline;
             if(clock()>=until)break;
             std::string body;
             if(state.phase==Phase::Lookup&&!requestPost_.confirmed[i]){
+                if(state.menuTag&&clock()>=requestPost_.retry[i])attempted=true;
                 if(!Deliver(transport,requestPost_,i,clock,state.deadline,&body))continue;
             }else{
                 bool read=false;
                 if constexpr(requires{transport.GetUntil(i,cipher_.topic,body,until);})
-                    read=transport.GetUntil(i,cipher_.topic,body,until);
-                else if(clock()+RequestMs<=until)read=transport.Get(i,cipher_.topic,body);
+                    read=transport.GetUntil(i,cipher_.topic,body,state.menuTag?(std::min)(until,clock()+budget_):until);
+                else if(clock()+budget_<=until)read=transport.Get(i,cipher_.topic,body);
                 else break;
                 if(!read){
                     if(clock()>=until){
                         Note(clock(),"poll",until==state.deadline?"timeout":"yield_to_retry",i);break;
                     }
                     Note(clock(),"poll","read_failed",i);
-                    attempted=true;retry_[i]=clock()+15000;continue;
+                    attempted=true;retry_[i]=clock()+retryMs_;continue;
                 }
             }
             attempted=true;
@@ -323,6 +333,10 @@ public:
         }
         if(online)failedRounds_=0;
         else if(attempted)++failedRounds_;
+        if(state.menuTag&&state.phase==Phase::Lookup){
+            result.ready=online;
+            result.unavailable=failedRounds_!=0;
+        }
         if(state.phase==Phase::Ready){
             if(result.remote)nextPoll_=clock(); // Never put retries ahead of a validated reply.
             else if(const auto at=clock();at<state.deadline){
@@ -338,7 +352,7 @@ public:
                 }
                 SendOffer(transport,clock,state.deadline);
             }
-            result.unavailable=failedRounds_>=2||failedWrites_>=2;
+            result.unavailable=failedRounds_>=failures||failedWrites_>=failures;
             result.ready=online&&!result.unavailable;
             result.atCapacity=atCapacity_;
         }
