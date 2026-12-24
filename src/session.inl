@@ -389,7 +389,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
 
         static std::uint64_t savedSpeech{},speechAt{};
         const auto revision=speech::written.load();
-        if(speech::enabled&&savedSpeech!=revision&&(leaving||now-speechAt>=4000)){
+        if(speech::recordFile&&savedSpeech!=revision&&(leaving||now-speechAt>=4000)){
             speechAt=now;
             const auto speechText=speech::Snapshot();
             if(!speechText.empty()){

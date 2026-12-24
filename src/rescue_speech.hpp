@@ -35,7 +35,8 @@ struct Record {
     std::array<Field,13> fields{};
 };
 inline void (*soloRecord)(const Record&){};
-inline std::atomic<bool> enabled{true},ready{};
+// Playback uses this state. The trace option only controls the saved file.
+inline std::atomic<bool> enabled{true},ready{},recordFile{};
 inline std::atomic<U> frame{},drops{},overwrites{},written{},saveErrors{},readErrors{},ambiguous{},evicted{};
 inline std::atomic<unsigned> failedSite{};
 inline std::atomic_flag busy{};

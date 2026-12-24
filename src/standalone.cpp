@@ -1293,7 +1293,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     bite_down::enabled=GetPrivateProfileIntW(coop_profile::Section(ini),L"BiteDown",0,ini)==1;
     grab_replay::enabled=GetPrivateProfileIntW(coop_profile::Section(ini),L"FinisherPresentation",1,ini)==1;
     rescue_alignment::enabled=option(L"TraceRescueAlignment")!=0;
-    speech::enabled=option(L"TraceRescueSpeech")!=0;
+    speech::recordFile=option(L"TraceRescueSpeech")!=0;
     deadly_bite::enabled=(grab_replay::enabled||bite_down::enabled)&&GetPrivateProfileIntW(coop_profile::Section(ini),L"DeadlyBite",1,ini)==1;
     grab_replay::standingPlayback=grab_replay::enabled&&deadly_bite::enabled&&GetPrivateProfileIntW(coop_profile::Section(ini),L"DeadlyBitePlayback",1,ini)==1;
     deadly_bite::local=&coop_revive::channel.Bite();

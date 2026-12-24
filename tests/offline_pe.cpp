@@ -261,6 +261,7 @@ namespace standalone {void ConfigureRescueCaptures(bool,bool);}
 namespace standalone {void ConfigureDiagnosticTraces(const wchar_t*);}
 namespace standalone::enemies {extern std::atomic<bool> traceHumanStance;}
 namespace standalone::human_state {extern std::atomic<bool> enabled;}
+namespace standalone::speech {extern std::atomic<bool> enabled,recordFile;}
 namespace standalone::search_capture {extern bool rescue,fitVm;}
 namespace standalone::clicker_strike_search {extern bool enabled;}
 extern "C" UINT MapHookCount();
@@ -296,6 +297,8 @@ static int CombinedTraceMap(std::uintptr_t base,const wchar_t* image,const wchar
     standalone::ConfigureDiagnosticTraces(ini);
     if(standalone::recording::options.any!=enabled)return 98;
     for(const auto* key:standalone::recording::Keys)if(standalone::recording::options(key)!=enabled)return 98;
+    // The rescue voices are gameplay. Their trace key only selects the saved file.
+    if(!standalone::speech::enabled||standalone::speech::recordFile!=enabled)return 198;
     if(standalone::paired_kill::native::enabled!=enabled||standalone::encounter_scaling::traceHunted!=enabled||
        standalone::bench::trace!=enabled)return 199;
     if(standalone::partner_input::enabled!=enabled||standalone::leg_ground_trace::enabled!=enabled||
