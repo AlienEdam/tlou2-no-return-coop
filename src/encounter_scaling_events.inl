@@ -294,6 +294,7 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
     if(cmd==es::Near&&a.size()==7){*out=es::SameDoor({es::Float(a[1]),es::Float(a[2]),es::Float(a[3])},
                                                       {es::Float(a[4]),es::Float(a[5]),es::Float(a[6])});return true;}
     if(cmd==es::Rate&&a.size()==1){
+        hunted_prep::channel.ActiveWave();
         if(s.rate==1){std::lock_guard g(es::clockLock);es::clock={};}
         es::history.Consume(es::Consumer::Rate,s.rate,1,s.rate,now);
         *out=std::bit_cast<std::uint32_t>(s.rate);return true;
@@ -322,6 +323,7 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
         es::history.Consume(es::Consumer::Cap,double(factor),double(a[1]),double(*out),now);return true;
     }
     if(cmd==es::Tick&&a.size()==4){
+        hunted_prep::channel.ActiveWave();
         std::lock_guard g(es::clockLock);*out=es::clock.Tick(es::Float(a[1]),s.rate,
             a[2]<=INT_MAX?static_cast<int>(a[2]):0,a[3]==1);
         es::history.Consume(es::Consumer::Clock,s.rate,double(a[2]),double(*out),now);return true;

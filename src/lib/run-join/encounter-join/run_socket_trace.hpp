@@ -3,12 +3,13 @@
 #include <cstdint>
 #include <ostream>
 #include <span>
+#include "../../../nhp_wire.hpp"
 
 namespace encounter_join {
 // One writer (network worker). The status worker gets a value copy. Untrusted
 // wire labels are only for counting, never dispatch. No addresses or payloads.
 struct RunSocketTrace {
-    enum Kind { Other,Hello,Start,Reply,Rules,Enemy,Friend,Direct,Count };
+    enum Kind { Other,Hello,Start,Reply,Rules,Enemy,Friend,Direct,Preparation,HostProjectile,Count };
     enum Reason { Source,Port,NoPair,Rate,Size,Mac,Form,NeedHello,RoleMismatch,Receiver,
                   Stale,Ignored,Replay,PairReset,ReasonCount };
     struct Row {
@@ -34,15 +35,21 @@ struct RunSocketTrace {
     Window& Current(){return active?pairs[active-1]:unpaired;}
     static Kind Classify(std::span<const std::uint8_t> b){
         if(b.size()<4||b[0]!='N')return Other;
-        if((b[1]=='D'&&(b[2]=='A'||b[2]=='J')&&b[3]=='1')||
-           (b[1]=='H'&&b[2]=='P'&&b[3]=='1'))return Direct;
+        namespace nhp=standalone::nhp_wire;
+        switch(nhp::Classify(b)){
+        case nhp::Kind::Preparation:return Preparation;
+        case nhp::Kind::HostProjectile:return HostProjectile;
+        case nhp::Kind::Punch:case nhp::Kind::Malformed:return Direct;
+        default:break;
+        }
+        if(b[1]=='D'&&(b[2]=='A'||b[2]=='J')&&b[3]=='1')return Direct;
         if(b[1]!='R'||b[3]!='1')return Other;
         if(b[2]=='J'&&b.size()>6&&b[6]>=1&&b[6]<=4)return static_cast<Kind>(b[6]);
         return b[2]=='E'?Enemy:b[2]=='F'?Friend:Other;
     }
     Row& Message(std::span<const std::uint8_t> b){return Current().rows[Classify(b)];}
     void Write(std::ostream& out)const{
-        static constexpr const char* names[Count]={"other","hello","start","reply","rules","enemy","friend","direct"};
+        static constexpr const char* names[Count]={"other","hello","start","reply","rules","enemy","friend","direct","huntedPreparation","hostProjectile"};
         static constexpr const char* why[ReasonCount]={"source","port","noPair","rate","size","mac","form",
             "needHello","role","receiver","stale","ignored","replay","pairReset"};
         const auto write=[&](const Window& window){

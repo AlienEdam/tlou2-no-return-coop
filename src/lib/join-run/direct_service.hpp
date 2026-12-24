@@ -149,7 +149,7 @@ public:
     bool Send(Endpoint to,Span bytes) const {
         auto result=[&](bool ok,int error){
             if(join_observation::attempt){
-                const bool reply=Prefix(bytes,"NHP1")&&bytes.size()>5&&bytes[5]!=1;
+                const bool reply=standalone::nhp_wire::Classify(bytes)==standalone::nhp_wire::Kind::Punch&&bytes[5]!=1;
                 join_observation::Note(stun::Marker(bytes)?join_observation::Stun:join_observation::Punch,
                     reply?"reply":"send",to.ip,to.port,unsigned(bytes.size()),error);
             }

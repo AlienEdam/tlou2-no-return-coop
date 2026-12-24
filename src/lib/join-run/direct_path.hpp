@@ -2,6 +2,7 @@
 #include "stun.hpp"
 #include "join_observation.hpp"
 #include "join_code.hpp"
+#include "../../nhp_wire.hpp"
 
 namespace native_join::direct {
 using join_flow::Bytes32;
@@ -176,7 +177,7 @@ struct Path {
         ExpireAttempt(now);
         const auto drop=[&](const char* why){join_observation::Drop(join_observation::Punch,why,from.ip,from.port);};
         if(!active||!stun::Public(from))return drop("drop_punch_source");
-        if(wire.size()!=54||!Prefix(wire,"NHP1"))return drop("drop_punch_shape");
+        if(standalone::nhp_wire::Classify(wire)!=standalone::nhp_wire::Kind::Punch)return drop("drop_punch_shape");
         if(wire[4]!=static_cast<unsigned>(!guest)||wire[5]<1||wire[5]>3)return drop("drop_punch_role");
         if(!Tagged(wire,pathKey))return drop("drop_punch_tag");
         if(traffic)++traffic->punchAuthenticated;

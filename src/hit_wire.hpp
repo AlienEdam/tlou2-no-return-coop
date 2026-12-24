@@ -1,5 +1,6 @@
 #pragma once
 #include "terminal_finisher.hpp"
+#include "nhp_wire.hpp"
 #include "hit_receipts.hpp"
 #include "clicker_reaction_wire.hpp"
 #include "stage_priority.hpp"
@@ -16,7 +17,7 @@
 namespace standalone::hits {
 using encounter_join::Digest;
 using Bytes=std::span<const std::uint8_t>;
-constexpr unsigned Payload=84;
+constexpr unsigned Payload=nhp_wire::HitBody;
 using Datagram=std::array<std::uint8_t,Payload+32>;
 using BulletDatagram=std::array<std::uint8_t,Payload+32+32>;
 using MeleeDatagram=std::array<std::uint8_t,Payload+40+32>;
@@ -24,7 +25,10 @@ using WorldBulletDatagram=std::array<std::uint8_t,Payload+48+32>;
 using MeasuredImpactDatagram=std::array<std::uint8_t,Payload+56+32>;
 using HealthDatagram=std::array<std::uint8_t,Payload+8+32>;
 using HostWoundDatagram=std::array<std::uint8_t,Payload+20+32>;
-inline bool IsProjectile(Bytes w){return w.size()>=4&&w[0]=='N'&&(w[1]=='G'||w[1]=='H')&&w[2]=='P'&&w[3]=='1';}
+inline bool IsProjectile(Bytes w){
+    return nhp_wire::Classify(w)==nhp_wire::Kind::HostProjectile||
+        (w.size()>=4&&w[0]=='N'&&w[1]=='G'&&w[2]=='P'&&w[3]=='1');
+}
 inline bool IsBlow(Bytes w){return w.size()>=4&&w[0]=='N'&&(w[1]=='H'||w[1]=='G')&&w[2]=='L'&&(w[3]=='1'||(w[1]=='G'&&w[3]=='2'));}
 inline bool IsThrownImpact(Bytes w){return w.size()==Datagram{}.size()&&w[0]=='N'&&(w[1]=='G'||w[1]=='H')&&w[2]=='I'&&w[3]=='1';}
 inline bool IsHostWound(Bytes w){if(IsThrownImpact(w)||IsProjectile(w))return w[1]=='H';if(IsBlow(w))return w[1]=='H';return w.size()>=4&&w[0]=='N'&&w[1]=='H'&&w[2]=='H'&&w[3]=='9';}
@@ -152,7 +156,8 @@ inline std::vector<std::uint8_t> EncodeBlow(const Digest& key,Bytes inner,const 
     std::copy(digest.begin(),digest.end(),w.end()-32);return w;
 }
 // Keep the original numbered hit and its authenticated receipt identity.
-inline constexpr unsigned ProjectileHeader=62;
+inline constexpr unsigned ProjectileHeader=nhp_wire::ProjectileHeader;
+static_assert(ProjectileHeader+Datagram{}.size()+32==nhp_wire::ProjectileBytes);
 inline std::vector<std::uint8_t> EncodeProjectile(const Digest& key,Bytes inner,const ProjectileContact& contact){
     std::vector<std::uint8_t> wire(ProjectileHeader+inner.size()+32);
     wire[0]='N';wire[1]=inner[1];wire[2]='P';wire[3]='1';
