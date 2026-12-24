@@ -56,6 +56,7 @@ struct Snapshot {
 };
 inline std::atomic<std::shared_ptr<const Snapshot>> published;
 inline std::atomic<bool> menuOpen{},hosted{};
+inline std::wstring leaseFile;
 // The gateway worker publishes the adapter address for local display only.
 // No private endpoint goes into a rendezvous offer, status or clipboard.
 inline std::atomic<std::uint32_t> localAddress{};
@@ -73,17 +74,24 @@ inline std::string InviteAddress(std::uint32_t ip) {
            std::to_string((ip>>8)&255)+"."+std::to_string(ip&255);
 }
 void Serve(std::stop_token stop, std::uint16_t base, bool enabled, const std::atomic<bool>& hostBoard,
-           const std::atomic<bool>& canHost);
+           const std::atomic<bool>& canHost,const std::atomic<std::uint64_t>* cleanupDeadline);
 inline Snapshot Current() {
     auto value = published.load();
     return value ? *value : Snapshot{};
 }
-// HOST renews halfway through a ten-minute lease. Keep the original
-// COPY lifetime for the legacy flow.
-inline constexpr unsigned LeaseSeconds = 600, CopyLeaseSeconds = 3600;
-inline constexpr std::uint64_t RetryMs = 60000, RenewMs = LeaseSeconds * 500ULL;
-enum class AddResult { Ok, Conflict, Refused, Uncertain };
+inline constexpr unsigned LeaseSeconds = 3600, HostLeaseSeconds = 600;
+inline constexpr std::uint64_t RetryMs = 60000;
+enum class AddResult { Ok, Conflict, Refused, LeaseRefused };
 
+template<class Router> bool ClearPorts(Router& router,unsigned base,bool verify){
+    bool control{},game{};
+    for(unsigned i=0;i<(verify?3u:1u);++i){
+        if(!control)control=router.Remove(base+2);
+        if(!game)game=router.Remove(base+1);
+        if(!verify||(control&&game))return true;
+    }
+    return false;
+}
 // JOIN RUN takes a base port. Both actual listeners must forward before a guest can use the code.
 // Keep the previous lease on a transient renewal failure and retry before its expiration.
 template<class Router> class Mapping {
@@ -95,18 +103,23 @@ template<class Router> class Mapping {
     std::uint64_t next_{}, expires_{};
     std::uint32_t lan_{};
     Snapshot result_{};
-    unsigned Lifetime() const {return verify_?LeaseSeconds:CopyLeaseSeconds;}
+    unsigned lifetime_{};
+    AddResult Add(unsigned external,unsigned internal,unsigned& seconds){
+        seconds=verify_?HostLeaseSeconds:LeaseSeconds;
+        const auto result=router_.Add(external,internal,seconds);
+        if(!verify_||result!=AddResult::LeaseRefused)return result;
+        // Retry only a lease refusal, through the same ownership check. Never request a permanent rule.
+        seconds=LeaseSeconds;
+        return router_.Add(external,internal,seconds);
+    }
     bool RemovePair(){
-        if(!router_.ClearPorts(mapped_,verify_)){
-            // A stopping worker cannot schedule a second cleanup on destruction.
-            if(router_.Stopping())mapped_=0;
-            return false;
-        }
+        if(!ClearPorts(router_,mapped_,verify_))return false;
+        if(verify_)router_.Forget();
         mapped_=0;return true;
     }
     void Show(State state, std::uint32_t wan = 0) {
         result_ = {state, static_cast<std::uint16_t>(state == State::Ready ? mapped_ : 0), refused_,
-                   state == State::Ready ? Lifetime() : 0,
+                   state == State::Ready ? lifetime_ : 0,
                    state == State::Ready ? Code(wan, mapped_) :
                    state == State::Refused || state == State::Unavailable ? Code(lan_, local_) : std::string{}, wan};
     }
@@ -127,13 +140,16 @@ template<class Router> class Mapping {
         const unsigned first = owned_ ? mapped_ : nextCandidate_;
         // A contiguous pair is required. A conflicting reservation is rolled back before trying the successor.
         for (unsigned base = first; base <= 65533 && base < first + 16; ++base) {
-            if(verify_)mapped_=static_cast<std::uint16_t>(base); // Roll back any successful half of the pair.
-            const auto game = router_.Add(base + 1, local_ + 1, Lifetime());
+            if(verify_&&!owned_&&!router_.Remember(base)){Show(State::Refused,wan);return;}
+            if(verify_)mapped_=static_cast<std::uint16_t>(base); // An Add may succeed without a reply.
+            unsigned gameLease{},controlLease{};
+            const auto game = Add(base + 1, local_ + 1, gameLease);
             auto control = AddResult::Refused;
-            if (game == AddResult::Ok) control = router_.Add(base + 2, local_ + 2, Lifetime());
+            if (game == AddResult::Ok) control = Add(base + 2, local_ + 2, controlLease);
             if (game == AddResult::Ok && control == AddResult::Ok) {
                 mapped_ = static_cast<std::uint16_t>(base); owned_ = true; nextCandidate_ = local_;
-                expires_ = now + Lifetime() * 1000ULL; next_ = now + (verify_ ? RenewMs : CopyLeaseSeconds * 500ULL);
+                lifetime_ = gameLease < controlLease ? gameLease : controlLease;
+                expires_ = now + lifetime_ * 1000ULL; next_ = now + lifetime_ * 500ULL;
                 Show(State::Ready, wan); return;
             }
             refused_ = static_cast<std::uint16_t>(base + (game == AddResult::Ok ? 2 : 1));
@@ -144,10 +160,7 @@ template<class Router> class Mapping {
                 return;
             }
             if(verify_){if(!RemovePair()){Show(State::Refused,wan);return;}}
-            else {
-                if(control==AddResult::Uncertain)router_.Remove(base+2);
-                if(game==AddResult::Ok||game==AddResult::Uncertain)router_.Remove(base+1);
-            }
+            else if (game == AddResult::Ok) router_.Remove(base + 1);
             if ((game == AddResult::Ok ? control : game) != AddResult::Conflict || router_.Stopping()) { nextCandidate_ = local_; break; }
             nextCandidate_ = base < 65533 ? static_cast<std::uint16_t>(base + 1) : local_;
         }

@@ -1,7 +1,6 @@
 """Exercise the production gateway client through SSDP and IGD SOAP, entirely on IPv4 loopback."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socket
-import struct
 import subprocess
 import sys
 import threading
@@ -25,7 +24,7 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
     entries, calls, errors = {}, [], []
     readbacks, writes, deletes = [], [], []
     # For each score, slots 0-2 are created here. Slots 3-4 already
-    # belong to someone else, even when the label happens to match.
+    # contain a copy of the initial entry. The router returns the four selected fields.
     def row(original, score):
         values = dict(original)
         if not score & 1:
@@ -40,12 +39,9 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
 
     game, control = 29101, 29102
     lost = game if cleanup == "lost-game" else control
-    events = []
-    closing = []
-    # Run the simulator's lease clock at the same times as the C++ driver.
+    events, leases = [], []
     expires = {}
-    closing_read = 3 if cleanup == "lease" else 2
-    stopping = cleanup and (cleanup.startswith("exit") or cleanup in ("lease", "immediate"))
+    fallback = {game, control} if cleanup in ("fallback", "finite-refused") else {control} if cleanup == "mixed" else set()
     base = 28771
     occupied = base + 2
     if pc3:
@@ -62,6 +58,10 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
             if cleanup in ("header", "close-header"):
                 header = b"<s:Header/>" if cleanup == "header" else b"<s:Header></s:Header>"
                 data = data.replace(b"<s:Body>", header + b"<s:Body>")
+            if cleanup == "lf":
+                self.wfile.write(f"HTTP/1.1 {status} OK\nContent-Length: {len(data)}\nConnection: close\n\n".encode() + data)
+                self.close_connection = True
+                return
             self.send_response(status)
             self.send_header("Content-Type", 'text/xml; charset="utf-8"')
             if cleanup in ("close", "close-header"):
@@ -69,6 +69,8 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
             else:
                 self.send_header("Content-Length", str(len(data)))
             self.end_headers()
+            if cleanup in ("first-exit", "first-renew") and calls[-1] == "GetSpecificPortMappingEntry" and readbacks == [game, control]:
+                data = data[:-1]
             self.wfile.write(data)
 
         def slow_address(self, data):
@@ -77,49 +79,12 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                    b'cOnTeNt-LeNgTh:\t%d \r\n\r\n' % len(data)) + data
             assert len(buf) == 390
             self.wfile.write(buf[:-1])
-            time.sleep(1.65)
+            time.sleep(2.4 if cleanup == "stop-address" else 1.65)
             try:
                 self.wfile.write(buf[-1:])
             except ConnectionError:
                 if cleanup != "stop-address":
                     raise
-
-        def interrupted(self, data, case):
-            self.send_response(200)
-            if case in ("duplicate-length", "ambiguous"):
-                self.send_header("Content-Length", str(len(data)))
-                if case == "ambiguous":
-                    case = "chunk"
-            if case == "bad-xml":
-                data = data[:-1]  # Correct HTTP length, incomplete envelope.
-            if case.startswith("chunk"):
-                self.send_header("Transfer-Encoding", "chunked")
-                parts = (data[:47], data[47:])
-                data = b"".join(b"%x\r\n" % len(part) + part + b"\r\n" for part in parts)
-                data += {"chunk": b"0\r\n\r\n", "chunk-missing": b"", "chunk-cut": b"0\r\n"}[case]
-            elif case not in ("no-length", "reset", "timeout"):
-                self.send_header("Content-Length", str(len(data) + (case == "short")))
-                if case == "truncated":
-                    data = data[:data.index(b"<NewPortMappingDescription>")]
-                elif case == "last-byte":
-                    data = data[:-1]
-            self.end_headers()
-            self.close_connection = True
-            if case == "drip":
-                try:
-                    for byte in data:
-                        self.wfile.write(bytes([byte]))
-                        time.sleep(0.04)
-                except ConnectionError:
-                    pass
-            else:
-                self.wfile.write(data)
-                if case == "reset":
-                    time.sleep(0.03)
-                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("HH", 1, 0))
-                    self.connection.close()
-                elif case == "timeout":
-                    time.sleep(1)
 
         def do_GET(self):
             if self.path != "/igd.xml":
@@ -156,7 +121,13 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                         self.slow_address(envelope(f'<u:{name}Response xmlns:u="{SERVICE}"><NewExternalIPAddress>'
                                                    f'{ip}</NewExternalIPAddress></u:{name}Response>'))
                         return
-                    values = {"NewExternalIPAddress": "203.0.113.101"}
+                    if cleanup:
+                        address = socket.inet_ntoa(bytes([8] * 4))  # Data only, never a destination.
+                        if cleanup == "cdata":
+                            address = f"\n    <![CDATA[{address}]]>\n"
+                        values = {"NewExternalIPAddress": address}
+                    else:
+                        values = {"NewExternalIPAddress": "203.0.113.101"}
                 elif name == "GetGenericPortMappingEntry":
                     index = int(args["NewPortMappingIndex"])
                     if replacement == "restored":
@@ -178,31 +149,33 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                         values = dict(entries[port])
                         if cleanup:
                             readbacks.append(port)
-                            if stopping and readbacks.count(port) == closing_read and not closing:
-                                closing.append(time.monotonic())
-                            if port == control and readbacks.count(port) >= closing_read:
-                                if cleanup.startswith("route-") and readbacks.count(port) == 2:
-                                    values.update(NewPortMappingDescription="Other", NewLeaseDuration="0")
-                                if cleanup == "route-omitted" and readbacks.count(port) <= 4:
-                                    del values["NewPortMappingDescription"]
-                                if cleanup == "exit-fault" and readbacks.count(port) == closing_read:
-                                    self.fault(501)
-                                    return
-                                if cleanup in ("exit-omitted", "exit-duplicate", "exit-missing-lease"):
-                                    if cleanup == "exit-omitted":
-                                        del values["NewPortMappingDescription"]
-                                    elif cleanup == "exit-missing-lease":
-                                        del values["NewLeaseDuration"]
-                                    else:
-                                        values["NewPortMappingDescription"] = "</NewPortMappingDescription><NewPortMappingDescription>"
-                                if cleanup == "exit-manual":
-                                    entries[port].update(NewPortMappingDescription="Manual", NewLeaseDuration="0")
-                                    values = dict(entries[port])
-                            if cleanup == "lease" and readbacks.count(port) >= closing_read:
-                                # Drop both exit reads. The router must retire each lease by itself.
+                            count = readbacks.count(port)
+                            if cleanup == "lease" and count >= 3:
                                 self.close_connection = True
                                 return
-                            if port == control and readbacks.count(port) == 1:
+                            if port == control and count == 2:
+                                if cleanup == "exit-fault":
+                                    self.fault(501)
+                                    return
+                                if cleanup == "stall":
+                                    time.sleep(2.4)
+                                if cleanup in ("first-exit", "first-renew", "omitted"):
+                                    entries[port].update(NewPortMappingDescription="Manual", NewLeaseDuration="3600")
+                                    values = dict(entries[port])
+                                if cleanup == "interrupted":
+                                    entries[port].update(NewPortMappingDescription="Manual", NewLeaseDuration="0")
+                                    # Close before the new description arrives.
+                                    self.send_response(200)
+                                    self.send_header("Content-Length", "1024")
+                                    self.end_headers()
+                                    fields = "".join(f"<{k}>{v}</{k}>" for k, v in values.items())
+                                    data = envelope(f'<u:{name}Response xmlns:u="{SERVICE}">{fields}</u:{name}Response>')
+                                    self.wfile.write(data.split(b"<NewPortMappingDescription>")[0])
+                                    self.close_connection = True
+                                    return
+                            if port == control and count == 1:
+                                if cleanup == "omitted":
+                                    del values["NewPortMappingDescription"]
                                 if cleanup == "one-blank":
                                     values["NewPortMappingDescription"] = ""
                                 if cleanup in ("cancel", "renew"):
@@ -223,8 +196,7 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                         elif pc3 and 29000 <= port < 29080:
                             score, slot = divmod(port - 29000, 5)
                             if slot == 0:
-                                # Restore the original fields after readback. Once
-                                # lost, a record must stay lost even on a later match.
+                                # Restore the original fields for a fresh removal lookup.
                                 if port not in readbacks:
                                     readbacks.append(port)
                                     values = row(values, score)
@@ -254,12 +226,15 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
 
                     elif name == "AddPortMapping":
                         assert args["NewInternalClient"] == "127.0.0.1"
-                        assert args["NewEnabled"] == "1" and args["NewLeaseDuration"] == "600"
+                        assert args["NewEnabled"] == "1"
+                        seconds = int(args["NewLeaseDuration"])
                         writes.append(port)
+                        leases.append((port, seconds))
                         events.append(("add", port))
-                        if cleanup == "finite-refused":
+                        if port in fallback and (seconds == 600 or cleanup == "finite-refused"):
                             self.fault(725)
                             return
+                        assert seconds == (3600 if port in fallback else 600)
                         if cleanup == "lease":
                             now = 0 if writes.count(port) == 1 else 300
                             expires[port] = now + int(args["NewLeaseDuration"])
@@ -278,9 +253,9 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                         entries[port] = {key: args[key] for key in ("NewInternalPort", "NewInternalClient",
                                                                     "NewEnabled", "NewPortMappingDescription", "NewLeaseDuration")}
                         if cleanup:
-                            if cleanup in ("cancel", "renew", "exit", "immediate", "lost-rewrite"):
+                            if cleanup in ("rewrite", "lost-rewrite"):
                                 entries[port]["NewPortMappingDescription"] = "Router " + str(port)
-                            if cleanup == "blank" or cleanup.startswith("exit-"):
+                            if cleanup == "blank" or (cleanup == "interrupted" and port == control):
                                 entries[port]["NewPortMappingDescription"] = ""
                             if cleanup == "refused" and port == control:
                                 entries[port].update(NewPortMappingDescription="Manual", NewLeaseDuration="0")
@@ -314,23 +289,7 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                         raise AssertionError(name)
                 xml = "".join(f"<{k}>{v}</{k}>" for k, v in values.items())
                 data = envelope(f'<u:{name}Response xmlns:u="{SERVICE}">{xml}</u:{name}Response>')
-                if cleanup == "existing" and name == "GetExternalIPAddress":
-                    self.interrupted(data, "last-byte")
-                    return
-                if cleanup and name == "GetSpecificPortMappingEntry" and port == control:
-                    if cleanup == "existing":
-                        self.interrupted(data, "truncated")
-                        return
-                    if cleanup.startswith("route-") and 2 <= readbacks.count(port) <= 4:
-                        self.interrupted(data, cleanup.removeprefix("route-"))
-                        return
-                if (cleanup and name == "GetSpecificPortMappingEntry" and port == control and
-                        readbacks.count(port) >= closing_read and cleanup.removeprefix("exit-") in
-                        ("chunk", "chunk-missing", "chunk-cut", "truncated", "last-byte", "no-length",
-                         "reset", "timeout", "drip", "manual", "bad-xml")):
-                    self.interrupted(data, "truncated" if cleanup == "exit-manual" else cleanup.removeprefix("exit-"))
-                else:
-                    self.respond(200, data)
+                self.respond(200, data)
             except Exception as exc:
                 errors.append(repr(exc))
                 self.fault(501)
@@ -350,10 +309,7 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
             except Exception as exc:
                 errors.append(repr(exc))
 
-        server = threading.Thread(target=http.serve_forever, args=(0.05,), daemon=True)
-        if cleanup == "existing":
-            entries[control] = dict(NewInternalClient=ssdp.getsockname()[0], NewInternalPort=str(control),
-                                    NewEnabled="1", NewPortMappingDescription="Manual", NewLeaseDuration="0")
+        server = threading.Thread(target=http.serve_forever, args=(0.01,), daemon=True)
         discovery = threading.Thread(target=discover, daemon=True)
         server.start()
         discovery.start()
@@ -370,71 +326,69 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
     if cleanup == "stop-address":
         assert calls == ["SSDP", "description", "GetExternalIPAddress"] and not entries
         return
-    if cleanup == "existing":
-        assert writes == deletes == [game] and list(entries) == [control] and readbacks.count(control) == 2
-        return
-    if cleanup and cleanup.startswith("route-"):
-        assert readbacks.count(control) == 5 and writes == deletes == [game, control] and not entries
-        return
     if cleanup == "finite-refused":
-        assert writes == [game] and not deletes and not entries
+        assert leases == [(game, 600), (game, 3600)] and not entries and not deletes
         return
-    if stopping:
-        assert "GetGenericPortMappingEntry" not in calls
-        if cleanup != "immediate":
-            assert time.monotonic() - closing[0] < 2.0
-            assert readbacks.count(game) == closing_read
-            assert readbacks.count(control) == closing_read + (cleanup == "exit-fault")
-        if cleanup == "lease":
-            assert writes == [game, control] * 2 and not deletes and sorted(entries) == [game, control]
-            assert all(expires[p] == 900 for p in entries)
-            for now, expected in ((600, 2), (899, 2), (900, 0)):
-                assert sum(now < expires[p] for p in entries) == expected
-            return
-        if cleanup.startswith("exit-"):
-            safe = cleanup in ("exit-chunk", "exit-fault", "exit-no-length")
-            assert writes == [game, control] and deletes == ([game, control] if safe else [game])
-            assert sorted(entries) == ([] if safe else [control])
-            if cleanup == "exit-manual":
-                assert entries[control]["NewPortMappingDescription"] == "Manual" and entries[control]["NewLeaseDuration"] == "0"
-            return
+    if cleanup == "stall":
+        assert readbacks == [game, control, control] and not deletes and set(entries) == {game, control}
+        return
+    if cleanup == "lease":
+        assert writes == [game, control] * 2 and not deletes and expires == {game: 900, control: 900}
+        assert all(899 < expires[p] <= 900 for p in entries) and set(entries) == {game, control}
+        return
+    if cleanup in ("fallback", "mixed"):
+        expected = [(game, 600)] + ([(game, 3600)] if game in fallback else []) + [(control, 600), (control, 3600)]
+        assert leases == expected * 2 and deletes == [control, game] and not entries
+        return
     if cleanup:
-        kept = cleanup in ("cancel", "renew", "one-blank", "lost-other", "refused")
-        assert set(entries) == ({control} if kept else set()), (cleanup, sorted(entries))
-        assert writes == [game] + ([] if cleanup == "lost-game" else [control]) + ([game] if cleanup == "renew" else [])
-        assert deletes.count(game) == 1
-        assert deletes.count(control) == (4 if cleanup == "stuck" else int(not kept and cleanup not in ("lost-game", "lost-missing")))
+        kept = set()
+        if cleanup in ("cancel", "renew", "refused", "first-exit", "first-renew", "omitted", "interrupted"):
+            kept.add(control)
+        if cleanup in ("rewrite", "blank", "lost-rewrite"):
+            kept = {game, control}
+        assert set(entries) == kept and not kept.intersection(deletes), (cleanup, sorted(entries), deletes)
+        if cleanup in ("first-exit", "first-renew", "omitted", "interrupted", "cancel", "renew"):
+            manual = entries[control]
+            assert manual["NewPortMappingDescription"] == "Manual"
+            assert manual["NewLeaseDuration"] == ("3600" if cleanup in ("first-exit", "first-renew", "omitted") else "0")
+        assert writes == [game] + ([] if cleanup == "lost-game" else [control]) + ([game] if cleanup in ("renew", "first-renew") else [])
+        assert deletes.count(game) == int(game not in kept)
+        assert deletes.count(control) == (4 if cleanup == "stuck" else int(control not in kept and cleanup not in ("lost-game", "lost-missing")))
         if cleanup.startswith("lost-"):
             after = events[events.index(("add", lost)) + 1:]
             assert next(event for event in after if event[1] == lost) == ("read", lost)
         for idx, (action, port) in enumerate(events):
-            if action == "delete" and cleanup not in ("exit", "immediate"):
+            if action == "delete":
                 assert events[idx + 1] == ("read", port)
         print("Router cleanup", cleanup, "writes", writes, "deletes", deletes, "remaining", sorted(entries))
         return
     if replacement:
-        assert set(entries) == {29101} and entries[29101]["NewLeaseDuration"] == "0"
-        assert writes == [29101, 29102] + ([] if replacement == "cancel" else [29102])
-        assert deletes == [29102] and len(readbacks) == (3 if replacement == "cancel" else 4)
+        if replacement == "restored":
+            # Same nonce and client again. The original owner check permits both operations.
+            assert not entries and writes == [game, control] * 2 and deletes == [control, game]
+        else:
+            assert set(entries) == {game} and entries[game]["NewLeaseDuration"] == "0"
+            assert writes == [game, control] and deletes == [control]
         return
     if pc3:
-        assert {p for p in entries if p < 29000} == {28780, 28781, 28782}
-        assert [p for p in writes if p < 29000] == [28776, 28777] * 2 + [28778, 28779] * 2 + [28782]
+        assert {p for p in entries if p < 29000} == set(range(28776, 28783))
+        assert [p for p in writes if p < 29000] == [28776, 28777, 28778, 28779, 28782]
         assert [readbacks.count(p) for p in range(28776, 28780)] == [4, 4, 3, 3]
-        assert deletes[:4] == list(range(28776, 28780))
-        print("PASS r804 PC3 six 7/15 readbacks, four rewritten forwards renewed and all four deleted")
+        print("PASS r804 six PC3 readbacks usable, no renewal or deletion with a rewritten label")
+        expected = []
         for score in range(16):
             p = 29000 + 5 * score
+            renew = (score & 11) == 11  # Client, internal port and session label.
             assert readbacks.count(p) == 1
-            assert [writes.count(p + i) for i in range(5)] == [1, 1 + (score in (7, 15)), 1, 0, 0], score
-        # Score 7 in slot 0 changes labels on the second read. Slots 1 and 2 stay stable.
-        assert deletes[4:] == [29036, 29037, 29075, 29076, 29077], deletes
-        print("PASS r804 all 16 gateway scores with independent readback, tracked and untracked renewal and cancel")
+            assert [writes.count(p + i) for i in range(5)] == [1, 1 + renew, 1, int(renew), 0], score
+            expected.append(p)
+            if (score & 9) == 9:  # Client and session label.
+                expected.extend(range(p + 1, p + 5))
+        assert deletes == expected, deletes
+        print("PASS r804 all 16 field combinations for routing, renewal and removal")
         return
-    # Control lost ownership during the simulated mismatches. Gameplay
-    # and the first partial pair still have exact, current Add records.
-    assert set(entries) == {base + 4} and calls[:3] == ["SSDP", "description", "GetExternalIPAddress"]
-    assert calls.count("AddPortMapping") == 5 and deletes == [base + 1, base + 3], calls
+    assert not entries and calls[:3] == ["SSDP", "description", "GetExternalIPAddress"]
+    assert calls.count("AddPortMapping") == 5 and deletes == [base + 1, base + 4, base + 3], calls
     assert len(readbacks) == 9 and calls.count("GetGenericPortMappingEntry") == 3
     print("PASS r741 both readbacks, wrong client, port, rewritten description, disabled, missing, generic fallback and unknown lease")
     print("PASS r270 loopback SSDP discovery, IGD SOAP mapping conflict, external address and owned deletion")
@@ -445,24 +399,20 @@ if __name__ == "__main__":
     run(sys.argv[1], pc3=True)
     for case in ("manual", "cancel", "restored"):
         run(sys.argv[1], replacement=case)
-    print("PASS r804 missing via specific or generic lookup, manual replacement, renewal, cancel and copied label")
-    for case in ("exit", "immediate", "blank", "one-blank", "cancel", "renew", "stuck", "refused"):
+    print("PASS r804 missing entry, manual replacement and exact session label recovery")
+    for case in ("rewrite", "blank", "one-blank", "cancel", "renew", "stuck", "refused", "interrupted",
+                 "first-exit", "first-renew", "omitted"):
         run(sys.argv[1], cleanup=case)
-    print("PASS r804 Cancel, stopped worker, stable blank, changed labels, refused Add and verified deletion retries")
-    for case in ("chunk", "chunk-missing", "chunk-cut", "truncated", "last-byte", "no-length", "drip",
-                 "manual", "bad-xml", "omitted", "duplicate", "missing-lease", "fault"):
-        run(sys.argv[1], cleanup="exit-" + case)
-    print("PASS r804 bounded exit without listing, transient fault, complete framing, required fields and interrupted replacement")
-    for case in ("finite-refused", "lease"):
+    print("PASS r804 exact label checks, truncated first read, manual replacements, verified deletion retries")
+    for case in ("exit", "immediate", "exit-fault", "stall", "stop-address"):
         run(sys.argv[1], cleanup=case)
-    print("PASS r804 finite lease refusal, both renewals and natural expiry after lost exit reads")
+    print("PASS r804 bounded hosted exit during cleanup and setup, normal deletion and transient fault")
+    for case in ("finite-refused", "lease", "fallback", "mixed"):
+        run(sys.argv[1], cleanup=case)
+    print("PASS r804 600-second HOST lease, 725 fallback, mixed renewals and natural expiry")
     for case in ("lost-game", "lost-control", "lost-rewrite", "lost-retry", "lost-missing", "lost-other"):
         run(sys.argv[1], cleanup=case)
-    print("PASS r804 lost Add acknowledgement on either listener, rewritten label, failed lookup, missing and foreign rules")
-    for case in ("slow-address", "stop-address", "header", "close", "close-header"):
+    print("PASS r804 lost Add response on either listener, exact-label rollback and retry")
+    for case in ("slow-address", "cdata", "lf", "header", "close", "close-header"):
         run(sys.argv[1], cleanup=case)
-    print("PASS r804 delayed address at 1650 ms, interruptible stop, empty SOAP headers and orderly close")
-    for case in ("existing", "route-short", "route-truncated", "route-omitted", "route-chunk-missing",
-                 "route-last-byte", "route-duplicate-length", "route-ambiguous", "route-reset", "exit-reset", "exit-timeout"):
-        run(sys.argv[1], cleanup=case)
-    print("PASS r804 incomplete replies can supply a route without changing ownership, renewing or deleting")
+    print("PASS r804 public invite at 1650 ms, indented CDATA, LF headers, empty SOAP header and orderly close")

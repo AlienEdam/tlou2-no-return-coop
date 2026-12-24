@@ -8,7 +8,7 @@
 #include <mutex>
 
 namespace native_join::internet {
-static void ServeHost(std::stop_token stop,std::uint16_t base,bool enabled,auto pause){
+static void ServeHost(std::stop_token stop,std::uint16_t base,bool enabled,auto pause,const std::atomic<std::uint64_t>* cleanupDeadline){
     while(!stop.stop_requested()){
         const auto ticket=setup::requested.load();
         if(!ticket){pause();continue;}
@@ -26,7 +26,7 @@ static void ServeHost(std::stop_token stop,std::uint16_t base,bool enabled,auto 
         if(stop.stop_requested()||setup::requested!=ticket)continue;
         setup::gateway.store(std::make_shared<const setup::GatewayResult>(
             setup::GatewayResult{ticket,route.address,{}}));
-        Gateway router(stop,route);
+        Gateway router(stop,route,cleanupDeadline);
         Mapping mapping(router,base,enabled&&route.address!=0,true);
         setup::Tick recheck{},readback{};
         while(!stop.stop_requested()&&setup::requested==ticket){
@@ -69,14 +69,16 @@ static void ServeHost(std::stop_token stop,std::uint16_t base,bool enabled,auto 
     }
 }
 void Serve(std::stop_token stop,std::uint16_t base,bool enabled,const std::atomic<bool>& hostBoard,
-           const std::atomic<bool>& canHost) {
+           const std::atomic<bool>& canHost,const std::atomic<std::uint64_t>* cleanupDeadline) {
     try {
         networkActivity.Begin();
+        if(!leaseFile.empty()&&GetFileAttributesW(leaseFile.c_str())!=INVALID_FILE_ATTRIBUTES)
+            Gateway(stop,MainRoute(),cleanupDeadline).Discover(0);
         std::mutex mutex;
         std::condition_variable_any wake;
         std::unique_lock lock(mutex);
         auto pause=[&]{wake.wait_for(lock,stop,std::chrono::milliseconds(100),[]{return false;});};
-        if(setup::enabled){ServeHost(stop,base,enabled,pause);return;}
+        if(setup::enabled){ServeHost(stop,base,enabled,pause,cleanupDeadline);return;}
         Gateway router(stop);
         router.Lan(); // INVITE is available before the board opens or mapping finishes.
         Mapping mapping(router,base,enabled);

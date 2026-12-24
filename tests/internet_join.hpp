@@ -34,10 +34,8 @@ struct Router {
         ports[ext]=internal;return ij::AddResult::Ok;
     }
     bool Remove(unsigned ext){Require(ports.at(ext)!=1,"foreign port removed");ports.erase(ext);++deletes;return true;}
-    bool ClearPorts(unsigned base,bool){
-        for(auto p:{base+1,base+2})Remove(p);
-        return true;
-    }
+    bool Remember(unsigned){return true;}
+    void Forget(){}
     void Close(){}
 };
 inline void States(){

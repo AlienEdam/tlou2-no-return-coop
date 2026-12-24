@@ -97,11 +97,23 @@ struct Completion {
     static void Reported(){if(reported)SetEvent(reported);}
     ~Completion(){Reported();if(drained)SetEvent(drained);}
 };
-// Opt-in hosting finishes gateway cleanup before signalling completion.
+// A blocking router call can outlive the exit wait. Signal completion before the
+// jthread joins in that case. The worker stays owned and cannot start another cleanup call.
 struct Workers {
+    static constexpr DWORD GatewayGraceMs=1250;
+    std::atomic<std::uint64_t> gatewayDeadline{};
     std::jthread lobby,resolver,gateway;
     Completion complete;
-    ~Workers(){if(Hosted()&&gateway.joinable()){gateway.request_stop();gateway.join();}}
+    void StopGateway(){
+        if(!gatewayDeadline.load())gatewayDeadline.store(GetTickCount64()+GatewayGraceMs);
+        gateway.request_stop();
+    }
+    ~Workers(){
+        if(!Hosted()||!gateway.joinable())return;
+        StopGateway();
+        const auto end=gatewayDeadline.load(),now=GetTickCount64();
+        if(now<end)WaitForSingleObject(gateway.native_handle(),static_cast<DWORD>(end-now));
+    }
     bool Stopping(bool windowEnded)const{return requested.load(std::memory_order_acquire)||windowEnded;}
 };
 }
