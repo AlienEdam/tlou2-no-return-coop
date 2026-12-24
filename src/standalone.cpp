@@ -1011,6 +1011,24 @@ void ReleaseAssault(const assault_director::Release& item,void* context){
     assault_waves::journal.Add(room,{assault_waves::Kind::Release},now);
 }
 #include "wave_test_events.inl"
+// Travel can still be draining the hideout partner when setup runs. Verify
+// the actual encounter task and the issued board start independently of it.
+boss_setup::Decision BossEntry(std::uint64_t route,std::uint64_t mode,std::uint64_t now){
+    const auto place=actors::CurrentPlace(nj::Scene::Encounter);
+    const auto link=enemies::channel.Raw();
+    std::uint64_t attempt{};
+    bool active{};
+    {
+        std::lock_guard guard(nj::shared.mutex);
+        const auto& seat=nj::shared;
+        attempt=seat.flow.Attempt();
+        active=seat.flow.Paired()&&seat.actorAllowed&&!seat.leavePending&&!seat.resetPending&&
+            seat.local.readyStart==place.start;
+    }
+    const boss_setup::Key key{link.hostBoot,link.joinBoot,place.start,attempt,place.sub};
+    return boss_setup::entry.Resolve({key,place.node,route?route:place.sub,mode,now,
+        active&&link.run==place.start&&!nj::practiceProfile&&encounter_scaling::CanApplyRules()});
+}
 #include "encounter_scaling_events.inl"
 #include "coop_time_events.inl"
 std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context){
@@ -1115,8 +1133,8 @@ std::uint64_t* __fastcall Broadcast(std::uint64_t* out,std::uint64_t count,const
             if(count==1&&symbol==encounter_buddy::Ready){
                 // The initial action can precede our first regular manager callback.
                 const auto place=actors::CurrentPlace(nj::Scene::Encounter);
-                if(!nj::practiceProfile&&encounter_buddy::definition&&boss_infected::SupportedRoom(place.node,place.sub)){
-                    for(const auto name:boss_rooms::Find(place.sub)->owners)if(name)
+                if(!nj::practiceProfile&&encounter_buddy::definition&&place.node==boss_rooms::Boss&&boss_setup::HealthRoom(place.sub)){
+                    for(const auto name:boss_setup::Managers(place.sub))if(name)
                         if(const auto schema=encounter_buddy::definition(name,nullptr))
                             assault_director::script::scaling_vm::EnsureRules(schema,name);
                 }

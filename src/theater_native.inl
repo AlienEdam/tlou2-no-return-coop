@@ -13,7 +13,9 @@ inline bool TheaterCurrent(const nr_enemy::Link& link,std::uint64_t scope,std::u
         attempt=seat.flow.Attempt();
     }
     const auto a=boss_setup::departure.Read(link.run,attempt,boss_infected::Theater);
-    return a.Matches(a.key,now)&&a.count>1&&a.key.host==link.hostBoot&&a.key.guest==link.joinBoot&&
+    const auto choice=boss_setup::entry.Current(a.key);
+    return a.Matches(a.key,now)&&choice.agreed&&choice.count==a.count&&choice.health==a.health&&
+           a.count>1&&a.key.host==link.hostBoot&&a.key.guest==link.joinBoot&&
            encounter_outcome::journal.OpenForBirths(link.run,boss_infected::Theater,attempt);
 }
 inline unsigned TheaterFree(std::uint64_t scope){
@@ -34,14 +36,25 @@ inline theater::Proof TheaterProof(const nr_enemy::Link& link,std::uint64_t scop
     p.current=TheaterCurrent(link,scope,now);
     return p;
 }
-inline std::uint64_t TheaterEvent(std::span<const std::uint64_t> a,std::uint64_t now){
+inline std::uint64_t TheaterEvent(std::span<const std::uint64_t> a,std::uint64_t now,native_join::Place place){
     const auto scope=scopeVersion.load();const auto link=channel.Raw();
     if(a[0]==theater::Open){
-        if(a.size()!=2||a[1]<1||a[1]>2||!TheaterCurrent(link,scope,now))return 0;
-        return theater::arrivals.With([&](const auto& s){
-            return s.scope==scope&&s.Ready(now)&&s.host==link.host&&
-                s.room==theater::Room{link.hostBoot,link.joinBoot,link.run,link.encounter}?scope:0;
-        });
+        if(a.size()!=2||a[1]<1||a[1]>2)return 0;
+        std::uint64_t attempt{};
+        bool active{};
+        {
+            std::lock_guard guard(native_join::shared.mutex);
+            const auto& seat=native_join::shared;
+            attempt=seat.flow.Attempt();
+            active=seat.flow.Paired()&&seat.actorAllowed&&!seat.resetPending&&!seat.leavePending&&
+                   seat.local.readyStart==place.start;
+        }
+        const boss_setup::Key key{link.hostBoot,link.joinBoot,place.start,attempt,place.sub};
+        const auto choice=place.node==boss_rooms::Boss?boss_setup::entry.Current(key):boss_setup::Choice{};
+        const bool closed=!active||native_join::practiceProfile||!theater::installed||
+            encounter_outcome::journal.Births(key.start,key.sub,attempt)==encounter_outcome::Journal::BirthWindow::Closed;
+        return theater::arrivals.Open(key,{link.hostBoot,link.joinBoot,link.run,link.encounter},
+            scope,link.host,a[1],now,choice,!closed&&TheaterCurrent(link,scope,now),closed);
     }
     if(a.size()!=(a[0]==theater::Before?6u:7u)||a[2]>2||a[3]>=3||a[5]>theater::MaxRows)
         return a[0]==theater::Before&&a.size()>=6&&!a[5]?1:0;

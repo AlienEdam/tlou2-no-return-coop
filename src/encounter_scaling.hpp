@@ -1,5 +1,6 @@
 #pragma once
 #include "wave_spawns.hpp"
+#include "boss_entry.hpp"
 #include "arcade_arrivals.hpp"
 #include "lib/run-join/encounter-start/start_core.hpp"
 #include <charconv>
@@ -129,6 +130,15 @@ inline bool huntedWasScaled{};
 struct Fight {
     unsigned factor{};
     std::array<unsigned,2> scaledMaximum{};
+    boss_setup::Key owner{};
+    unsigned ForRoom(const boss_setup::Decision& decision){
+        if(!decision.matched)return 1;
+        if(decision.rules.key!=owner){
+            *this={};
+            owner=decision.rules.key;
+        }
+        return Factor(true,decision.rules.health);
+    }
     unsigned Factor(bool boss,unsigned setting){
         if(!boss)return 1;
         if(!factor)factor=setting;
@@ -290,6 +300,6 @@ inline void Json(std::ostream& out,Id now,Id activeHostScope=0){
             <<",\"baseCap\":"<<a.base<<",\"liveCount\":"<<a.live<<",\"factor\":"<<a.factor
             <<",\"effectiveCap\":"<<a.effective<<",\"usedExtraCapacity\":"<<(a.Extra()?"true":"false")<<'}';
      }out<<']';}
-    CensusJson(out,activeHostScope);hunted.Json(out);history.Json(out);theater::arrivals.Json(out);arcade::arrivals.Json(out);out<<'}';
+    CensusJson(out,activeHostScope);hunted.Json(out);history.Json(out);boss_setup::entry.Json(out);theater::arrivals.Json(out);arcade::arrivals.Json(out);out<<'}';
 }
 }

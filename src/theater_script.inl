@@ -23,7 +23,13 @@ inline bool Arrivals(Code c,unsigned phase,const std::vector<Id>& words){
     if(!phase||phase>2||words.size()!=186||c.body.size()!=10||c.pool.size()!=4||
        c.pool[0]!=TheaterProducer||c.body[8]!=Ins(27,0,0,1))return false;
     const auto start=c.Redirect(7);
-    c.Op(U16,20,phase);c.Event(theater::Open,21,{20});
+    c.Op(U16,20,phase);
+    const auto open=c.Pc();
+    c.Event(theater::Open,21,{20});
+    c.Sym(26,theater::Pending);c.Op(Equal,26,21,26);
+    const auto decided=c.JumpTo(IfNot,26);
+    c.Call(Sid("wait-one-frame"),46,{});c.JumpTo(Branch,0,open);
+    c.Here(decided);
     const auto privateLoop=c.JumpTo(If,21);
     c.Resume(7,start); // original get-symbol result still in r1
     c.Here(privateLoop);

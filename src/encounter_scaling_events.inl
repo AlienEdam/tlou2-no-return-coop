@@ -74,24 +74,17 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
         *out=enemies::ArcadeEvent(a,now,context);return true;
     }
     if(cmd==theater::Open||cmd==theater::Before||cmd==theater::Append){
-        *out=enemies::TheaterEvent(a,now);return true;
+        *out=enemies::TheaterEvent(a,now,cmd==theater::Open?actors::CurrentPlace(nj::Scene::Encounter):nj::Place{});return true;
     }
     if(cmd==boss_setup::Setup||cmd==boss_setup::Readback){
         if(a.size()!=7){*out=cmd==boss_setup::Setup;return true;}
-        const auto place=actors::CurrentPlace(nj::Scene::Encounter);
-        std::uint64_t attempt{};bool active{};
-        {
-            std::lock_guard guard(nj::shared.mutex);
-            attempt=nj::shared.flow.Attempt();
-            active=nj::shared.flow.Paired()&&!nj::shared.leavePending&&!nj::shared.resetPending;
-        }
-        const auto agreement=boss_setup::departure.Read(place.start,attempt,place.sub);
+        if(cmd==boss_setup::Setup&&a[2]==4)es::ObserveMode(enemies::scopeVersion.load(),4);
+        const auto decision=BossEntry(a[1],cmd==boss_setup::Setup?a[2]:4,now);
+        const auto& agreement=decision.rules;
         if(cmd==boss_setup::Setup){
-            if(a[2]==4)es::ObserveMode(enemies::scopeVersion.load(),4);
             boss_setup::Sample sample{agreement.key,now,a[1],a[2],a[3],a[4],a[5]};
             sample.alive=a[6]!=0;
-            *out=es::history.Setup(sample,agreement,active&&!nj::practiceProfile&&!actors::departing&&
-                boss_infected::SupportedRoom(place.node,place.sub)&&es::CanApplyRules());
+            *out=es::history.Setup(sample,agreement,decision.matched);
         }else es::history.Readback(agreement.key,a[1],a[2],a[3],a[4],es::Float(a[5]),es::Float(a[6]),now);
         return true;
     }
@@ -164,16 +157,18 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
         es::history.Consume(es::Consumer::Clock,s.rate,double(a[2]),double(*out),now);return true;
     }
     if(cmd==es::Boss||cmd==es::Secondary||cmd==es::ResetBoss){
+        const auto decision=cmd==es::ResetBoss?boss_setup::Decision{}:
+            BossEntry(0,cmd==es::Boss&&a.size()==2?a[1]:4,now);
         std::lock_guard g(es::bossLock);
         if(cmd==es::ResetBoss&&a.size()==1){
             es::fight={};es::history.ResetSetup();
             std::lock_guard clockGuard(es::clockLock);es::clock={};es::huntedWasScaled=false;
         }
         if(cmd==es::Boss&&a.size()==2){
-            *out=es::fight.Factor(a[1]==4,s.boss);
+            *out=es::fight.ForRoom(decision);
             if(a[1]==4)es::history.Consume(es::Consumer::Boss,double(*out),1,double(*out),now);
         }
-        if(cmd==es::Secondary&&a.size()==4&&a[1]<2)
+        if(cmd==es::Secondary&&a.size()==4&&a[1]<2&&decision.matched&&decision.rules.key==es::fight.owner)
             *out=es::fight.Secondary(static_cast<unsigned>(a[1]),es::Float(a[2]),es::Float(a[3]));
         return true;
     }

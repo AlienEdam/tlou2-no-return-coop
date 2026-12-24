@@ -59,6 +59,19 @@ public:
     }
     Id Expiry(Id now)const{return pair_&&agreedAt_&&now>=agreedAt_&&now-agreedAt_<LeaseMs?agreedAt_+LeaseMs:0;}
     Settings Current(Id now)const{return Expiry(now)?chosen_:Settings{};}
+    // Leave ordinary starts alone. The network pump keeps processing ECM1
+    // while the selected boss waits, without sleeping on the script thread.
+    bool BossStart(Id sub,bool supported,Id posted,Id now,Id& word)const{
+        word=0;
+        if(!boss_setup::HealthRoom(sub))return true;
+        const bool agreed=supported&&pair_.localHost&&Expiry(now);
+        if(!agreed&&posted&&(now<posted||now-posted<1000))return false;
+        if(supported){
+            const auto s=agreed?chosen_:Settings{};
+            word=boss_setup::Choice{sub,s.boss,s.assault,agreed}.Encode();
+        }
+        return true;
+    }
     bool HoldoutGoalAgreed(Id now)const{return Expiry(now)&&peerHoldoutGoal_;}
     static constexpr unsigned Bytes=48;
     static constexpr std::uint32_t Magic=0x314d4345; // ECM1

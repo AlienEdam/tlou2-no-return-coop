@@ -1,6 +1,7 @@
 #pragma once
 #include "../src/encounter_scaling_channel.hpp"
 #include "../src/assault_director_script.hpp"
+#include "boss_entry.hpp"
 
 namespace encounter_scaling_tests {
 namespace es=standalone::encounter_scaling;
@@ -59,6 +60,7 @@ inline void BossSetup(){
     std::cout<<"PASS r782 Theater and captain health, early setup, wounded pair, one write, independent controls and "<<checks<<" refusals\n";
 }
 inline void Units(){
+    boss_entry_tests::Run();
     BossSetup();
     const auto chosen=Parse("\xef\xbb\xbf[encounters]\r\ncaptureenemies=8 ; guards\r\nAssaultEnemiesPerWave=3\n"
         "HuntedSpawnRate=1.5 # reinforcements\nBossHealth=1\n[Else]\nHuntedActiveEnemyCap=8\n");

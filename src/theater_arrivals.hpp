@@ -1,5 +1,5 @@
 #pragma once
-#include "boss_setup.hpp"
+#include "boss_entry.hpp"
 #include <algorithm>
 #include <cstring>
 #include <span>
@@ -10,6 +10,7 @@ using boss_infected::Id;
 using boss_infected::ScriptId;
 using encounter_start::Sid;
 constexpr Id Open=Sid("nr-theater-open"),Before=Sid("nr-theater-before"),Append=Sid("nr-theater-append");
+constexpr Id Pending=Sid("nr-theater-pending");
 constexpr Id Sources[]{boss_rooms::theater[1].source,boss_rooms::theater[2].source,boss_rooms::theater[3].source};
 constexpr unsigned Source(Id s){for(unsigned i=0;i<3;++i)if(Sources[i]==s)return i;return 3;}
 constexpr Id Types[]{Sid("infected-runner"),Sid("infected-stalker"),Sid("infected-clicker")};
@@ -120,7 +121,10 @@ template<class Signer> bool Decode(const Signer& signer,std::span<const std::uin
     result=u;return true;
 }
 struct State {
-    Room room{};Id scope{},lastSent{},serial{},seen{},peerAt{},until{};
+    Room room{};Id scope{},lastSent{},serial{},seen{},peerAt{},until{},attempt{};
+    Id firstPeer{},firstAccepted{},firstMember{};
+    const char* firstReply{"none"};
+    Request member{};
     bool host{},closed{};
     unsigned factor{},successes{},extras{},reserved{},capped{},refused{},timeouts{};
     Plan committed{},local{};
@@ -146,6 +150,7 @@ struct State {
     Choice Prepare(Id token,Request r,Proof p,Id now){
         const auto fallback=r.copy?Skip:Construct;
         if(!r.Valid()||!token||token!=scope)return fallback;
+        if(!firstMember){firstMember=now;member=r;}
         const auto i=Source(r.source);
         if(quarantined[i])return fallback;
         auto& waiting=waitAt[r.phase-1];
@@ -212,12 +217,59 @@ struct State {
 class Channel {
     mutable std::mutex lock_;
     State state_{};
+    struct Opening {
+        boss_setup::Key key{};
+        Id first{},phase{},scope{},peerAt{},at{};
+        bool match{};
+        const char* firstDecision{"none"};
+        const char* decision{"none"};
+        bool stock{},started{};
+    };
+    Opening opening_{};
 public:
-    void Link(Room room,Id scope,bool host,unsigned factor,Id until,bool closed){
+    // Never turn a slow first handshake into a permanent closure. Only
+    // already agreed, active 2x+ attempts can yield a frame here.
+    Id Open(boss_setup::Key key,Room room,Id scope,bool host,Id phase,Id now,
+            boss_setup::Choice choice,bool current,bool closed){
+        std::lock_guard guard(lock_);
+        auto& o=opening_;
+        const auto& s=state_;
+        const bool match=key&&key.sub==boss_infected::Theater&&choice.sub==key.sub&&
+            key.host==room.host&&key.guest==room.guest&&key.start==room.run;
+        const bool bound=room&&scope&&s.scope==scope&&s.room==room&&s.host==host&&s.attempt==key.attempt;
+        const bool first=!o.first||o.key!=key;
+        if(first)o={key,now,phase,scope,bound?s.peerAt:0,now,match};
+        const auto finish=[&](const char* reason,Id result){
+            if(first)o.firstDecision=reason;
+            o.at=now;o.decision=reason;return result;
+        };
+        if(o.stock)return 0;
+        if(!match)return finish("room mismatch",0);
+        if(!choice.agreed||choice.count<=1)return finish("stock",0);
+        if(closed||(bound&&s.closed))return finish("closed",0);
+        const bool wait=phase==o.phase&&now>=o.first&&now-o.first<600;
+        if((o.started||wait)&&bound&&current&&s.factor==choice.count&&s.Ready(now)){
+            o.started=true;
+            return finish("peer agreed",scope);
+        }
+        if(!wait||o.started){
+            o.stock=true;
+            return finish("stock after missed agreement",0);
+        }
+        return finish(!bound||!current?"waiting for room":"waiting for peer",Pending);
+    }
+    void Link(Room room,Id scope,bool host,unsigned factor,Id until,bool closed,Id attempt=0){
         std::lock_guard guard(lock_);auto& s=state_;
         if(!room||!scope){s.until=0;return;}
-        if(s.room!=room||s.scope!=scope||s.host!=host){
-            s={};s.room=room;s.scope=scope;s.host=host;s.factor=factor;
+        const boss_setup::Key key{room.host,room.guest,room.run,attempt,boss_infected::Theater};
+        if(opening_.key!=key)opening_={};
+        // A transient reconnect cannot restart the same producer at ordinal zero.
+        if(s.room==room&&s.host==host&&s.attempt==attempt&&s.scope!=scope&&
+           (s.closed||opening_.started||s.recorded)){
+            s.closed=true;s.until=0;return;
+        }
+        if(s.room!=room||s.scope!=scope||s.host!=host||s.attempt!=attempt){
+            s={};s.room=room;s.scope=scope;s.host=host;s.factor=factor;s.attempt=attempt;
         }
         if(closed||s.factor!=factor)s.closed=true;
         s.until=until;
@@ -234,12 +286,32 @@ public:
     }
     template<class Signer> bool Receive(const Signer& signer,std::span<const std::uint8_t> bytes,Id now){
         if(!Marker(bytes))return false;
-        Update u{};if(Decode(signer,bytes,u)){std::lock_guard guard(lock_);state_.Receive(u,now);}
+        Update u{};
+        const bool valid=Decode(signer,bytes,u);
+        std::lock_guard guard(lock_);
+        auto& s=state_;
+        const bool accepted=valid&&s.Receive(u,now);
+        if(!s.firstPeer){
+            s.firstPeer=now;
+            s.firstReply=!valid?"invalid packet":u.room!=s.room?"room mismatch":u.host==s.host?"wrong seat":
+                u.factor!=s.factor?"factor mismatch":!s.Agreed(now)?"not open":accepted?"accepted":"stale or divergent plan";
+        }
+        if(accepted&&!s.firstAccepted)s.firstAccepted=now;
         return true;
     }
     void Json(std::ostream& out)const{
-        State s;{std::lock_guard guard(lock_);s=state_;}
+        State s;Opening o;
+        {std::lock_guard guard(lock_);s=state_;o=opening_;}
         out<<",\"theaterArrivals\":{\"scope\":"<<s.scope<<",\"factor\":"<<s.factor<<",\"peerTick\":"<<s.peerAt
+           <<",\"attempt\":"<<s.attempt<<",\"closed\":"<<s.closed<<",\"sent\":"<<s.serial
+           <<",\"firstPeerTick\":"<<s.firstPeer<<",\"firstPeerDecision\":\""<<s.firstReply
+           <<"\",\"firstAccepted\":"<<s.firstAccepted<<",\"firstRequest\":";
+        if(!o.first)out<<"null";
+        else out<<"{\"tick\":"<<o.first<<",\"phase\":"<<o.phase<<",\"scope\":"<<o.scope
+                <<",\"start\":"<<o.key.start<<",\"attempt\":"<<o.key.attempt<<",\"roomMatch\":"<<o.match
+                <<",\"peerTick\":"<<o.peerAt<<",\"decision\":\""<<o.firstDecision<<"\",\"lastTick\":"<<o.at
+                <<",\"lastDecision\":\""<<o.decision<<"\"}";
+        out<<",\"firstMemberTick\":"<<s.firstMember<<",\"firstSource\":"<<s.member.source
            <<",\"originals\":"<<s.successes<<",\"extras\":"<<s.extras<<",\"caps\":"<<s.capped
            <<",\"refused\":"<<s.refused<<",\"timeouts\":"<<s.timeouts<<",\"rows\":[";
         for(unsigned i=0;i<s.recorded;++i){

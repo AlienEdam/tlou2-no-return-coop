@@ -289,7 +289,7 @@ inline void Theater(){
         th::State s;s.scope=host?86:25;s.room=room;s.host=host;s.factor=factor;
         s.until=ticks[5]+10000;s.peerAt=ticks[0];return s;
     };
-    for(unsigned factor:{1u,2u,3u,8u}){
+    for(unsigned factor=1;factor<=8;++factor){
         auto h=start(true,factor),g=start(false,factor);
         auto guest=std::make_unique<Book>();boss_infected_tests::Start(*guest);
         unsigned n[3]{},rows{},lost{};

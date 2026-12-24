@@ -5,6 +5,9 @@ struct BoardReader {
     world_import::Target target{};
     std::string canonical;
     Digest digest{};
+    // Keep this alongside the last good digest. A partial read may already
+    // have overwritten target when the cache retains the previous board.
+    std::array<std::uint64_t,boundary_graph::MaxRoute> bossMaps{};
     BoardState Inspect(const LiveRun& run) {
         BoardState state{};run_settings::Board board;
         if(boss_test::requested&&joinRole==Role::Host&&boss_test::journal.Blocked(run.structure))return state;
@@ -13,6 +16,12 @@ struct BoardReader {
         if(board.capture==boundary_graph::Error::None&&board.portable&&DigestFromHex(board.sha256,state.digest)) {
             state.known=true;state.encounters=board.encounters;
             canonical=std::move(board.text);digest=state.digest;
+            bossMaps={};
+            for(unsigned i=0;i<target.count;++i){
+                const auto& v=target.encounters[i].values;
+                if(v[boss_test::Mode]==4&&v[boss_test::Task]==boss_rooms::Boss)
+                    bossMaps[i]=v[boss_test::Subtask];
+            }
         }
         return state;
     }
@@ -277,7 +286,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     PairedRunAddress scorePeer{};
     std::unique_ptr<Session> session;
     PairedRunAddress peer{};
-    std::uint32_t epoch{},seenStart{};
+    std::uint32_t epoch{},seenStart{},boundStart{};
+    std::uint64_t boundAttempt{};
     std::uint64_t lastReport{},offerAt{},offerId{},receivedId{};
     unsigned reportedStart{};
     Role role=Role::Host;
@@ -513,6 +523,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             r21_combat_coordinator::admission.Clear();
             epoch=view.epoch;role=nextRole;joinRole=role;signer.reset();peer={};
             scaling.NewAttempt();encounter_scaling::effective.Set({},0);
+            boundStart=0;boundAttempt=0;boss_setup::entry.Publish({},0,now);
             boss_setup::departure.Publish({});arcade::arrivals.Link();theater::arrivals.Link({},0,false,1,0,true);
             guest_combat::Clear();enemies::Clear();enemies::Configure(role==Role::Host);
             received.reset();activeRules.store({});offer.reset();offerKey={};offerAt=offerId=receivedId=0;
@@ -553,7 +564,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             nj::Place place;nj::Scene scene;
             {std::lock_guard lock(nj::shared.mutex);place=nj::shared.local.place;scene=nj::shared.local.scene;
              attempt=nj::shared.flow.Attempt();leavingBoss=nj::shared.leavePending||nj::shared.resetPending;}
-            if(scene==nj::Scene::Encounter&&place.start==session->CurrentSeq()&&boss_infected::SupportedRoom(place.node,place.sub))
+            if(scene==nj::Scene::Encounter&&place.start==session->CurrentSeq()&&
+               place.node==boss_rooms::Boss&&boss_setup::HealthRoom(place.sub))
                 bossMap=place.sub;
             const bool host=role==Role::Host;
             leaveRoom=scene==nj::Scene::Menu||scene==nj::Scene::Hub||scene==nj::Scene::Loading||nj::practiceProfile;
@@ -598,8 +610,14 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             const auto posted=hooks.posted.count.load();
             if(role==Role::Host&&posted!=seenStart) {
                 std::lock_guard lock(postedMutex);
-                seenStart=posted;
-                session->BeginStart(hooks.posted.index.load(),hooks.posted.reroute.load(),postedBoard,hooks.posted.tick.load());
+                const auto index=hooks.posted.index.load();
+                const auto tick=hooks.posted.tick.load();
+                const auto selected=reader->digest==postedBoard.digest&&index<reader->bossMaps.size()?reader->bossMaps[index]:0;
+                std::uint64_t word{};
+                if(scaling.BossStart(selected,session->SupportsBossStart(),tick,now,word)){
+                    seenStart=posted;
+                    session->BeginStart(index,hooks.posted.reroute.load(),postedBoard,tick,word);
+                }
             }
             auto send=[&](std::span<const std::uint8_t> data){return udp.Send(peer,data);};
             auto rules=[&](const HostRules& r){
@@ -646,16 +664,27 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             const auto link=enemies::channel.Raw();
             const auto settings=scaling.Current(now);
             const auto expiry=scaling.Expiry(now);
+            // Arm the guest even before Following() becomes true. The script
+            // can enter synchronously while issuing that signed start.
+            if(boundStart!=session->CurrentSeq()){
+                boundStart=session->CurrentSeq();boundAttempt=attempt;
+            }
+            const boss_setup::Key boardKey{link.hostBoot,link.joinBoot,boundStart,boundAttempt,bossMap};
+            boss_setup::entry.Publish(boardKey,session->BossSettings(),now);
             const bool bossSession=session->Following()&&!nj::practiceProfile&&!leavingBoss&&run.live;
             boss_setup::departure.Publish({{link.hostBoot,link.joinBoot,bossSession?session->CurrentSeq():0u,attempt,bossMap},
                                             expiry,settings.boss,settings.assault,false});
-            if(bossSession&&boss_rooms::Uses(bossMap,boss_rooms::Arrivals::Repeat)&&link.Fresh(now)&&theater::installed&&expiry&&settings.assault>1){
-                const bool closing=actors::departing||!encounter_outcome::journal.OpenForBirths(link.run,bossMap,attempt);
-                if(!closing||encounter_outcome::journal.ScoreToken(link.run)){
-                    theater::arrivals.Link({link.hostBoot,link.joinBoot,link.run,link.encounter},enemies::scopeVersion.load(),
-                                           link.host,settings.assault,expiry,closing);
-                    theater::arrivals.SendDue(*signer,now,send);
-                }
+            const auto choice=boss_setup::entry.Current(boardKey);
+            if(bossSession&&bossMap==boss_rooms::Theater&&choice.sub==bossMap&&attempt==boundAttempt&&
+               link.Fresh(now)&&theater::installed){
+                // A pending entry or a suspended journal is not an end event.
+                // Only a current, matching live lease may authorize repeats.
+                using Window=encounter_outcome::Journal::BirthWindow;
+                const auto window=encounter_outcome::journal.Births(link.run,bossMap,attempt);
+                const bool open=window==Window::Open&&choice.agreed&&choice.count==settings.assault&&choice.health==settings.boss;
+                theater::arrivals.Link({link.hostBoot,link.joinBoot,link.run,link.encounter},enemies::scopeVersion.load(),
+                                       link.host,choice.count,open?expiry:0,window==Window::Closed,attempt);
+                theater::arrivals.SendDue(*signer,now,send);
             }else theater::arrivals.Link({},0,false,1,0,true);
             if(bossSession&&boss_rooms::Uses(bossMap,boss_rooms::Arrivals::Original)&&arcade::installed&&attempt){
                 // Keep the attempt identifiable during a gap. A zero lease
@@ -679,6 +708,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             encounter_spawn::Sync(*session,true,now);
         } else {
             encounter_spawn::Sync(*session,false,now);
+            boss_setup::entry.Publish({},0,now);
             boss_setup::departure.Publish({});arcade::arrivals.Link();theater::arrivals.Link({},0,false,1,0,true);
             std::array<std::uint8_t,2048> discard{};sockaddr_in sender{};
             for(unsigned n=0;n<32;++n){
