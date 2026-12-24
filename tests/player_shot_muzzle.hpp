@@ -26,6 +26,11 @@ inline void Run(){
         Require(standalone::player_fire_twelve_weeks::CopyWorld(fire,attached)&&fire.origin==3&&fire.start==event.start,
                 "attached shooter keeps the shot origin");
     }
+    m::Tally tally;
+    for(unsigned i=0;i<static_cast<unsigned>(m::Refusal::Count);++i){
+        tally.Refuse(static_cast<m::Refusal>(i),weapon);
+        Require(tally.refused[i]==1&&tally.Json().find("\""+std::string(m::RefusalNames[i])+"\":1")!=std::string::npos,"every refusal is named and counted once");
+    }
     auto broken=pose;broken.v[7]=5.f;Require(!m::Usable(broken),"bad rotation still refused");
     broken=pose;broken.v[0]=200000.f;Require(!m::Usable(broken),"bad position still refused");
     standalone::equipment::Observation held{true,false,false,weapon,0x41500};

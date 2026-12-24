@@ -23,12 +23,13 @@ inline End originalEnd{};
 inline constexpr Ptr Descriptor=0x2afb630;
 inline constexpr unsigned EndpointWait=55;
 inline std::atomic<unsigned> pendingCount{};
-inline std::atomic<Id> measuredTrails{},rangeTrails{},incompleteDraws{},missingLayers{};
+inline std::atomic<Id> measuredTrails{},rangeTrails{},incompleteDraws{},missingLayers{},emptyTrails{};
 inline std::string StatusFields(){
     return ",\"playerTrailMeasured\":"+std::to_string(measuredTrails.load(std::memory_order_relaxed))+
            ",\"playerTrailRangeFallback\":"+std::to_string(rangeTrails.load(std::memory_order_relaxed))+
            ",\"playerTrailIncompleteDraws\":"+std::to_string(incompleteDraws.load(std::memory_order_relaxed))+
-           ",\"playerTrailMissingLayers\":"+std::to_string(missingLayers.load(std::memory_order_relaxed));
+           ",\"playerTrailMissingLayers\":"+std::to_string(missingLayers.load(std::memory_order_relaxed))+
+           ",\"playerTrailNoneDrawn\":"+std::to_string(emptyTrails.load(std::memory_order_relaxed));
 }
 
 inline bool IsTracer(Ptr image,Ptr descriptor,Ptr caller){
@@ -149,7 +150,7 @@ template<class Muzzle> void SpawnedWith(Capture c,void* result,Id now,Muzzle&& m
     c.event.particles=Particles(object);
     // An authored shot can intentionally have no tracer. Its sound and separate
     // muzzle particles are still reported by their own capture paths.
-    if(!c.event.particles)return;
+    if(!c.event.particles){if(c.local&&object)++emptyTrails;return;}
     if(!c.local){CreditVisible(c,false,now);return;}
     unsigned generation{};if(!id::Read(object+0x94,generation)||!generation)return;
     const Track track{object,generation,c,now};

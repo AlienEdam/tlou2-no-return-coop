@@ -72,9 +72,9 @@ inline bool FramePose(Ptr base,Ptr gun,Pose& value,bool* fixed=nullptr){
     return Usable(value,fixed);
 }
 // Why the shooter's own flash was not sent. Stock always draws it locally.
-enum class Refusal:unsigned {Input,Held,Ring,Group,Moved,Pose,Event,Count};
+enum class Refusal:unsigned {Input,Held,Ring,Group,Moved,Pose,Event,Send,Count};
 inline constexpr std::array<const char*,static_cast<std::size_t>(Refusal::Count)> RefusalNames{
-    "input","held","ring","group","moved","pose","event"};
+    "input","held","ring","group","moved","pose","event","send"};
 struct Tally {
     std::array<std::atomic<Id>,static_cast<std::size_t>(Refusal::Count)> refused{};
     std::atomic<Id> lane{},lastWeapon{};
@@ -178,7 +178,7 @@ inline void __fastcall Hook(Ptr gun,Ptr actor,const Pose* world){
                 if(lane)++tally.lane;
                 player_fire_twelve_weeks::OwnerWorld(gun,actor,output);
                 r15_audio::PlayerMuzzle(ctx,local,event.start,now);
-                shot::channel.Publish(ctx,event,now);
+                if(!shot::channel.Publish(ctx,event,now))tally.Refuse(Refusal::Send,item.id);
             }else{
                 covered.Add(ctx,who,event,false,now);
                 player_fire_twelve_weeks::ObservedMuzzle(gun,actor);
