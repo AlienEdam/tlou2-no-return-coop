@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <ostream>
 #include <string>
+#include <vector>
 
 namespace standalone::combat_history {
 inline std::atomic<Id> bytes{},errors{},capped{};
@@ -50,11 +51,42 @@ struct FirstFailure {
             earliest=e;
     }
     void Publish(unsigned group,Id fence,bool reserved,bool ending,std::string& important){
+        if(saved||!earliest.order)return;
+        Id unresolved=UINT64_MAX;
+        if(reserved||earliest.order>fence){
+            if(!ending)return;
+            // Recheck after the last disk write. No producer can take a new
+            // order below our candidate. Never read a reserved event.
+            const auto& lane=lanes[group];
+            std::vector<std::pair<Id,const Cell*>> pendingCells;
+            for(unsigned j=0;j<lane.capacity;++j){
+                const auto& c=lane.slots[j];
+                const auto state=c.state.load(std::memory_order_acquire);
+                if(state==Cell::Committed)Consider(group,c.event);
+                if(state==Cell::Reserved){
+                    const auto order=c.reservedOrder.load(std::memory_order_acquire);
+                    if(order<earliest.order)pendingCells.emplace_back(order,&c);
+                }
+            }
+            // Check the deciding slot last, even if it was at the start of the ring.
+            std::sort(pendingCells.begin(),pendingCells.end(),[](auto a,auto b){return a.first<b.first;});
+            for(auto [order,cell]:pendingCells){
+                if(order>=earliest.order)break;
+                if(cell->state.load(std::memory_order_acquire)!=Cell::Committed){unresolved=order;break;}
+                Consider(group,cell->event);
+            }
+        }
         const auto& e=earliest;
-        if(saved||!e.order||(!ending&&(reserved||e.order>fence)))return;
         auto field=[&](unsigned index){return index<e.size?e.data[index]:0;};
-        if(group==Sound)Encode(important,group,e);
-        result_trace::Decision("first combat failure",{group,e.order,e.tick,field(0),field(1),field(2),field(3)});
+        if(unresolved<e.order){
+            important+="{\"firstFailure\":\"uncertain\",\"lowestUnresolvedOrder\":"+std::to_string(unresolved)+",\"candidate\":";
+            Encode(important,group,e);
+            important.back()='}';important+='\n';
+            result_trace::Decision("combat failure uncertain",{group,e.order,unresolved,e.tick,field(0),field(1),field(2),field(3)});
+        }else{
+            if(group==Sound)Encode(important,group,e);
+            result_trace::Decision("first combat failure",{group,e.order,e.tick,field(0),field(1),field(2),field(3)});
+        }
         saved=true;
     }
 };
@@ -66,7 +98,7 @@ inline std::string Summary(Id current,Id lost,Id evicted,bool ending,bool incomp
 }
 // Called exclusively by the existing background file worker. No launch ever
 // truncates a previous file. No recycled queue slot until WriteFile succeeds.
-inline void Flush(const std::filesystem::path& folder,bool ending){
+inline void Flush(const std::filesystem::path& folder,bool ending,void (*beforeRecheck)(unsigned)=nullptr){
     static std::filesystem::path path;
     static Id previous{},lastLost{};
     static bool stopped{};
@@ -115,7 +147,7 @@ inline void Flush(const std::filesystem::path& folder,bool ending){
                     const auto& e=chunk[j]->event;
                     firstFailure[i].Consider(i,e);
                     if(i!=Sound){Encode(important,i,e);++kept;}
-                    chunk[j]->state.store(Cell::Free,std::memory_order_release);
+                    chunk[j]->Release();
                 }
                 if(kept){
                     events.Append(extra,important,recent_file::CombatEvents,stats,kept);
@@ -123,15 +155,23 @@ inline void Flush(const std::filesystem::path& folder,bool ending){
                 }
                 lane.written+=count;count=0;return true;
             };
-            for(unsigned j=0;j<lane.capacity;++j){
-                auto& c=lane.slots[j];
-                const auto state=c.state.load(std::memory_order_acquire);
-                if(state==Cell::Reserved)reserved=true;
-                if(state!=Cell::Committed)continue;
-                Encode(text,i,c.event);chunk[count++]=&c;
-                if(count==chunk.size()&&!commit())return;
+            auto scan=[&]{
+                reserved=false;
+                for(unsigned j=0;j<lane.capacity;++j){
+                    auto& c=lane.slots[j];
+                    const auto state=c.state.load(std::memory_order_acquire);
+                    if(state==Cell::Reserved)reserved=true;
+                    if(state!=Cell::Committed)continue;
+                    Encode(text,i,c.event);chunk[count++]=&c;
+                    if(count==chunk.size()&&!commit())return false;
+                }
+                return !count||commit();
+            };
+            if(!scan())return;
+            if(ending&&reserved){
+                if(beforeRecheck)beforeRecheck(i);
+                if(!scan())return;
             }
-            if(count&&!commit())return;
             firstFailure[i].Publish(i,current,reserved,ending,important);
             if(!important.empty()){
                 events.Append(extra,important,recent_file::CombatEvents,stats,1);

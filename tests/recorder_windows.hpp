@@ -92,6 +92,70 @@ inline void Wrap(const fs::path& root,bool delayed){
         !stats.eventLoss&&!stats.lost,"first failure lost or incorrect identity");
     std::cout<<"PASS r810 sound wrap delayed="<<delayed<<" first=32768 identity=171 raw failures rotated out\n";
 }
+inline void ClosingOrder(const fs::path& root,std::string_view mode){
+    auto& lane=h::lanes[h::Sound];
+    for(unsigned n=1;n<lane.capacity;++n)lane.Stage("stock spawn","",{},"");
+    h::Flush(root,false);
+    const auto fail=[&](Word id){
+        lane.Stage("stock spawn","id",{id,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0},"");
+    };
+    const bool late=mode=="closing-late",higher=mode=="closing-higher";
+    static std::unique_ptr<h::Batch> batch;
+    if(higher)fail(171);
+    batch=std::make_unique<h::Batch>();
+    if(higher)fail(172);
+    else{
+        fail(171);
+        if(mode=="closing-multiple")fail(173);
+        std::thread other([&]{fail(172);});
+        other.join();
+    }
+    auto& first=lane.slots[lane.capacity-1];
+    const bool multiple=mode=="closing-multiple";
+    auto& second=lane.slots[multiple?1:0];
+    Check(first.reservedOrder==32768&&second.reservedOrder==32769u+unsigned(multiple)&&
+        first.state==(higher?h::Cell::Committed:h::Cell::Reserved)&&
+        second.state==(higher?h::Cell::Reserved:h::Cell::Committed),"wrong closing setup");
+    std::string expected;
+    const bool uncertain=!late&&!higher;
+    h::Encode(expected,h::Sound,uncertain?second.event:first.event);
+    if(uncertain){
+        expected.pop_back();
+        expected="{\"firstFailure\":\"uncertain\",\"lowestUnresolvedOrder\":32768,\"candidate\":"+expected+"}\n";
+    }
+    static_assert(rt::BudgetMs==250);
+    rt::Begin(GetTickCount64());
+    h::CloseAdmission();
+    const auto until=h::closeDeadline.load();
+    if(late){
+        h::Flush(root,true,[](unsigned group){
+            // Model t=101 ms after the 100 ms cutoff, with slot zero already drained.
+            const auto publishAt=h::closeDeadline.load()+1;
+            while(GetTickCount64()<publishAt)Sleep(1);
+            if(group==h::Sound&&
+               h::lanes[group].written==32768&&h::sounds[32767].state==h::Cell::Reserved)
+                batch.reset();
+        });
+    }else h::Flush(root,true);
+    Check(bool(batch)==!late&&until==h::closeDeadline.load(),"closing publication missed its scan boundary");
+    const auto& stats=rt::Stats(rt::Combat);
+    std::ifstream side(Find(root,"NoReturnCoop.combat-history.",true),std::ios::binary);
+    const std::string saved((std::istreambuf_iterator<char>(side)),{});
+    Check(saved==expected&&!stats.eventLoss&&!stats.lost&&stats.pending==Word(!late)+Word(multiple),"closing companion or pending count");
+    const auto& book=*rt::current.load();
+    const auto text=rt::Encode(book,7,8,9,10);
+    const auto decision=multiple?"\"event\":\"combat failure uncertain\",\"data\":[1,32770,32768,":
+        uncertain?"\"event\":\"combat failure uncertain\",\"data\":[1,32769,32768,":
+        "\"event\":\"first combat failure\",\"data\":[1,32768,";
+    Check(book.decisions.issued==1&&text.find(decision)!=text.npos&&
+        (text.find("first combat failure")==text.npos)==uncertain&&
+        book.decisions.rows[0].data[uncertain?4:3]==(uncertain?172u:171u),"closing helper identity");
+    Check(rt::Save(root/"helper.jsonl",book,7,8,9,10),"save closing helper");
+    batch.reset();
+    std::cout<<"PASS r810 "<<mode<<" companion and helper "<<(multiple?"candidate=32770 uncertain lowest=32768":
+            uncertain?"candidate=32769 uncertain lowest=32768":"first=32768")
+        <<" pending="<<stats.pending.load()<<"\n";
+}
 inline void Boundaries(const fs::path& root,Word excess){
     // Fill the actual data budgets. The next write either fits exactly or
     // crosses by one byte. No producer runs while the closing line is saved.
@@ -201,6 +265,7 @@ inline void Traversal(const fs::path& root){
 inline void Run(const fs::path& root,std::string_view mode){
     fs::create_directories(root);
     if(mode=="wrap"||mode=="delayed")Wrap(root,mode=="delayed");
+    else if(mode=="closing-late"||mode=="closing-reserved"||mode=="closing-higher"||mode=="closing-multiple")ClosingOrder(root,mode);
     else if(mode=="fit"||mode=="over")Boundaries(root,mode=="over");
     else if(mode=="traversal")Traversal(root);
     else throw std::runtime_error("unknown recorder check");

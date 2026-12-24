@@ -39,8 +39,14 @@ struct Event {
 struct Cell {
     enum State : unsigned char {Free,Reserved,Committed};
     std::atomic<unsigned char> state{};
+    // The writer can inspect the order while the event is still producer-owned.
+    std::atomic<Id> reservedOrder{};
     Cell* next{};
     Event event;
+    void Release(){
+        reservedOrder.store(0,std::memory_order_relaxed);
+        state.store(Free,std::memory_order_release);
+    }
 };
 struct Batch;
 inline enemy_wound_fiber::Slot<Batch> pending;
@@ -95,7 +101,9 @@ struct Lane {
             ++lost;return;
         }
         auto& e=cell.event;
-        e.order=++sequence;e.tick=GetTickCount64();e.thread=GetCurrentThreadId();
+        e.order=++sequence;
+        cell.reservedOrder.store(e.order,std::memory_order_release);
+        e.tick=GetTickCount64();e.thread=GetCurrentThreadId();
         LARGE_INTEGER stamp{};QueryPerformanceCounter(&stamp);e.counter=stamp.QuadPart;
         e.name=name;e.fields=fields;e.reason=reason;e.size=0;
         for(auto v:values)e.data[e.size++]=v.n;
@@ -108,7 +116,7 @@ struct Lane {
             auto& c=slots[i];
             if(c.state.load(std::memory_order_acquire)!=Cell::Committed)continue;
             if(!sink(c.event))break;
-            ++written;c.state.store(Cell::Free,std::memory_order_release);
+            ++written;c.Release();
         }
     }
 };
