@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/enemy_shot_params.hpp"
+#include "../src/commands.hpp"
 namespace human_handoff_tests {
 namespace es=standalone::enemy_shots;
 using Pair=r15_awareness_fixture::EngagementPair;
@@ -79,7 +80,29 @@ inline void Queue(bool queued){
     for(unsigned n=1;n<=14;++n)Check(emissions[n]==unsigned(n<14)&&hpDebits[n]==unsigned(n<=5||(n>=9&&n<14)),
         "each eligible presentation and modeled physical debit is single");
 }
+// r815 play 1, guest shot 10. The host fired at 403737109 and this PC accepted it
+// at 403737140, but the enemy had no playback slot until 403738187.
+inline void Handoff(){
+    namespace oa=standalone::ordinary_animation;using standalone::r97_commands::Actor;using standalone::r97_commands::HumanWithoutSlot;
+    constexpr Id scope=16,spawner=4690767843380649781ULL;constexpr std::uint16_t ordinal=1;
+    std::array<oa::Slot,2> roster{};roster[0]={spawner,0,{oa::Life::Local,"other life"}};
+    roster[1]={spawner,ordinal,{oa::Life::Bound,"host human pose during guest AI handoff"}};
+    Actor a{};a.key.scope=scope;a.key.spawner=spawner;a.key.occurrence=ordinal;a.human=a.humanAiHandoff=true;
+    const auto ready=[&]{return HumanWithoutSlot(roster,std::span(&a,1),scope,spawner,ordinal);};
+    Check(ready(),"host pose during the AI handoff fires at once");
+    a.humanAiHandoff=false;Check(!ready(),"an ordinary slot keeps its own check");
+    a.humanAiHandoff=true;a.human=false;Check(!ready(),"infected unchanged");a.human=true;
+    a.key.scope=15;Check(!ready(),"earlier encounter");a.key.scope=scope;
+    a.key.occurrence=0;Check(!ready(),"another life of the spawner");a.key.occurrence=ordinal;
+    roster[1].state.life=oa::Life::Removed;a.humanAiHandoff=false;Check(!ready(),"removed body");
+    roster[1].state.life=oa::Life::Local;Check(ready(),"local playback unchanged");
+    nr_enemy::View v{};v.key={2,1,2,spawner,9509633373190018587ULL,ordinal};v.peerId=v.key.id;
+    Check(es::MapGate<Mapping>(nullptr,v,scope,236739,false)==es::Gate::Slot&&
+          es::MapGate<Mapping>(nullptr,v,scope,236739,true)==es::Gate::None,"the missing slot was the only refusal");
+    std::cout<<"PASS r816 signed human shot during an AI handoff, with life, scope and infected controls\n";
+}
 inline void Run(){
+    Handoff();
     Queue(false);Queue(true);
     std::cout<<"PASS r359 human shots 9 through 14 in both queue orders, signed live gun, target, retirement and duplicate controls\n";
 }

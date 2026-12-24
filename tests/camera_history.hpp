@@ -74,6 +74,36 @@ inline void Bounds(){
     q.closed=true;Check(!q.Push(e,111),"closed producer");
     std::printf("PASS camera history bounded to %zu bytes, failed-drain retry, overflow and shutdown\n",sizeof(h::queue));
 }
+inline void JumpRecord(){
+    auto q=std::make_unique<h::Queue<4096>>();h::Span span;h::Jumps jumps;
+    bool fail=true;
+    const auto shown=[&](Id at,float x,Id scope,bool known=true){
+        Event e{};e.kind=Kind::Shown;e.row.tick=at;e.row.scope=scope;e.row.known=known;
+        e.row.after={{x,0,0},{0,0,0,1},64,true,true};e.extra.local={0,0,0};e.extra.partner={20,0,0};e.extra.flags=2|4;
+        Check(q->Push(e,at),"view row");
+    };
+    const auto drain=[&](bool ending){return h::Drain(*q,span,ending,[&](const auto&,Id,Id){return !fail;},&jumps);};
+    // Ordinary movement, a scene change, a long gap and an unreadable view are not cuts.
+    for(Id t=1000;t<3000;t+=16)shown(t,2.f+.002f*float(t-1000)/16.f,7);
+    shown(3000,90,8);shown(3600,2,8);shown(3616,60,8,false);shown(3632,2.1f,8);
+    fail=false;Check(drain(true)&&!jumps.count&&jumps.text.empty(),"no cut in ordinary play");
+    Event setter{};setter.kind=Kind::Setter;setter.row.tick=4990;setter.row.scope=8;Check(q->Push(setter,4990),"setter before the cut");
+    shown(4992,2,8);shown(5008,19,8);shown(5024,19,8);shown(5240,19,8);shown(5300,19,8);
+    Event trigger{};trigger.trigger=true;trigger.row.tick=5310;Check(q->Push(trigger,5310),"unrelated window");
+    fail=true;Check(!drain(true),"window write refused");
+    const auto once=jumps.text;
+    Check(jumps.count==1&&once.starts_with("{\"jump\":")&&once.find("\"setter\"")!=std::string::npos,"cut keeps the request that preceded it");
+    Check(jumps.rows==6&&once.find(",5240,")!=std::string::npos&&once.find(",5300,")==std::string::npos,"bounded rows around the cut");
+    fail=false;Check(drain(true)&&jumps.text==once&&jumps.count==1,"retry does not repeat the cut");
+    // A smooth move to the partner crosses the distance limit once.
+    h::Jumps slow;Id order{};
+    for(unsigned i=0;i<40;++i){
+        Event e{};e.kind=Kind::Shown;e.order=++order;e.at=e.row.tick=9000+16*i;e.row.scope=8;e.row.known=true;
+        e.row.after={{2.f+.5f*float(i),0,0},{0,0,0,1},64,true,true};e.extra.flags=2;slow.Visit(e);
+    }
+    Check(slow.count==1,"gradual departure from the local player recorded once");
+    std::puts("PASS camera jumps kept outside the rolling window, with lead-in, retry and ordinary-play controls");
+}
 inline void Archive(const std::filesystem::path& folder){
     std::filesystem::create_directories(folder);
     h::enabled=true; // The archive has its own writer after the paired decision probes.
@@ -207,7 +237,7 @@ inline void Saved(const std::filesystem::path& folder){
 
 inline void Run(const char* folder){
     const auto before=h::enabled;
-    Bounds();fc::native::NativeBoundary(&Decisions);
+    Bounds();JumpRecord();fc::native::NativeBoundary(&Decisions);
     OwnerBindings();
     fc::native::NativeBoundary(&Rescue);
     fc::native::NativeBoundary(&Selections);

@@ -94,6 +94,18 @@ void EnableDeathPresentation(std::uintptr_t base,bool ordinary);
 std::uint64_t DeathBinding(const Actor& body,std::uint64_t now);
 void SetActors(std::span<const Actor> actors,bool host,std::uint64_t scope,std::uint64_t now,Participant player={},
                std::span<const ordinary_animation::Slot> roster={},const char* unavailable=nullptr);
+// The guest AI owns a human while its body is played locally, and also while the
+// host's pose is still drawn during the AI handoff. Neither has an ordinary
+// playback slot. A signed discharge must not wait for the handoff to finish.
+inline bool HumanWithoutSlot(std::span<const ordinary_animation::Slot> roster,std::span<const Actor> actors,
+                             std::uint64_t scope,std::uint64_t spawner,std::uint16_t ordinal){
+    for(const auto& row:roster)if(row.spawner==spawner&&row.ordinal==ordinal){
+        if(row.state.life==ordinary_animation::Life::Local)return true;
+        break;
+    }
+    for(const auto& a:actors)if(a.human&&a.humanAiHandoff&&a.key.scope==scope&&a.key.spawner==spawner&&a.key.occurrence==ordinal)return true;
+    return false;
+}
 bool LocalHumanOwner(std::uint64_t scope,std::uint64_t spawner,std::uint16_t ordinal,std::uint64_t now);
 unsigned OrdinaryFrameActors(std::uint64_t scope,std::span<Actor> out);
 void Refresh(std::uint64_t scope,std::uint64_t now,const Phase& phase={},bool traceHostRetirement=false);

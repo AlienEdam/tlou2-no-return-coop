@@ -489,10 +489,8 @@ bool LocalHumanOwner(std::uint64_t scope,std::uint64_t spawner,std::uint16_t ord
     bool local=false;
     if(!posted.host&&posted.scope==scope&&!posted.roster.unavailable&&posted.at&&
        LocalObservationAge(now,posted.at)<350){
-        for(unsigned i=0;i<posted.roster.count;++i){
-            const auto& row=posted.roster.slots[i];
-            if(row.spawner==spawner&&row.ordinal==ordinal){local=row.state.life==ordinary::Life::Local;break;}
-        }
+        local=HumanWithoutSlot(std::span(posted.roster.slots).first(posted.roster.count),
+                               std::span(posted.list).first(posted.count),scope,spawner,ordinal);
     }
     ReleaseSRWLockShared(&lock);
     return local;
