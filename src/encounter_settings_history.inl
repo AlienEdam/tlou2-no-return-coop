@@ -42,7 +42,7 @@ class EncounterHistory {
     std::atomic<Id> holdoutMisses_{};
     std::array<boss_setup::Sample,32> setups_{};
     Id setupCount_{};
-    boss_setup::Sample decision_{};
+    std::array<boss_setup::Sample,2> decisions_{};
     void Attach(boss_setup::Sample& sample){
         if(sample.attached||!sample.key||rows_.empty()||rows_.back().closed)return;
         const auto& k=sample.key;
@@ -61,9 +61,10 @@ public:
     // Zero skips a repeated setter on this exact attempt. One runs stock.
     unsigned Setup(boss_setup::Sample s,boss_setup::Agreement agreement,bool active){
         std::lock_guard g(lock_);
+        auto& decision_=decisions_[s.route==boss_rooms::Duo&&s.target==boss_rooms::duo[1].source];
         if(s.key&&s.key==decision_.key&&s.route==decision_.route&&s.target==decision_.target&&active){
             ++decision_.duplicates;
-            for(auto& prior:setups_)if(prior.tick==decision_.tick&&prior.key==decision_.key)
+            for(auto& prior:setups_)if(prior.tick==decision_.tick&&prior.key==decision_.key&&prior.target==s.target)
                 prior.duplicates=decision_.duplicates;
             return 0;
         }
@@ -72,7 +73,7 @@ public:
         auto& saved=setups_[setupCount_++%setups_.size()];saved=s;Attach(saved);
         return result;
     }
-    void ResetSetup(){std::lock_guard g(lock_);decision_={};}
+    void ResetSetup(){std::lock_guard g(lock_);decisions_={};}
     void Readback(boss_setup::Key key,Id route,Id target,Id maximum,Id hp,float a,float b,Id now){
         std::lock_guard g(lock_);
         for(Id i=0;i<setupCount_&&i<setups_.size();++i){

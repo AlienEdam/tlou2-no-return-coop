@@ -151,6 +151,7 @@ inline bool HumanCandidate(const nr_enemy::View& v){
     return v.key&&s.id==v.key.id&&s.scope==scopeVersion.load()&&s.generation&&s.tick;
 }
 inline bool Eligible(const nr_enemy::View& v){
+    if(v.enrolledHandle&&boss_schedule::ScriptPlacement(v.key.id))return false;
     if(dog::Recipe(v.key.spawner))return v.slot<dog::entries.size()&&dog::entries[v.slot].load().life.Matches(v);
     return v.key&&v.paired&&v.peerId&&v.alive&&v.peerAlive&&!v.friendly&&!v.killed&&!v.peerKilled&&!v.guestDeathReported&&
         (infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(v.key.spawner))||HumanCandidate(v));

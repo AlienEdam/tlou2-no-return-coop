@@ -38,7 +38,14 @@ inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss
     if((row.registered||row.verified)&&row.signature!=signature)return "signature changed";
     row.signature=signature;
     const bool human=boss_rooms::HasNames(room.sub,boss_rooms::Identity::HumanName);
-    if(human){
+    const bool scripted=boss_infected::ScriptRoom(room.sub);
+    if(scripted){
+        const auto rig=r97_commands::ReceiverSkeleton(actor);
+        if(!rig||(row.skeleton&&row.skeleton!=rig)||!bossCensus.UniqueName(room,candidate)||
+           !boss_infected::NamedKey(room.sub,candidate.id,signature.archetype,signature.npcClass,rig))
+            return "unknown or changed scripted body";
+        row.skeleton=rig;
+    }else if(human){
         if(row.constructor||(local.key&&!local.enrolledHandle))return "existing constructor";
         const auto skeleton=r97_commands::ReceiverSkeleton(actor);
         if(!skeleton||(row.skeleton&&row.skeleton!=skeleton))return "unknown or changed human rig";
@@ -73,6 +80,9 @@ inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss
     if(!latest.Same(link)||latest.host!=link.host||!latest.Fresh(query.Tick())||room.scope!=scopeVersion.load()||
        !worldActive||!native_join::shared.actorAllowed||!SameWaveBody(body)||mem::Resolve(handle)!=actor)
         return "scope or handle changed";
+    if(scripted&&(!bossCensus.Unique(room,row)||boss_infected::current.load()!=
+       boss_infected::Encounter{room.node,room.sub,room.attempt,room.run}||
+       !(channel.PeerCapabilities()&nr_enemy::CapAuthority)))return "room or body changed";
     if(!assault)return boss_infected::Admit(book,room,row,now);
     const boss_infected::Encounter expected{room.node,room.sub,room.attempt,room.run};
     if(!bossCensus.Unique(room,row)||boss_infected::current.load()!=expected||

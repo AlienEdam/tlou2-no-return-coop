@@ -63,6 +63,44 @@ bool ObserveSpawnChoice(std::uint64_t* out,std::span<const std::uint64_t> a,void
     if(version==enemies::scopeVersion.load())sc::journal.Note(r);
     return true;
 }
+// A Ready callback may precede the first worker pass in this room. Seed the
+// local identity there as well, without granting a network lease or a peer.
+inline std::uint64_t ScriptBossDecision(std::span<const std::uint64_t> a,std::uint64_t now){
+    namespace bs=boss_schedule;
+    if(a.size()<5||a[2]>bs::Share)return 0;
+    const auto sub=a[1],index=a[3],stock=a[4];
+    const auto op=bs::Operation(a[2]);
+    const auto link=enemies::channel.Raw();
+    if(!boss_infected::ScriptRoom(sub)||nj::practiceProfile||actors::departing)return stock;
+    auto place=boss_infected::current.load();
+    if(!place.start){
+        const auto early=actors::CurrentPlace(nj::Scene::Encounter);
+        std::lock_guard guard(nj::shared.mutex);
+        if(!nj::shared.flow.Paired()||nj::shared.leavePending||nj::shared.resetPending)return stock;
+        place={early.node,early.sub,nj::shared.flow.Attempt(),early.start};
+    }
+    const boss_infected::Room here{enemies::scopeVersion.load(),link.hostBoot,link.joinBoot,sub,
+        link.run,link.encounter,link.host,place.node,place.attempt};
+    if(place.node!=boss_rooms::Boss||place.sub!=sub||!place.Matches(link.run)||!here.attempt||
+       !here.scope||!here.host||!here.guest||here.host==here.guest||!here.encounter)return stock;
+    return bs::channel.With([&](bs::State& s)->std::uint64_t{
+        if(here.scope!=enemies::scopeVersion.load())return stock;
+        if(!s.Same(here))s.Link(here,0,false);
+        if(!s.Same(here)||s.closed)return stock;
+        if(op==bs::Result){
+            if(a.size()!=6&&a.size()!=7)return 0;
+            const bool group=a.size()==7;
+            if((group&&(sub!=boss_rooms::Court||index>=5||a[6]>=bs::waves[index+1]-bs::waves[index]))||
+               (!group&&index>=bs::Slots)){s.Stop("bad script index");return 0;}
+            const auto slot=group?bs::waves[index]+unsigned(a[6]):unsigned(index);
+            if(!s.local.Record(sub,slot,stock,a[5]))s.Stop("unexpected or repeated script call");
+            return 0;
+        }
+        const auto decision=s.Decide(op,index,stock,now);
+        if(op==bs::Combat&&decision)bs::combatPlace.store(place);
+        return decision;
+    });
+}
 // The command and its arguments come from a fingerprinted Standalone script action.
 bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* context){
     namespace es=encounter_scaling;
@@ -70,6 +108,7 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
     if(std::find(es::Commands.begin(),es::Commands.end(),cmd)==es::Commands.end())return false;
     *out=0;
     const auto now=GetTickCount64();
+    if(cmd==boss_schedule::Command){*out=ScriptBossDecision(a,now);return true;}
     if(cmd==arcade::Select||cmd==arcade::Gate||cmd==arcade::Begin||cmd==arcade::Before||cmd==arcade::Append){
         *out=enemies::ArcadeEvent(a,now,context);return true;
     }

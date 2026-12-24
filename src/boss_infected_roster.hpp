@@ -1,5 +1,6 @@
 #pragma once
 #include "boss_infected.hpp"
+#include "boss_schedule.hpp"
 #include "wave_templates.hpp"
 #include "lib/run-join/encounter-join/enemy_core.hpp"
 
@@ -18,6 +19,13 @@ inline const char* Admit(Book& roster,Room room,Row& row,Id now){
        !(SupportedRoom(room.node,room.sub)||(OrdinaryRoom(room.node,room.sub)&&room.attempt))||
        !room.run||!room.encounter||!id||!generation||!row.body.handle||!row.signature.npcClass||
        (!namedKey&&!exact)||wave_spawns::WaveTemplate(namedKey))return "unsupported identity";
+    const auto* scripted=ExactRole(room.sub,id);
+    if(scripted){
+        if(!row.draw||row.ambiguous||!room.attempt||!row.faction||!row.playerFaction||row.faction==row.playerFaction)
+            return "unverified scripted body";
+        if(!row.registered&&!boss_schedule::channel.With([&](const auto& state){return state.Allows(room,id,now);}))
+            return "waiting for boss schedule";
+    }
     auto view=roster.Local(id);
     if(exact){
         if(!view.key||row.signature.npcClass!=0x2b9e658||view.key.spawner!=exact->source||
@@ -52,7 +60,8 @@ inline const char* Admit(Book& roster,Room room,Row& row,Id now){
         return "script identity differs";
     row.named=life.named;row.spawner=key.spawner;row.occurrence=key.occurrence;
     if(!row.registered)row.registered=now;
-    if(Family(room.sub)==1)infected_archetype::registry.Observe(room.scope,row.spawner,archetype,life.named&&SuperStalker(id));
+    if(Family(room.sub)==1)infected_archetype::registry.Observe(room.scope,row.spawner,archetype,life.named&&SuperStalker(id),
+        scripted?scripted->kind:infected_archetype::Kind::Unknown);
     row.hostLive=life.hostLive;row.hostDeath=life.hostDeath;
     row.peer=view.peerId;row.peerAlive=view.peerAlive;row.peerDead=view.peerKilled;
     row.paired=life.pairedAt;

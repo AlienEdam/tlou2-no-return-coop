@@ -327,10 +327,11 @@ def main(directory, roster_file):
         f=program(next(directory.glob(f"*-{idx}.bin")))
         # Last seven stock instructions marshal the two computed HP values.
         count={5:36, 6:36, 7:31, 8:31, 9:29, 10:31, 15:15}[idx]
-        if idx in (7,8):
+        if idx in (5,6,7,8,9):
             boss = Vm()
             boss.memory[4096] = 4
-            target = sid("npc-super-slaver-1" if idx == 7 else "npc-infected-super-stalker-3")
+            target = sid({5: "npc-scar-bow-boss-1", 6: "npc-scar-brute-boss-1", 7: "npc-super-slaver-1",
+                          8: "npc-infected-super-stalker-3", 9: "npc-rog-arcade-bloater-1"}[idx])
             boss.reg[:6] = [sid("set-health-parameters"),target,0.,0.,125,84]
             boss.run(f,count-7)
             assert boss.health == [[target,0.,0.,375,252]]

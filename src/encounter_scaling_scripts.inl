@@ -2,11 +2,12 @@
 // enumerated action is changed. Other actions sharing its lambda keep the original.
 namespace scaling_vm {
 #include "theater_script.inl"
-enum class Edit { Clock,Spawn,Full,Health,Garage,Attached,Detached,Split,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals,ArcadeThreshold,ArcadeTrigger,ArcadeMembers,ArcadeTimer,Preparation,BagOpen,BagClose,PrepEnd,LiveMenu };
+enum class Edit { Clock,Spawn,Full,Health,Garage,Attached,Detached,Split,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals,ArcadeThreshold,ArcadeTrigger,ArcadeMembers,ArcadeTimer,Preparation,BagOpen,BagClose,PrepEnd,LiveMenu,
+    CourtOpening,CourtWait,CourtMembers,CourtPhase,CourtSet,Rifle,CombatPoll,SearchDeath,SearchTension,MolotovWait,Molotov,RevolverWait,Revolver,Handover };
 struct Route {
     const char* manager;const char* state;const char* track;unsigned index,kind;Id event,hash;
     Edit edit;std::array<unsigned,2> strings{};
-    Id moduleId{Sid(manager)},ownerId{edit==Edit::Garage?Sid("ss-bloater-king-proto"):moduleId};
+    Id moduleId{Sid(manager)},ownerId{moduleId==Sid("ss-bloater-king")?Sid("ss-bloater-king-proto"):moduleId};
 };
 constexpr Route routes[]{
     {"ss-survival-manager","survival-wave-active","survival-loop",12,0,0,0x5443a92befdaf625,Edit::Clock,{48,49}},
@@ -38,9 +39,24 @@ constexpr Route routes[]{
     {"ss-t2r-flo-arcade-bloater-fight-reinforcements","wait-reinforce","main",0,0,0,0xcc895b0024836ab3,Edit::ArcadeThreshold},
     {"ss-t2r-flo-arcade-bloater-fight-reinforcements","wait-reinforce","main",0,3,0,0xeabfc8917c5567fd,Edit::ArcadeTrigger},
     {"ss-t2r-flo-arcade-bloater-fight-reinforcements","spawn-reinforcements","main",1,0,0,0x7500c461747edee5,Edit::ArcadeMembers},
-    {"ss-t2r-flo-arcade-bloater-fight-reinforcements","spawn-reinforcements","main",3,0,0,0xa4a05841e6c493fc,Edit::ArcadeTimer}
+    {"ss-t2r-flo-arcade-bloater-fight-reinforcements","spawn-reinforcements","main",3,0,0,0xa4a05841e6c493fc,Edit::ArcadeTimer},
+    {"ss-bloater-king-infected-waves","wait-for-boss-spawn","main",0,0,0,0xe64ab1305fd23398,Edit::CourtOpening},
+    {"ss-bloater-king-infected-waves","wait-for-spawn","wave-requested",0,0,0,0x95d63809d8b506d2,Edit::CourtWait},
+    {"ss-bloater-king-infected-waves","spawn-wave","main",0,0,0,0x578e8dd3c318551c,Edit::CourtMembers},
+    {"ss-bloater-king","--script--","main",2,3,0,0x20c87fac062af8ab,Edit::CourtPhase},
+    {"ss-bloater-king","setup","main",4,0,0,0x4c4d9eb51741010f,Edit::CourtSet},
+    {"ss-archer-brute-fight","wait-for-combat","npc-scar-rifle-1",0,0,0,0xe5a60d3015ed99aa,Edit::Rifle},
+    {"ss-archer-brute-fight","wait-for-combat","main",0,3,0,0x142c8779286b4e40,Edit::CombatPoll},
+    {"ss-archer-brute-fight","wait-for-combat","main",0,2,Sid("npc-died"),0xd05945a9153a00fd,Edit::SearchDeath},
+    {"ss-archer-brute-fight","wait-for-combat","main",0,2,Sid("tension-changed"),0x799411baaa8b8fe8,Edit::SearchTension},
+    {"ss-archer-brute-fight","combat","npc-scar-pistol-molotov-1",0,0,0,0xc4cab9521bd94c85,Edit::MolotovWait},
+    {"ss-archer-brute-fight","combat","npc-scar-pistol-molotov-1",1,0,0,0xd901cc0f78bf53f4,Edit::Molotov},
+    {"ss-archer-brute-fight","combat","npc-scar-revolver-1",0,0,0,0xf397a0fea14df7ab,Edit::RevolverWait},
+    {"ss-archer-brute-fight","combat","npc-scar-revolver-1",1,0,0,0xb1e93859ba846f6f,Edit::Revolver},
+    {"ss-t2r-med-ratking-split","wait-for-split","main",6,0,0,0x52c8e3cece533110,Edit::Handover}
 };
 #include "arcade_script.inl"
+#include "boss_schedule_script.inl"
 #include "hunted_script.inl"
 inline void Hunted(Code c,Edit edit){
     if(edit==Edit::Clock){
@@ -93,19 +109,37 @@ inline Id BossRoute(Id manager){
 }
 // Both pinned setters end in five moves, the original setter and a return.
 // Observe the actual target and difficulty-adjusted pair before the first move.
-inline bool SetupBoss(Code c,unsigned count,Id route){
-    if(count<8||c.pool.size()<2||c.pool[0]!=Sid("set-health-parameters")||c.pool[1]!=boss_setup::Target(route)||
-       c.body[0]!=Ins(Lookup)||c.body[1]!=Ins(Symbol,1,1)||c.body[count-2]!=Ins(FastCall,0,0,5))return false;
+inline bool SetupBoss(Code c,unsigned count,Id route,unsigned index=0){
+    const bool duo=route==boss_rooms::Duo,garage=route==boss_rooms::Court;
+    const Id target=duo?boss_rooms::duo[index==9].source:boss_setup::Target(route);
+    if(count<8||c.pool.size()<2||c.pool[0]!=Sid("set-health-parameters")||
+       c.body[0]!=Ins(Lookup)||c.body[count-2]!=Ins(FastCall,0,0,5))return false;
+    if(duo){
+        if((index!=4&&index!=9)||c.pool.size()<3||c.pool[1]!=Sid("get-symbol")||
+           c.pool[2]!=Sid(index==9?"brute":"archer"))return false;
+    }else if(c.pool[1]!=(garage?Sid("self"):target)||c.body[1]!=Ins(Symbol,1,1))return false;
     for(unsigned i=0;i<5;++i)if(c.body[count-7+i]!=Ins(Move,49+i,1+i))return false;
     auto stock=c.Redirect(count-7);
-    c.Mode(30);c.Sym(32,route);c.Call(Sid("npc-alive?"),33,{1});
-    c.Event(boss_setup::Setup,31,{32,30,1,4,5,33});
+    if(duo){
+        c.Sym(36,target);c.Op(Equal,36,36,1);
+        const auto match=c.JumpTo(If,36);
+        c.body.push_back(stock);
+        for(unsigned pc=count-6;pc<count;++pc)c.body.push_back(c.body[pc]);
+        c.Here(match);
+    }
+    c.Mode(30);c.Sym(32,route);
+    if(garage)c.Sym(36,target);
+    const unsigned actor=garage?36:1;
+    c.Call(Sid("npc-alive?"),33,{actor});
+    c.Event(boss_setup::Setup,31,{32,30,actor,4,5,33});
     auto duplicate=c.JumpTo(IfNot,31);
-    c.Op(3,4,4,31);c.Op(3,5,5,31);c.Resume(count-7,stock);
+    // Garage already scaled total-health before deriving both phase thresholds.
+    if(!garage){c.Op(3,4,4,31);c.Op(3,5,5,31);}
+    c.Resume(count-7,stock);
     c.Here(duplicate);c.Op(U16,0);c.Op(Ret);
     const auto ret=c.Redirect(count-1);
     c.Call(Sid("get-object-max-health"),34,{1});c.Call(Sid("get-object-health"),35,{1});
-    c.Event(boss_setup::Readback,46,{32,1,4,5,34,35});c.body.push_back(ret);
+    c.Event(boss_setup::Readback,46,{32,actor,4,5,34,35});c.body.push_back(ret);
     return true;
 }
 inline void Boss(Code c,Edit edit,unsigned count){
@@ -158,15 +192,21 @@ inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Progr
     Code c{out.body,symbols};
     if(route.edit<=Edit::Full)Hunted(c,route.edit);
     else if(route.edit==Edit::LiveMenu)PauseMenu(c);
+    else if(route.edit==Edit::CourtSet){
+        if(!SetupBoss(c,fn.count,boss_rooms::Court))return false;
+    }else if(route.edit>=Edit::CourtOpening)ScriptBoss(c,route.edit);
     else if(route.edit>=Edit::Preparation)Preparation(c,route.edit);
     else if(route.moduleId==boss_rooms::Reinforcements){
         if(!ArcadeScript(c,route.edit))return false;
     }else if(route.edit==Edit::FirstArrivals||route.edit==Edit::SecondArrivals){
         std::vector<Id> producer;
         if(!Producer(schema,producer)||!Arrivals(c,route.edit==Edit::FirstArrivals?1u:2u,producer))return false;
-    }else if(const auto sub=BossRoute(route.moduleId)){
-        if(!SetupBoss(c,fn.count,sub))return false;
-    }else Boss(c,route.edit,fn.count);
+    }else if(const auto sub=BossRoute(route.moduleId);sub&&route.edit==Edit::Health&&sub!=boss_rooms::Rat){
+        if(!SetupBoss(c,fn.count,sub,route.index))return false;
+    }else{
+        Boss(c,route.edit,fn.count);
+        if(route.edit==Edit::Attacked)ScriptBoss(c,route.edit);
+    }
     fn.count=c.Pc();out.body.insert(out.body.end(),symbols.begin(),symbols.end());
     fn.code=reinterpret_cast<Id>(out.body.data());fn.symbols=fn.code+8ULL*fn.count;
     fn.size=12+4ULL*out.body.size();out.fn=fn;return true;
@@ -219,7 +259,8 @@ inline bool EnsureRules(Id schema,Id name){
     const auto first=std::find_if(std::begin(routes),std::end(routes),[&](const auto& r){return r.moduleId==name||r.ownerId==name;});
     if(first==std::end(routes))return true;
     const unsigned index=static_cast<unsigned>(first-std::begin(routes));
-    const unsigned bit=first->edit<=Edit::Full?es::HuntedRule:first->edit==Edit::Reset?es::ResetRule:(1u<<(index+3));
+    const unsigned bit=first->edit<=Edit::Full?es::HuntedRule:first->edit==Edit::Reset?es::ResetRule:
+        first->moduleId==boss_rooms::CourtWaves?1u<<30:(1u<<(index+3));
     std::lock_guard g(rulesLock);
     auto& previous=registries[index];
     const Id now=GetTickCount64();

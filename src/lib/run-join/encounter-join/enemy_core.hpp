@@ -1150,7 +1150,13 @@ private:
             if(plan.die&&!plan.reading.killed)ApplyPeerDeath(natives,plan,generation,now);
             if(plan.namedRetired||plan.skipCommit)continue;
             // Never to nothing: a copy at nothing there dies by itself, or by the kill that reports.
-            if(plan.lowerTo>0.0f && plan.reading.health-plan.lowerTo>=EnemyDamageMin){
+            // Only a living, bound script copy follows a host increase (phase
+            // clamp or reset). FollowMelee above can veto either direction.
+            bool mirror=false;
+            if constexpr(requires{natives.ScriptedHealth(plan.id);})
+                mirror=plan.namedGeneration&&plan.pairedRoot&&plan.lowerTo>0&&plan.reading.health>0&&
+                    plan.lowerTo!=plan.reading.health&&natives.ScriptedHealth(plan.id);
+            if(mirror||(plan.lowerTo>0.0f && plan.reading.health-plan.lowerTo>=EnemyDamageMin)){
                 if(!CheckNamed(natives,plan))continue;
                 natives.SetHealth(plan.id,plan.lowerTo);plan.lowered=true;
                 if constexpr(requires{natives.ObserveRosterHealth(plan.id,plan.reading.health,plan.lowerTo);})

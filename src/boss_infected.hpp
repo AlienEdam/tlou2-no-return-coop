@@ -57,10 +57,37 @@ constexpr bool SupportedBody(Id id,Id archetype){
     if(SuperStalker(id))return kind==infected_archetype::Kind::Unknown||kind==infected_archetype::Kind::Stalker;
     return infected_archetype::OrdinaryRoot(kind);
 }
+// Bound the accepted suffixes by the number of authored uses of that source.
+constexpr const boss_rooms::Role* ExactRole(Id sub,Id id){
+    using namespace boss_rooms;
+    const auto* room=Find(sub);
+    if(!room||!id||room->arrivals!=Arrivals::Host)return nullptr;
+    for(const auto& role:room->roles){
+        if(role.identity!=Identity::Returned){
+            if(id==role.source)return &role;
+        }else{
+            std::uint16_t ordinal{};
+            for(auto phases=role.phases;phases;phases&=phases-1)
+                if(ScriptId(role.source,ordinal++)==id)return &role;
+        }
+    }
+    return nullptr;
+}
+constexpr bool ScriptRoom(Id sub){return sub==boss_rooms::Court||sub==boss_rooms::Duo||sub==boss_rooms::Rat;}
+constexpr bool MatchesType(const boss_rooms::Role& role,Id archetype){
+    using namespace boss_rooms;
+    const auto kind=infected_archetype::FromActor(archetype);
+    if(!archetype)return false;
+    if(role.kind==Kind::SuperStalker)return kind==Kind::Stalker||kind==Kind::Unknown;
+    if(role.kind==Kind::Bloater)return kind==Kind::Bloater||(kind==Kind::Unknown&&archetype!=SpecialType);
+    return kind==role.kind;
+}
 // A named map actor has no c-spawn-npc ordinal. Give its regular roster row
 // a domain separate from the retail spawners. Handles, generation, position,
 // discovery order and local time are deliberately absent from this key.
 constexpr Id NamedKey(Id sub,Id id,Id archetype,unsigned npcClass=0,unsigned skeleton=0){
+    const auto* exact=ExactRole(sub,id);
+    if(ScriptRoom(sub)&&(!exact||!skeleton||!MatchesType(*exact,archetype)))return 0;
     if(boss_rooms::HasNames(sub,boss_rooms::Identity::HumanName)){
         if(!id||!archetype||!skeleton||(npcClass!=0x2badd30&&npcClass!=0x2b9c020)||
            infected_archetype::FromActor(archetype)!=infected_archetype::Kind::Unknown||
@@ -71,6 +98,13 @@ constexpr Id NamedKey(Id sub,Id id,Id archetype,unsigned npcClass=0,unsigned ske
         return hash;
     }
     const bool infected=boss_rooms::HasNames(sub,boss_rooms::Identity::InfectedName);
+    if(exact&&infected){
+        if(npcClass!=0x2b9e658)return 0;
+        Id hash=Sid("nr-boss-exact-infected");
+        for(const auto word:{sub,id,archetype,Id{skeleton}})for(unsigned i=0;i<8;++i)
+            hash=(hash^static_cast<std::uint8_t>(word>>(i*8)))*1099511628211ULL;
+        return hash;
+    }
     if(infected){
         if(!SupportedBody(id,archetype))return 0;
     }else if(sub!=Rattler||!Known(id)||infected_archetype::FromActor(archetype)!=infected_archetype::Kind::Clicker)return 0;
@@ -99,6 +133,7 @@ constexpr const boss_rooms::Role* ArcadeRole(Id id){
     return nullptr;
 }
 constexpr bool EligibleId(Id sub,Id id){
+    if(ScriptRoom(sub))return ExactRole(sub,id)!=nullptr;
     if(sub==Rattler)return Known(id);
     return sub!=Arcade||ArcadeRole(id);
 }
@@ -231,7 +266,7 @@ public:
         if(i==snapshot_.rows.size()){++snapshot_.full;return;}
         auto& row=snapshot_.rows[i];
         if(i==snapshot_.count){
-            if(snapshot_.room.sub==Rattler||snapshot_.room.sub==Arcade)for(unsigned j=0;j<i;++j)
+            if(snapshot_.room.sub==Rattler||snapshot_.room.sub==Arcade||ScriptRoom(snapshot_.room.sub))for(unsigned j=0;j<i;++j)
                 if(snapshot_.rows[j].body.id==body.id)row.ambiguous=snapshot_.rows[j].ambiguous=true;
             ++snapshot_.count;row.body=body;row.first=now;
         }
@@ -313,7 +348,7 @@ public:
         for(unsigned i=0;i<data.count;++i){
             const auto& r=data.rows[i];
             if(i)out+=',';
-            const auto* role=room.sub==Arcade?ArcadeRole(r.body.id):boss_rooms::Actor(room.sub,r.body.id,r.spawner);
+            const auto* role=ScriptRoom(room.sub)?ExactRole(room.sub,r.body.id):room.sub==Arcade?ArcadeRole(r.body.id):boss_rooms::Actor(room.sub,r.body.id,r.spawner);
             const auto source=role&&role->source?role->source:r.named?r.body.id:r.spawner;
             out+="{\"role\":\""+std::string(role?role->name:"unknown")+"\",\"roleSource\":"+to_string(source)+
                 ",\"paired\":"+to_string(r.paired!=0)+",\"refused\":\""+(r.paired?"":r.gate)+"\",";
