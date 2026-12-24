@@ -58,6 +58,14 @@ class Service {
 public:
     Resolver dns;
     lobby::State lobby;
+    std::condition_variable replyWake;
+    bool replyPending{}; // Protected by the join mutex, like the path.
+    void CheckMenuReply(){
+        if(lobby.menuTag&&lobby.phase==lobby::Phase::Joining&&path.advertised.port){
+            replyPending=true;
+            replyWake.notify_one();
+        }
+    }
     Path path;
     Diagnostics diag;
     std::uint64_t guestTicket{};
@@ -72,7 +80,7 @@ public:
         }
     }
     void Clear(){
-        punchLogged=menu_=initialCheckDone_=false;observedBy_={};
+        replyPending=punchLogged=menu_=initialCheckDone_=false;observedBy_={};
         lobby.Stop();path.Clear();discovery_={};guestTicket=0;hostEnteredRun_=false;hostEnded_=false;discovering_=false;dnsGeneration_=0;retryStun_=0;diag={};
     }
     void Begin(bool guest,const Code& code,std::uint64_t ticket,std::uint64_t now,bool menu=false){
@@ -80,9 +88,8 @@ public:
         Clear();menu_=menu;Nonce capability=code.value;
         if(!guest&&!menu)join_flow::Random(capability.data(),capability.size());
         path.Begin(guest,capability,now);
-        if(guest)path.Target(code.endpoint,now);
+        if(guest&&code.endpoint.port)path.Target(code.endpoint,now);
         guestTicket=ticket;
-        if(menu&&guest){diag.reach="connecting";return;} // The guest needs no return code or DNS.
         dns.Request();dnsGeneration_=dns.generation.load();diag.reach="discovering";
     }
     void Lookup(join_flow::Code code,std::uint64_t ticket,std::uint64_t now){
@@ -183,7 +190,7 @@ public:
         path.Tick(now,send);
         if(!path.active){if(lobby.Automatic())lobby::trace::Record(lobby.Trace(),now,"punching","timeout");diag.reach="expired";return;}
         if(path.paired||path.setupPinned){discovering_=false;diag.reach="authenticated direct";return;}
-        if(menu_&&path.guest){if(path.peer.port)diag.reach="peer reachable";return;}
+        if(menu_&&path.guest&&path.peer.port){discovering_=false;diag.reach="peer reachable";return;}
         if(dns.unavailable){diag.reach="STUN unavailable";return;}
         if(menu_||!path.peer.port||!path.advertised.port){
             const auto res=dns.result.load();
@@ -219,7 +226,10 @@ public:
                 for(const auto& p:discovery_.probes)if(p.server==from&&p.mapped.port){observed=p.mapped;break;}
                 if(!menu_)path.advertised=discovery_.First();
                 else{
-                    if(!path.advertised.port){path.advertised=observed;observedBy_=from;}
+                    if(!path.advertised.port){
+                        path.advertised=observed;observedBy_=from;
+                        CheckMenuReply();
+                    }
                     else if(observed!=path.advertised)
                         join_observation::Note(join_observation::Stun,"different_endpoint",observed.ip,observed.port);
                     if(discovery_.Count()>=2)RefreshMapping();

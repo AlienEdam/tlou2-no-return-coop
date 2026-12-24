@@ -231,6 +231,7 @@ public:
     Code code{};
     Failure Warning()const{return warning_;}
     bool Active()const{return ticket!=0;}
+    Tick InviteDeadline()const{return guest?targets.until:expires_;}
     void Host(Tick attempt,std::uint16_t port){
         ticket=attempt;base=port;guest=false;requested.store(ticket);
     }
@@ -239,7 +240,7 @@ public:
         if(!identity_)identity_=std::make_shared<join_flow::Ephemeral>();
         candidates_[invite.typed?2:0].live=invite.inside.port!=0;
         candidates_[1].live=invite.outside.port!=0;
-        candidates_[3].live=invite.observed.port!=0;
+        candidates_[3].live=invite.observed.port!=0||invite.MenuExchange();
     }
     void Stop(Failure why){
         if(!Active())return;

@@ -1,6 +1,6 @@
 // Included in native_join::ui. The host box uses the existing copy field.
 // Other setup boxes carry no editable fields and own their Cancel action.
-enum class Panel {None,TryingPublic,TryingLocal,WaitHost,WaitGuest,WaitArrival,TryingDirect};
+enum class Panel {None,TryingPublic,TryingLocal,WaitHost,WaitGuest,WaitArrival,TryingDirect,TryingFallback};
 inline Panel setupPanel{};
 inline native_address::Weak panelLife;
 inline std::uint64_t panelTicket{};
@@ -8,6 +8,7 @@ inline constexpr auto SetupBody=menu::Sid("NATIVE_COOP_SETUP_BODY");
 inline const char* PanelText(Panel p){
     switch(p){
     case Panel::TryingDirect:return "Checking all host addresses...";
+    case Panel::TryingFallback:return "Invite service unavailable. Trying the addresses in the code...";
     case Panel::TryingPublic:return "Checking the host...";
     case Panel::TryingLocal:return "Trying the local address...";
     case Panel::WaitArrival:return "Waiting for the other player";
@@ -70,7 +71,7 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
     setup::Invite invite;
     Failure warning{};
     internet::Snapshot mapping;
-    bool pending{};
+    bool pending{},fallback{};
     unsigned base{};
     {
         std::lock_guard guard(shared.mutex);
@@ -82,6 +83,7 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
         const bool failed=setup::gatewayFailed.load();
         if(s.code==setup::Code{}||(!current&&!failed))return;
         const bool currentDirect=s.directStarted&&svc.guestTicket==s.ticket;
+        fallback=currentDirect&&svc.lobby.MenuUnavailable();
         const auto observed=currentDirect?svc.path.advertised:setup::Endpoint{};
         warning=s.Warning();
         base=s.base;
@@ -128,10 +130,13 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
         body=invite.inside.port?"LAN is ready. Checking internet routes...":"Checking internet routes...";
         if(directCopy.requested)body+="<br>Wait for automatic copy or copy the code shown now.";
         else if(prompt.copyCode->DisplayOnly())body+="<br>Current code copied.";
+    }else if(fallback){
+        body+="<br>Invite service unavailable. Listening for direct connections.";
+        if(quiet)body+="<br>No partner connected. Check the network and UDP ports.";
     }else body+="<br>"+setup::HostAdvice(mapping,invite,base,quiet);
     if(invite.inside.port)body+="<br>Local address "+setup::Display(invite.inside);
     if(warning!=Failure::None)body+="<br>"+std::string(FailureText(warning));
-    else if(!quiet&&invite.outside.port&&mapping.CheckedPair())body+="<br>Waiting for a partner...";
+    else if(!quiet&&!fallback&&invite.outside.port&&mapping.CheckedPair())body+="<br>Waiting for a partner...";
     if(body!=directMessage){
         directMessage=body;body=address_editor::DirectBody(body);
         copyMessage.store(std::make_shared<const std::string>(body));

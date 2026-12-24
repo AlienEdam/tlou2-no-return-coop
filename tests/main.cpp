@@ -1359,6 +1359,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "coop_time.hpp"
 #include "hunted_routing.hpp"
 #include "host_join.hpp"
+#include "host_punch.hpp"
 #include "punch_routes.hpp"
 #include "host_reply.hpp"
 #include "setup_menu.hpp"
@@ -1578,7 +1579,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="join-outfits"){join_outfit_tests::Run();r23_partner_appearance_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="short-code"){rendezvous_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="host-reply"){host_reply_tests::Run();host_reply_tests::Deadlines();return 0;}
-        if(argc==2&&std::string_view(argv[1])=="host-join"){host_join_tests::Run();punch_routes::Run();host_reply_tests::Run();setup_menu_tests::History();setup_return_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="host-join"){host_join_tests::Run();punch_routes::Run();host_punch_tests::Run();host_reply_tests::Run();setup_menu_tests::History();setup_return_tests::Run();return 0;}
         if(argc==3&&std::string_view(argv[1])=="setup-replay"){
             setup_menu_tests::Replay(std::cin,argv[2]);return 0;
         }
@@ -2431,7 +2432,7 @@ int main(int argc,char** argv){
             if(argc!=1)return 0;
         }
         if(argc==1)boss_start_tests::Run();
-        if(argc==1){host_join_tests::Run();punch_routes::Run();host_reply_tests::Run();Units();partner_health_tests::Run();partner_input_tests::Run();post_anim_velocity_tests::Run();leg_ground_tests::Run();replica_bound_frame_tests::Run();infected_render_tests::Run();boss_infected_tests::motion::Run();boss_infected_tests::channels::Run();std::cout<<"PASS attachment overlap and pose continuity, retail clock and player-damage call contracts, partner entry wait, enemy replication and inherited standalone regressions\n";}
+        if(argc==1){host_join_tests::Run();punch_routes::Run();host_punch_tests::Run();host_reply_tests::Run();Units();partner_health_tests::Run();partner_input_tests::Run();post_anim_velocity_tests::Run();leg_ground_tests::Run();replica_bound_frame_tests::Run();infected_render_tests::Run();boss_infected_tests::motion::Run();boss_infected_tests::channels::Run();std::cout<<"PASS attachment overlap and pose continuity, retail clock and player-damage call contracts, partner entry wait, enemy replication and inherited standalone regressions\n";}
         else if(argc==4&&std::string_view(argv[1])=="tw-root-hardware")tw_root_hardware_tests::ReplayFile(argv[2],argv[3]);
         else if(argc==3&&std::string_view(argv[1])=="tw-duplex-trace")tw_duplex_tests::TracePair(argv[2]);
         else if(argc==3&&std::string_view(argv[1])=="tw-movement-capture")TestTwelveWeeksMovementCapture(argv[2]);

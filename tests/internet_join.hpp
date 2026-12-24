@@ -90,6 +90,23 @@ inline void States(){
         Require(!map.Tick(1800000,false)&&map.Tick(1800001,false)&&router.adds==adds+2,"renewal at 30 minutes during play");
     }
     Require(router.ports.size()==1&&router.ports.at(28773)==1,"teardown and conflict rollback");
+    // An early renewal can only lose a working invite. HOST and COPY both wait half an hour.
+    for(bool verify:{false,true}){
+        Router host;
+        ij::Mapping m(host,28771,true,verify);
+        Require(m.Tick(0,true)&&m.Get().lease==3600&&host.adds==2,"one-hour lease");
+        const auto first=m.Get().port;
+        for(std::uint64_t at=100;at<1800000;at+=100)
+            Require(!m.Tick(at,true)&&m.Get().state==Ready&&m.Get().port==first,"invite route changed before 30 minutes");
+        Require(host.adds==2&&!host.deletes,"router touched before 30 minutes");
+        Require(m.Tick(1800000,true)&&host.adds==4&&m.Get().port==first,"renewal keeps the ports");
+        host.refuse=true;
+        Require(m.Tick(3600000,true)&&m.Get().state==Ready&&host.adds==5,"previous renewal survives refusal");
+        Require(!m.Tick(3659999,true)&&m.Tick(3660000,true)&&host.adds==6,"retry in one minute");
+        Require(m.Tick(5399999,false)&&m.Get().state==Ready,"lease retired early");
+        Require(m.Tick(5400000,false)&&m.Get().state==Waiting&&host.ports.empty(),"expired route still published");
+    }
+    std::cout<<"PASS r804 HOST and COPY leave a working pair alone for 30 minutes, then renew, retry and expire\n";
     Router switchRole;
     {ij::Mapping m(switchRole,28771,true);m.Tick(10,true);
      Require(m.Tick(11,false,false)&&switchRole.ports.empty()&&m.Get().field.empty(),"guest releases its hosting lease");

@@ -954,7 +954,7 @@ inline void Frame(bool (*mainMenuActive)()) {
      const auto now=GetTickCount64();
      if(svc.lobby.phase==lobby::Phase::Publishing&&(lobby::workerUnavailable||now>=svc.lobby.publishBy))
          {lobby::trace::Record(svc.lobby.Trace(),now,"publication",lobby::workerUnavailable?"worker_unavailable":"timeout");svc.lobby.Fallback();}
-     if(svc.lobby.phase==lobby::Phase::Lookup){
+     if(svc.lobby.phase==lobby::Phase::Lookup&&!svc.lobby.menuTag){
          if(shared.flow.State()!=Stage::EnteringAddress||shared.flow.Attempt()!=svc.lobby.ticket||scene!=Scene::Menu)
              {lobby::trace::Record(svc.lobby.Trace(),now,"lookup","left_or_reset");svc.Clear();}
          else if(lobby::workerUnavailable||svc.lobby.NoOffer(now)){

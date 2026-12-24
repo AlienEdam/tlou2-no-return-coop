@@ -54,6 +54,7 @@ struct Invite {
     }
     bool operator==(const Invite&)const=default;
     Endpoint First()const{return outside.port?outside:inside.port?inside:observed;}
+    bool MenuExchange()const{return enabled&&internetAllowed&&tag&&!typed&&secret!=join_flow::OpenCode;}
     std::string Text()const{
         if(typed||(!inside.port&&!outside.port&&!observed.port)||(inside.port&&!Local(inside))||
            (outside.port&&!Public(outside))||secret==join_flow::OpenCode)return {};

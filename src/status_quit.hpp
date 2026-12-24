@@ -91,7 +91,8 @@ struct Completion {
     static void Reported(){if(reported)SetEvent(reported);}
     ~Completion(){Reported();if(drained)SetEvent(drained);}
 };
-// Opt-in hosting finishes gateway cleanup before signalling completion.
+// A blocking router call can outlive the exit budget. It keeps its own state,
+// so the exit goes on and any unfinished cleanup is left to the lease.
 struct Workers {
     std::jthread lobby,resolver,gateway;
     Completion complete;

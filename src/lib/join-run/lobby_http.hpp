@@ -1,6 +1,7 @@
 #pragma once
 #include "lobby_worker.hpp"
 #include "lobby_request.hpp"
+#include <chrono>
 #include <ctime>
 
 namespace native_join::lobby {
@@ -67,13 +68,17 @@ inline void Serve(std::stop_token stop) {
     std::uint64_t generation{};
     AttemptLimit attempts;
     while(!stop.stop_requested()){
-        Sleep(150);
         State job;
         std::string local;
         auto& svc=direct::service;
         Work work;
         {
-            std::lock_guard guard(shared.mutex);
+            std::unique_lock guard(shared.mutex);
+            // Whichever arrives last, the validated offer or our first
+            // observation, wakes this worker. Recheck the whole job below.
+            svc.replyWake.wait_for(guard,std::chrono::milliseconds(WorkerIntervalMs),[&]{return svc.replyPending;});
+            svc.replyPending=false;
+            if(stop.stop_requested())break;
             job=svc.lobby;
             work=Prepare(job,svc,shared,GetTickCount64(),exchange.get(),generation);
             if(work==Work::Run)local=svc.LocalCode();
@@ -92,7 +97,7 @@ inline void Serve(std::stop_token stop) {
                     continue;
                 }
                 transport=std::make_unique<Https>(stop);
-                exchange=std::make_unique<Exchange>(job.code);
+                exchange=std::make_unique<Exchange>(job.code,job.menuTag);
                 generation=job.generation;
             }
             transport->Start(job);

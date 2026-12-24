@@ -36,9 +36,11 @@ public:
         if(BCryptGenRandom(nullptr,reinterpret_cast<PUCHAR>(&nonce_),sizeof(nonce_),BCRYPT_USE_SYSTEM_PREFERRED_RNG)>=0)
             owner_=Label(nonce_);
     }
-    Gateway(std::stop_token stop,Route route) : Gateway(stop) {route_=route;fixedRoute_=true;}
-    Gateway(Route route, std::uint32_t target, unsigned short port) : Gateway() {
-        route_=route; target_=target; discoveryPort_=port; fixedRoute_=true;
+    Gateway(std::stop_token stop,Route route) : Gateway(stop) {
+        route_=route;fixedRoute_=true;
+    }
+    Gateway(Route route, std::uint32_t target, unsigned short port,std::stop_token stop={}) : Gateway(stop,route) {
+        target_=target; discoveryPort_=port;
     }
     Gateway(const Gateway&)=delete;
     ~Gateway(){ Close(); }
@@ -51,6 +53,7 @@ public:
     void Close(){ FreeUPNPUrls(&urls_); urls_={}; data_={}; }
     // Record the external pair before either Add, including an Add whose reply never arrives.
     bool Remember(unsigned base)const{
+        if(Stopping())return false;
         if(leaseFile.empty())return true;
         std::ofstream out(leaseFile.c_str());
         out<<base<<' '<<nonce_;out.close();
@@ -79,7 +82,12 @@ public:
             "UDP",nullptr,client,port,description,enabled,lease);
         Record("specific",external,expected,rc);
         if(rc==714){Record("readback",external,0,rc);return PortCheck::Missing;}
-        if(rc>0||(!rc&&(!*client||!*port||!*enabled||!*description))){
+        const auto routeChecks=[&]{
+            return (local_==client?1u:0u)|(std::to_string(expected)==port?2u:0u)|
+                (!std::strcmp(enabled,"1")||!_stricmp(enabled,"true")?4u:0u);
+        };
+        const auto incomplete=[&]{return !*client||!*port||!*enabled||(!*description&&routeChecks()!=7);};
+        if(rc>0||(!rc&&incomplete())){
             // Do not multiply a transport timeout into a long enumeration.
             const auto end=GetTickCount64()+1500;
             bool found=false;
@@ -98,8 +106,7 @@ public:
             }
             if(!found){Record("readback",external,0,rc?rc:-1);return rc==713?PortCheck::Missing:PortCheck::Unknown;}
         }else if(rc){Record("readback",external,0,rc);return PortCheck::Unknown;}
-        const unsigned checks=(local_==client?1u:0u)|(std::to_string(expected)==port?2u:0u)|
-            (!std::strcmp(enabled,"1")||!_stricmp(enabled,"true")?4u:0u)|(owner_==description?8u:0u);
+        const unsigned checks=routeChecks()|(owner_==description?8u:0u);
         unsigned seconds{};
         const auto end=lease+std::strlen(lease);
         const auto parsed=std::from_chars(lease,end,seconds);
@@ -108,8 +115,9 @@ public:
         const auto address=InetPtonA(AF_INET,client,&addr)==1?ntohl(addr.s_addr):0;
         Record("readback",external,checks,0,address);
         Record("lease",external,seconds,duration?0:-1);
-        if(!*client||!*port||!*enabled||!*description)return PortCheck::Unknown;
-        if(checks!=15)return PortCheck::Mismatch;
+        if(incomplete())return PortCheck::Unknown;
+        // A router can rewrite the label. Only the first three fields decide routing.
+        if((checks&7)!=7)return PortCheck::Mismatch;
         return duration?PortCheck::Match:PortCheck::Unknown;
     }
     bool Discover(std::uint32_t) {
@@ -129,6 +137,7 @@ public:
         return ok;
     }
     std::uint32_t External() const {
+        if(Stopping())return 0;
         char text[64]{}; in_addr address{};
         const auto rc=urls_.controlURL?UPNP_GetExternalIPAddress(urls_.controlURL,Service(),text):-1;
         const bool valid=!rc&&InetPtonA(AF_INET,text,&address)==1;
@@ -143,6 +152,7 @@ public:
         const auto to=std::to_string(internal), from=std::to_string(external);
         if (!lookup && (local_!=client || to!=port || owner_!=description)){Record("conflict",external,internal);return AddResult::Conflict;}
         if (lookup && lookup!=714) return AddResult::Refused;
+        if(Stopping())return AddResult::Refused;
         const int error=UPNP_AddPortMapping(urls_.controlURL,Service(),from.c_str(),to.c_str(),local_.c_str(),
             owner_.c_str(),"UDP",nullptr,std::to_string(lease).c_str());
         Record(!lookup?"renew":"add",external,internal,error);

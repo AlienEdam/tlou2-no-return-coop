@@ -8,7 +8,7 @@
 namespace native_join {
 enum class Scene : std::uint8_t { Menu, Loading, Hub, Encounter, Other };
 enum class Stage : std::uint8_t { Solo, CheckingHost, Selecting, Connecting, AwaitingRules, ConfirmingRun, LoadingRun, Joined, Ending, Failed, EnteringAddress, Hosting, HostSetup, WaitingHost };
-enum class Failure : std::uint8_t { None, MissingAddress, Unavailable, Incompatible, Cancelled, TimedOut, NativeRefused, Disconnected, PromptUnavailable, MenuTransition, EncounterWait, EncounterClock, EntryPeerLeft, DirectUnavailable, LobbyUnavailable, LobbyTimeout, InviteFailed, NoOffer, UpdateNeeded, Full, NoResponse, SetupCancelled, WrongInvite, NoAdapter, UnsupportedRun, ProfileMismatch, JoinMode, HoldoutWait };
+enum class Failure : std::uint8_t { None, MissingAddress, Unavailable, Incompatible, Cancelled, TimedOut, NativeRefused, Disconnected, PromptUnavailable, MenuTransition, EncounterWait, EncounterClock, EntryPeerLeft, DirectUnavailable, LobbyUnavailable, LobbyTimeout, InviteFailed, NoOffer, UpdateNeeded, Full, NoResponse, SetupCancelled, WrongInvite, NoAdapter, UnsupportedRun, ProfileMismatch, JoinMode, HoldoutWait, DirectOnlyTimeout };
 struct Effects {
     bool probe{},select{},connect{},continueRun{},unpair{},removeActor{},sendLeave{},showFailure{},promptAddress{};
 };
