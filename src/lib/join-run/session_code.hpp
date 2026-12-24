@@ -18,7 +18,7 @@ inline bool internetAllowed=true;
 inline const char* OtherMode(){
     // An older version defaults to the other mode, so a code alone cannot tell
     // these apart. Matching versions come first.
-    return "This code is from another version of the mod or another join mode. Install the same version on both PCs and use the same JoinFlow setting.";
+    return "The other PC uses another version of the mod or another join mode. Install the same version on both PCs and use the same JoinFlow setting.";
 }
 // A cancelled discovery must never publish into a later HOST dialog.
 struct GatewayResult {

@@ -115,6 +115,16 @@ inline void Run(){
         }
         Check(quiet.CurrentRoom()==each,"rooms still open without a file writer");
     }
+    // Check straight after each callback, before another draw can clear it.
+    const auto edge=[&](motion::Journal& j){
+        auto a=who;a.room={17,29,2,1};a.handle=5;a.rigAddress=0x1000;j.SetRoom(a.room);
+        j.Observe({a,1,16000,Before,{},-1,true,true});
+        const auto before=j.Waiting();
+        j.PairEdge(a.host?a.hostId:a.guestId,a.handle,a.generation,1,16100,"hand-back","test",0);
+        return j.Waiting()-before;
+    };
+    motion::Journal kept,idle;idle.saving=false;
+    Check(edge(kept)>0&&edge(idle)==0&&idle.Waiting()==0,"a hand-back leaves a row only while recording");
     quiet.SetRoom({});
     Check(quiet.Waiting()==0&&quiet.Status().find("\"observations\":140000")!=std::string::npos&&
           quiet.Status().find("\"queueDrops\":0")!=std::string::npos,"no movement rows wait when nothing will save them");

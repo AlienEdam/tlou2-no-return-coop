@@ -579,6 +579,7 @@ public:
         const auto live=CurrentPair(found->actor);
         movement_.Edge(active_.pairMotion,found->motion,found->actor,frame,us,event,writer,action,move,live);
         movement_.Sample(active_.pairMotion,found->motion,found->actor,frame,us,live,writer);
+        if(!saving.load(std::memory_order_relaxed))active_.pairMotion.clear();
     }
     // Only the file writer empties these batches. Set once at startup, before
     // any callback: without a writer, keep the live identities and drop the rows.
@@ -721,7 +722,8 @@ public:
            live.occurrence!=a.occurrence||live.guestId!=a.guestId||live.hostId!=a.hostId){++writerInvalid;return;}
         if(a.kind!=Dog&&w.firstFrame==w.lastFrame&&w.lastFrame&&SameMotionLife(live,a))
             movement_.Written(active_.pairMotion,it->second.motion,w,delta);
-        if(quiet||!saving.load(std::memory_order_relaxed))return;
+        if(!saving.load(std::memory_order_relaxed)){active_.pairMotion.clear();return;}
+        if(quiet)return;
         if(active_.writers.size()>=QueueLimit){++writerDrops;return;}
         active_.writers.push_back(w);
     }

@@ -373,7 +373,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             result_trace::Exit("flush start");
             if(history_log::archive)combat_history::Flush(folder,true);
             if(!result_trace::Expired()&&camera_history::enabled)camera_history::Flush(folder,true);
-            if(!result_trace::Expired()&&recording::options.MotionFile())enemy_motion::Flush(folder);
+            if(!result_trace::Expired()&&recording::options.Motion())enemy_motion::Flush(folder);
             if(!result_trace::Expired()&&recording::options(L"TraceInfectedBinding"))infected_binding::Flush(folder);
             if(!result_trace::Expired()&&recording::options(L"TracePlayerMovement"))player_traversal::Flush(folder);
             if(!result_trace::Expired()&&rescue_alignment::enabled)rescue_alignment::Flush(folder);
@@ -409,7 +409,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         }
         if(result_trace::Expired())return;
         runner_trace::Flush(GetTickCount64());
-        if(recording::options.MotionFile())enemy_motion::Flush(folder);
+        if(recording::options.Motion())enemy_motion::Flush(folder);
         if(recording::options(L"TraceInfectedBinding"))infected_binding::Flush(folder);
         if(!recorder->finishing.load())camera_history::WatchMouse(GetTickCount64());
         if(camera_history::enabled)camera_history::Flush(folder,recorder->finishing.load());
