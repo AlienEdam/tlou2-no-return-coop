@@ -41,7 +41,6 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
     lost = game if cleanup == "lost-game" else control
     events, leases = [], []
     expires = {}
-    fallback = {game, control} if cleanup in ("fallback", "finite-refused") else {control} if cleanup == "mixed" else set()
     base = 28771
     occupied = base + 2
     if pc3:
@@ -231,12 +230,12 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
                         writes.append(port)
                         leases.append((port, seconds))
                         events.append(("add", port))
-                        if port in fallback and (seconds == 600 or cleanup == "finite-refused"):
+                        if cleanup == "finite-refused":
                             self.fault(725)
                             return
-                        assert seconds == (3600 if port in fallback else 600)
+                        assert seconds == 3600
                         if cleanup == "lease":
-                            now = 0 if writes.count(port) == 1 else 300
+                            now = 0 if writes.count(port) == 1 else 1800
                             expires[port] = now + int(args["NewLeaseDuration"])
                         if port == occupied:
                             self.fault(718)
@@ -327,18 +326,14 @@ def run(exe, pc3=False, replacement=None, cleanup=None):
         assert calls == ["SSDP", "description", "GetExternalIPAddress"] and not entries
         return
     if cleanup == "finite-refused":
-        assert leases == [(game, 600), (game, 3600)] and not entries and not deletes
+        assert leases == [(game, 3600)] and not entries and not deletes
         return
     if cleanup == "stall":
         assert readbacks == [game, control, control] and not deletes and set(entries) == {game, control}
         return
     if cleanup == "lease":
-        assert writes == [game, control] * 2 and not deletes and expires == {game: 900, control: 900}
-        assert all(899 < expires[p] <= 900 for p in entries) and set(entries) == {game, control}
-        return
-    if cleanup in ("fallback", "mixed"):
-        expected = [(game, 600)] + ([(game, 3600)] if game in fallback else []) + [(control, 600), (control, 3600)]
-        assert leases == expected * 2 and deletes == [control, game] and not entries
+        assert writes == [game, control] * 2 and not deletes and expires == {game: 5400, control: 5400}
+        assert set(entries) == {game, control}
         return
     if cleanup:
         kept = set()
@@ -407,9 +402,9 @@ if __name__ == "__main__":
     for case in ("exit", "immediate", "exit-fault", "stall", "stop-address"):
         run(sys.argv[1], cleanup=case)
     print("PASS r804 bounded hosted exit during cleanup and setup, normal deletion and transient fault")
-    for case in ("finite-refused", "lease", "fallback", "mixed"):
+    for case in ("finite-refused", "lease"):
         run(sys.argv[1], cleanup=case)
-    print("PASS r804 600-second HOST lease, 725 fallback, mixed renewals and natural expiry")
+    print("PASS r804 one-hour HOST lease, 30-minute renewal, refused lease and natural expiry")
     for case in ("lost-game", "lost-control", "lost-rewrite", "lost-retry", "lost-missing", "lost-other"):
         run(sys.argv[1], cleanup=case)
     print("PASS r804 lost Add response on either listener, exact-label rollback and retry")

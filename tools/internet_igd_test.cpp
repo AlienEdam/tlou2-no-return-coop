@@ -88,13 +88,12 @@ int main(int argc,char** argv) {
         pair.gameplay=gateway.Readback(29101,29101);
         pair.control=gateway.Readback(29102,29102);
         if(!pair.CheckedPair()||!PublicInvite(pair))return 27;
-        if(mode=="cleanup-lease"||mode=="cleanup-fallback"||mode=="cleanup-mixed"){
-            const unsigned seconds=mode=="cleanup-fallback"?3600u:600u;
-            if(pair.lease!=seconds||map.Tick(seconds*500-1,true)||!map.Tick(seconds*500,true)||
-               map.Get().state!=State::Ready||map.Get().lease!=seconds)return 31;
+        if(mode=="cleanup-lease"){
+            if(pair.lease!=3600||map.Tick(1799999,true)||!map.Tick(1800000,true)||
+               map.Get().state!=State::Ready||map.Get().lease!=3600)return 31;
         }
         if(mode=="cleanup-renew"||mode=="cleanup-first-renew"){
-            if(!map.Tick(300000,true)||map.Get().state!=State::Ready)return 28;
+            if(!map.Tick(1800000,true)||map.Get().state!=State::Refused)return 28;
         }
         if(mode=="cleanup-lease")return map.Release()?32:0; // Neither exit lookup gets a reply.
         if(mode=="cleanup-stuck"&&map.Release())return 29;
@@ -105,15 +104,15 @@ int main(int argc,char** argv) {
         if(!map.Tick(0,true)||map.Get().state!=State::Ready||map.Get().port!=29100)return 20;
         for(auto expected:{PortCheck::Match,PortCheck::Missing,PortCheck::Match})
             if(gateway.Readback(29101,29101)!=expected||gateway.Readback(29102,29102)!=PortCheck::Match)return 21;
-        if(mode!="cancel"&&(!map.Tick(300000,true)||
-           map.Get().state!=State::Ready))return 22;
+        if(mode!="cancel"&&(!map.Tick(1800000,true)||
+           map.Get().state!=(mode=="restored"?State::Ready:State::Refused)))return 22;
         return map.Release()?0:23;
     }
     if(pc3){
         if(!gateway.Discover(gateway.Lan()))return 9;
         for(unsigned external:{28776u,28778u}){
-            auto add=[&]{return gateway.Add(external,28772,HostLeaseSeconds)==AddResult::Ok&&
-                                gateway.Add(external+1,28773,HostLeaseSeconds)==AddResult::Ok;};
+            auto add=[&]{return gateway.Add(external,28772,LeaseSeconds)==AddResult::Ok&&
+                                gateway.Add(external+1,28773,LeaseSeconds)==AddResult::Ok;};
             if(!add())return 10;
             for(unsigned i=0;i<(external==28776?2u:1u);++i){
                 Snapshot pair;
@@ -121,19 +120,19 @@ int main(int argc,char** argv) {
                 pair.control=gateway.Readback(external+1,28773);
                 if(!pair.CheckedPair())return 11;
             }
-            if(gateway.Add(external,28772,HostLeaseSeconds)!=AddResult::Relabeled||
-               gateway.Add(external+1,28773,HostLeaseSeconds)!=AddResult::Relabeled||
+            if(gateway.Add(external,28772,LeaseSeconds)!=AddResult::Conflict||
+               gateway.Add(external+1,28773,LeaseSeconds)!=AddResult::Conflict||
                !gateway.Remove(external)||!gateway.Remove(external+1))return 12;
         }
-        if(gateway.Add(28780,28772,HostLeaseSeconds)!=AddResult::Conflict||!gateway.Remove(28780))return 13;
-        if(gateway.Add(28781,28772,HostLeaseSeconds)!=AddResult::Relabeled||!gateway.Remove(28781))return 14;
-        if(gateway.Add(28782,28772,HostLeaseSeconds)!=AddResult::Ok||!gateway.Remove(28782))return 15;
+        if(gateway.Add(28780,28772,LeaseSeconds)!=AddResult::Conflict||!gateway.Remove(28780))return 13;
+        if(gateway.Add(28781,28772,LeaseSeconds)!=AddResult::Conflict||!gateway.Remove(28781))return 14;
+        if(gateway.Add(28782,28772,LeaseSeconds)!=AddResult::Ok||!gateway.Remove(28782))return 15;
         // Separate ports make the read, renew and cancel decisions independent.
         for(unsigned score=0;score<16;++score){
             const unsigned p=29000+5*score;
             const bool usable=(score&7)==7;
-            const auto expected=(score&3)!=3?AddResult::Conflict:score&8?AddResult::Ok:AddResult::Relabeled;
-            auto add=[&](unsigned ext){return gateway.Add(ext,28772,HostLeaseSeconds);};
+            const auto expected=(score&11)==11?AddResult::Ok:AddResult::Conflict;
+            auto add=[&](unsigned ext){return gateway.Add(ext,28772,LeaseSeconds);};
             if(add(p)!=AddResult::Ok||gateway.Readback(p,28772)!=(usable?PortCheck::Match:PortCheck::Mismatch)||
                !gateway.Remove(p))return 16;
             if(add(p+1)!=AddResult::Ok||add(p+1)!=expected||!gateway.Remove(p+1))return 17;

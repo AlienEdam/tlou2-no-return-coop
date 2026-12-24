@@ -153,14 +153,12 @@ public:
         char client[64]{}, port[16]{}, description[256]{};
         const auto lookup=Lookup(external,client,port,description);
         const auto to=std::to_string(internal), from=std::to_string(external);
-        if (!lookup && (local_!=client || to!=port)){Record("conflict",external,internal);return AddResult::Conflict;}
-        if (!lookup && owner_!=description){Record("relabeled",external,internal);return AddResult::Relabeled;}
+        if (!lookup && (local_!=client || to!=port || owner_!=description)){Record("conflict",external,internal);return AddResult::Conflict;}
         if (lookup && lookup!=714) return AddResult::Refused;
         if(Stopping())return AddResult::Refused;
         const int error=UPNP_AddPortMapping(urls_.controlURL,Service(),from.c_str(),to.c_str(),local_.c_str(),
             owner_.c_str(),"UDP",nullptr,std::to_string(lease).c_str());
         Record(!lookup?"renew":"add",external,internal,error);
-        if(error==725)return AddResult::LeaseRefused;
         return error==0 ? AddResult::Ok : error==718 ? AddResult::Conflict : AddResult::Refused;
     }
     bool Remove(unsigned port) const {
