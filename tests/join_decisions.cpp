@@ -106,7 +106,7 @@ int wmain(int argc,wchar_t** argv){
 #else
     (void)argv;
 #endif
-    for(auto id:{menu::JoinLabel,menu::CopyLabel,menu::DirectLabel,ui::AddressLabel,ui::AddressJoinLabel}){
+    for(auto id:{menu::JoinLabel,menu::DirectLabel,ui::AddressLabel,ui::AddressJoinLabel}){
         bool found{};std::cout<<ui::LocalizeHook(nullptr,id,&found)<<'|'<<found<<'\n';
     }
     for(unsigned state=0;state<=static_cast<unsigned>(Stage::EnteringAddress);++state)

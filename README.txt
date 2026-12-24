@@ -28,6 +28,9 @@ Install
 3. Use the same build on both PCs.
 
 Play
+The default co-op actions are INVITE and JOIN RUN. If both PCs set JoinFlow=2,
+use HOST and JOIN instead. Share the HOST code privately.
+
 1. The host selects INVITE, shares the copied code privately and enters the hideout.
 2. The guest selects JOIN RUN, types the code with its dash or pastes it, then picks a character.
    LAN and VPN players can still enter the host's IPv4 address instead.

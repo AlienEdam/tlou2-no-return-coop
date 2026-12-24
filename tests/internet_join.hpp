@@ -7,6 +7,7 @@
 #include "../src/lib/join-run/menu_document.hpp"
 #include "../src/lib/join-run/control.hpp"
 #include "../src/lib/join-run/network.hpp"
+#include "../src/lib/join-run/ui.hpp"
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -68,6 +69,16 @@ inline void States(){
         Require(!map.Tick(0,false)&&!router.discoveries,"closed board should not discover");
         Require(map.Tick(1,true)&&map.Get().state==Ready&&map.Get().field==ij::Code(router.wan,28773),"next free adjacent pair");
         Require(router.ports.size()==3&&router.ports.at(28774)==28772&&router.ports.at(28775)==28773,"mapped both original listeners");
+        // Without STUN, the old mapped code and a manually shared base address
+        // still describe the same pair of reachable ports.
+        if(!native_join::setup::enabled){
+            native_join::address_entry::Attempt typed,encoded;
+            typed.port=encoded.port=28771;
+            const auto field=map.Get().field;
+            Require(typed.Accept(0,L"203.0.113.99:28773")&&encoded.Accept(0,std::wstring(field.begin(),field.end()))&&
+                    typed.destination==encoded.destination&&typed.destination.ip==router.wan&&typed.destination.port==28773,
+                    "typed public address and saved mapped code use the same base port");
+        }
         Require(map.Get().Message()=="Join code copied!"&&map.Get().Message(false)=="Press Ctrl+C to copy the join code.","ready copy text");
         Require(map.Get().Status()=="{\"state\":\"ready\",\"externalPort\":28773,\"leaseSeconds\":3600}"&&
             map.Get().Status().find("203.0.113.99")==std::string::npos,"redacted status");
@@ -168,6 +179,7 @@ inline void Menu() {
     group.Number(HeightKey,434);group.Number(Sid("flowSpacing"),70);
     source.Text(Sid("name"),"buttonNewRun");source.Text(Sid("guid"),"7a47231396d5484c8eb485abea428cba");
     source.Text(Sid("class"),"Reference");source.Text(Sid("source"),"menu/components/button-default_autobright_lock.widget");
+    source.Text(Sid("parent"),"c97e6db599e3b54e999539b30a61f82b");
     source.Text(LabelKey,"NEW");source.Number(HeightKey,56);source.Number(OffsetYKey,0);
     over.Text(Sid("dataSource"),"New Run");source.Put(OverrideKey,6,reinterpret_cast<std::uint64_t>(&over.node));
     after.Text(Sid("parent"),"c97e6db599e3b54e999539b30a61f82b");after.Number(OffsetYKey,126);
@@ -177,24 +189,68 @@ inline void Menu() {
     Container nodes{};nodes.kind=5;nodes.count=29;nodes.values=entries.data();nodes.types=types.data();
     page.Put(NodesKey,5,reinterpret_cast<std::uint64_t>(&nodes));std::uint64_t root=reinterpret_cast<std::uint64_t>(&page.node);std::uint8_t type=6;
     Container doc{};doc.kind=5;doc.count=1;doc.values=&root;doc.types=&type;
-    PagePatch patch;Require(patch.Install(&doc)&&nodes.count==32,"native menu installation");
+    using namespace native_join;
+    const bool previous=setup::enabled;
+    const auto stock=ui::originalMessage;
+    static unsigned forwarded;
+    ui::originalMessage=[](void*,const void*){++forwarded;};
+    const bool active=shared.ports.active,pending=shared.ports.pending;
     auto node=[&](int i){return reinterpret_cast<Container*>(nodes.values[i]);};
-    Require(IsString(node(25),Sid("name"),"buttonJoinRun")&&IsString(node(26),Sid("name"),"buttonCopyJoinCode")&&
-        IsString(node(26),LabelKey,"NATIVE_COOP_COPY_JOIN_CODE")&&IsString(node(26),Sid("source"),"menu/components/button-default_autobright_lock.widget"),"adjacent native button and label");
-    Require(node(26)->values[Field(node(26),OffsetYKey)]==std::bit_cast<std::uint32_t>(252.f),"copy row placement");
-    Require(IsString(node(27),LabelKey,"NATIVE_COOP_DIRECT_INTERNET")&&
-            node(27)->values[Field(node(27),OffsetYKey)]==std::bit_cast<std::uint32_t>(378.f),"direct internet row");
-    patch.Restore();Require(nodes.count==29&&nodes.values==entries.data()&&nodes.types==types.data(),"native document restored");
-    PagePatch pair;
-    Require(pair.Install(&doc,true)&&nodes.count==31&&IsString(node(24),Sid("name"),"buttonNewRun")&&
-        IsString(node(25),Sid("name"),"buttonCopyJoinCode")&&IsString(node(26),Sid("name"),"buttonJoinRun")&&
-        node(25)->values[Field(node(25),OffsetYKey)]==std::bit_cast<std::uint32_t>(126.f)&&
-        node(26)->values[Field(node(26),OffsetYKey)]==std::bit_cast<std::uint32_t>(252.f)&&
-        node(27)->values[Field(node(27),OffsetYKey)]==std::bit_cast<std::uint32_t>(378.f)&&
-        node(11)->values[Field(node(11),HeightKey)]==std::bit_cast<std::uint32_t>(686.f),"two co-op rows and stock spacing");
-    pair.Restore();Require(nodes.count==29&&nodes.values==entries.data()&&nodes.types==types.data(),"two-row document restored");
+    for(bool paired:{false,true}){
+        setup::enabled=paired;
+        PagePatch patch;
+        Require(ui::InstallDocument(&patch,&doc)&&nodes.count==31&&node(24)==&source.node,"solo plus two co-op rows");
+        Require(IsString(node(25),Sid("name"),paired?"buttonCopyJoinCode":"buttonDirectInternet")&&
+                IsString(node(25),LabelKey,paired?"NATIVE_COOP_COPY_JOIN_CODE":"NATIVE_COOP_DIRECT_INTERNET")&&
+                IsString(node(26),Sid("name"),"buttonJoinRun")&&IsString(node(26),LabelKey,"NATIVE_COOP_JOIN_RUN"),"menu order");
+        for(unsigned i=0;i<nodes.count;++i)
+            Require(!IsString(node(i),Sid("name"),paired?"buttonDirectInternet":"buttonCopyJoinCode"),"absent action");
+        for(int i:{25,26}){
+            Require(IsString(node(i),Sid("parent"),"c97e6db599e3b54e999539b30a61f82b")&&
+                    IsString(node(i),Sid("source"),"menu/components/button-default_autobright_lock.widget")&&
+                    IsString(reinterpret_cast<Container*>(node(i)->values[Field(node(i),OverrideKey)]),Sid("dataSource"),""),
+                    "native focus group and detached override");
+        }
+        for(int i=24;i<=27;++i)
+            Require(node(i)->values[Field(node(i),OffsetYKey)]==std::bit_cast<std::uint32_t>(126.f*static_cast<float>(i-24)),"continuous rows");
+        Require(node(11)->values[Field(node(11),HeightKey)]==std::bit_cast<std::uint32_t>(686.f),"two-row height");
+        bool found{};
+        Require(std::string_view(ui::LocalizeHook(nullptr,paired?CopyLabel:DirectLabel,&found))==(paired?"HOST":"INVITE")&&found&&
+                std::string_view(ui::LocalizeHook(nullptr,JoinLabel,&found))==(paired?"JOIN":"JOIN RUN"),"visible labels");
+        std::array<std::uint64_t,40> msg{CopyButton};
+        forwarded=0;shared.ports.active=true;shared.ports.pending=false;
+        ui::MessageHook(&doc,msg.data());
+        Require(shared.ports.pending==paired&&!forwarded,"only HOST can use the COPY slot");
+        shared.ports.active=false;
+        if(!paired){
+            ui::MessageHook(&doc,msg.data());
+            Require(!forwarded&&!ui::modal.page,"retired click consumed");
+        }
+        msg[0]=Sid("messageBoxCancel");
+        ui::MessageHook(&doc,msg.data());
+        Require(forwarded==1,"ordinary Back reaches stock once");
+        patch.Restore();
+        Require(nodes.count==29&&nodes.values==entries.data()&&nodes.types==types.data()&&IsString(&over.node,Sid("dataSource"),"New Run"),"native document restored");
+    }
+    shared.ports.active=active;shared.ports.pending=pending;
+    ui::originalMessage=stock;setup::enabled=previous;
+    struct Focus {
+        std::array<std::uint64_t,40> widget{};
+        std::uintptr_t focus{};
+        std::uintptr_t Find(std::uintptr_t){return reinterpret_cast<std::uintptr_t>(widget.data());}
+        bool Within(std::uintptr_t child,std::uintptr_t){return child==Find(0);}
+        std::uintptr_t Focused(){return focus;}
+        void Take(std::uintptr_t target){focus=target;}
+    } ops;
+    ui::FocusReturn back;back.Request(&doc,7,10);
+    auto step=[&](unsigned frame,bool busy){
+        return back.Step(7,frame,true,true,busy,[](void*){return true;},[&](void* p){return ui::RestoreJoinFocusWith(p,ops);});
+    };
+    ops.widget[0x128/8]=JoinButton;
+    Require(!step(11,true)&&!step(12,false)&&!ops.focus&&step(13,false)==1&&ops.focus==ops.Find(0)&&!back.page,
+            "focus returns to JOIN RUN after the dialog settles");
     std::cout<<"PASS r674 HOST then JOIN rows, solo retained and menu document restored\n";
-    std::cout<<"PASS r270 adjacent native copy join code row, label, placement and document restoration\n";
+    std::cout<<"PASS r799 INVITE then JOIN RUN, no COPY action, native spacing, Back and focus return\n";
 }
 inline void Discovery() {
     WSADATA data{};Require(WSAStartup(MAKEWORD(2,2),&data)==0,"SSDP fixture sockets");

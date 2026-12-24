@@ -62,7 +62,7 @@ struct OwnedObject {
 };
 class PagePatch {
     Container* array_{};Container before_{};
-    std::unique_ptr<OwnedObject> button_,copy_,direct_,overrides_;
+    std::unique_ptr<OwnedObject> button_,first_,overrides_;
     std::vector<std::unique_ptr<OwnedObject>> layout_;
     std::vector<std::uint64_t> entries_;
     std::vector<std::uint8_t> types_;
@@ -72,7 +72,7 @@ public:
     PagePatch& operator=(const PagePatch&)=delete;
     ~PagePatch() {Restore();}
     bool Installed() const {return array_!=nullptr;}
-    bool Install(Container* document,bool twoButtons=false) {
+    bool Install(Container* document,bool setupFlow=false) {
         if(array_||!document||document->kind!=5||document->count!=1||!document->values||!document->types||document->types[0]!=6) return false;
         auto* page=reinterpret_cast<Container*>(document->values[0]);
         const auto n=Field(page,NodesKey);
@@ -107,21 +107,16 @@ public:
         overrides_=std::make_unique<OwnedObject>(*originalOverrides);
         if(!overrides_->String(Sid("dataSource"),""))return false;
         button_->values[o]=reinterpret_cast<std::uint64_t>(&overrides_->node);
-        copy_=std::make_unique<OwnedObject>(button_->node);
-        if(!copy_->String(Sid("name"),"buttonCopyJoinCode")||
-           !copy_->String(Sid("guid"),"815ce1bfe5fb4271a9265f4ce287dd62")||
-           !copy_->String(LabelKey,"NATIVE_COOP_COPY_JOIN_CODE")||!copy_->Shift(OffsetYKey,twoButtons?126.0f:252.0f))return false;
-        direct_=std::make_unique<OwnedObject>(button_->node);
-        if(!direct_->String(Sid("name"),"buttonDirectInternet")||
-           !direct_->String(Sid("guid"),"6329a2c0ddf54e57b211e29263ef960b")||
-           !direct_->String(LabelKey,"NATIVE_COOP_DIRECT_INTERNET")||!direct_->Shift(OffsetYKey,378.0f))return false;
+        // The native COPY slot is now used only by HOST in the setup flow.
+        first_=std::make_unique<OwnedObject>(button_->node);
+        if(!first_->String(Sid("name"),setupFlow?"buttonCopyJoinCode":"buttonDirectInternet")||
+           !first_->String(Sid("guid"),setupFlow?"815ce1bfe5fb4271a9265f4ce287dd62":"6329a2c0ddf54e57b211e29263ef960b")||
+           !first_->String(LabelKey,setupFlow?"NATIVE_COOP_COPY_JOIN_CODE":"NATIVE_COOP_DIRECT_INTERNET"))return false;
+        constexpr float row=56.0f+70.0f;
+        if(!first_->Shift(OffsetYKey,row)||!button_->Shift(OffsetYKey,2*row))return false;
         entries_.assign(nodes->values,nodes->values+nodes->count);
         types_.assign(nodes->types,nodes->types+nodes->count);
-        // The pinned native vertical group has four 56px rows, 70px gaps and
-        // a fixed 434px height. Reserve three native rows (378px), retaining its
-        // anchor and every existing action. Baked offsets also stay correct
-        // before the native container performs its first layout pass.
-        if(!button_->Shift(OffsetYKey,twoButtons?252.0f:126.0f))return false;
+        // Reserve both rows before the native vertical group first lays out its children.
         bool parent=false;
         for(std::uint32_t i=0;i<nodes->count;++i) {
             const auto* item=reinterpret_cast<const Container*>(nodes->values[i]);
@@ -129,7 +124,7 @@ public:
             const bool following=i>index&&IsString(item,Sid("parent"),"c97e6db599e3b54e999539b30a61f82b");
             if(!group&&!following)continue;
             auto clone=std::make_unique<OwnedObject>(*item);
-            if(!clone->Shift(group?HeightKey:OffsetYKey,twoButtons?252.0f:378.0f))return false;
+            if(!clone->Shift(group?HeightKey:OffsetYKey,2*row))return false;
             parent=parent||group;entries_[i]=reinterpret_cast<std::uint64_t>(&clone->node);layout_.push_back(std::move(clone));
         }
         if(!parent)return false;
@@ -137,9 +132,8 @@ public:
             entries_.insert(entries_.begin()+index+n,reinterpret_cast<std::uint64_t>(&widget.node));
             types_.insert(types_.begin()+index+n,6);
         };
-        append(1,twoButtons?*copy_:*button_);
-        append(2,twoButtons?*button_:*copy_);
-        if(!twoButtons)append(3,*direct_);
+        append(1,*first_);
+        append(2,*button_);
         before_=*nodes;array_=nodes;
         nodes->values=entries_.data();nodes->types=types_.data();nodes->count=static_cast<std::uint32_t>(entries_.size());
         return true;
