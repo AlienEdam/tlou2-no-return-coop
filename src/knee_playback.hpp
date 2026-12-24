@@ -8,12 +8,20 @@ using Step=cr::Ledger::KneeStep;
 // A guest bullet can leave the stock controller kneeling while ordinary
 // host playback replaces its movement and pose. Use the same frame guard as
 // a physical throw. Never start a layer or request another timer here.
+// A clicker headshot staggers on the shooter's PC at once, while the host's
+// ordinary movement keeps drawing until its own stun is confirmed (281-559 ms
+// in r796 play6). Bridge that wait only. An unconfirmed stun returns to the host.
+inline constexpr Id HeadshotBridgeMs=750;
+inline bool HeadshotBridge(const cr::Row& r,Id now){
+    return r.local.zone==0&&infected_archetype::Clicker(r.key.target.spawner)&&r.local.firstTick&&
+        now>=r.local.firstTick&&now-r.local.firstTick<HeadshotBridgeMs;
+}
 struct GuestKnee {
     Id scope{};
     bool active{};
-    template<class Supported,class Verify>
+    template<class Supported,class Verify,class Wound=std::nullptr_t>
     void Read(const cr::Row& r,Id now,std::optional<float> phase,bool verified,
-              Supported supported,Verify verify){
+              Supported supported,Verify verify,Wound wound=nullptr){
         active=false;
         const auto miss=[&](unsigned why){
             if(r.shooterBullet&&!r.host)obs::Note(obs::Knee,"guest guard","serial guest generation now firstFailed",
@@ -25,6 +33,8 @@ struct GuestKnee {
         if(r.local.nativeStun!=2)return miss(2);
         if(now<r.local.firstTick)return miss(3);
         if(!r.local.window.Aged(now-r.local.firstTick).Valid())return miss(4);
+        if constexpr(!std::is_same_v<Wound,std::nullptr_t>)
+            if(HeadshotBridge(r,now)&&wound(r.local.window.flags)){active=true;return;}
         if(!supported())return miss(5);
         // A later positive read protects only this local frame. It cannot
         // sign a late knee, reopen a withdrawal or extend the original window.

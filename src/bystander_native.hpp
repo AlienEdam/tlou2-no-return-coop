@@ -2110,7 +2110,9 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
                 }
             }
             guestKnee.Read(r,now,phase,verifiedKnee,[&]{return melee::victimRoots.SupportsKnee(scope);},
-                [&](unsigned flags){return knee::OwnerStillKneeling(game,r,actor,flags,probe);});
+                [&](unsigned flags){return knee::OwnerStillKneeling(game,r,actor,flags,probe);},
+                [&](unsigned flags){return ShooterBound(r,actor)&&WoundPerformerFree(actor,r.body)&&
+                    clicker_reaction::native_stun::ActiveWound(r.body,r.sample.controller,r.sample.descriptor,flags);});
             if(!r.host&&!r.Receiver()&&r.local.thrownImpact&&!r.superseded&&ShooterBound(r,actor)){
                 const auto remainingStun=r.local.firstTick&&now>=r.local.firstTick?
                     r.local.window.Aged(now-r.local.firstTick):window;

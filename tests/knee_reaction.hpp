@@ -448,6 +448,32 @@ inline void GuestPresentation(){
         }
         Check(!grant(other,1040,.3f),"unrelated or ended reaction stays ordinary");
     }
+    // The knee check says no throughout: only the headshot rule can grant these.
+    constexpr U clicker=777;infected_archetype::registry.Begin(5);
+    infected_archetype::registry.Observe(5,clicker,infected_archetype::Sid("infected-clicker"));
+    auto bridge=[&](const cr::Row& row,U now,bool wound=true,std::optional<float> phase=.3f){
+        kr::GuestKnee guest{10};
+        guest.Read(row,now,phase,false,[]{return false;},[](unsigned){return false;},[&](unsigned flags){return flags==512&&wound;});
+        return guest.active;
+    };
+    auto head=r;head.key.target.spawner=clicker;head.local.zone=0;head.local.window={512,6000};
+    Check(bridge(head,1000)&&bridge(head,1749)&&!bridge(head,1750)&&!bridge(head,999),"a clicker headshot is held until the host can answer, never longer");
+    Check(!bridge(head,1100,false)&&!bridge(head,1100,true,1.f)&&!bridge(head,1100,true,{}),"a stagger that stopped locally returns at once");
+    for(unsigned i=0;i<8;++i){
+        auto other=head;
+        switch(i){
+        case 0:other.key.target.spawner=1;break;
+        case 1:other.local.zone=1;break;
+        case 2:other.key.hostOrigin=true;break;
+        case 3:other.superseded=true;break;
+        case 4:other.local.endTick=1030;break;
+        case 5:other.local.nativeStun=1;break;
+        case 6:other.host=true;break;
+        case 7:other.shooterBullet=false;break;
+        }
+        Check(!bridge(other,1040),"other enemies, body shots, host shots and ended stuns stay ordinary");
+    }
+    std::cout<<"PASS r815 guest clicker headshot staggers at once and waits at most 750 ms for the host\n";
     std::cout<<"PASS r708 guest knee owns ordinary movement and animation only during the verified local wound\n";
     std::cout<<"PASS r708 guest knee ends before same-tick host playback on fixed and moved bodies\n";
 }
