@@ -90,14 +90,15 @@ struct Handback {
     static constexpr Time EaseUs=80000,Duration=100000;
     static constexpr double Speed=6.,Turn=8.; // metres/s and radians/s
     Time drawFrame{},drawUs{},start{},last{};
-    // A return too far for the short ease. The remaining offset shrinks to zero
-    // over a fixed time, so it ends even when the host's enemy keeps running.
+    // A return too far for the short ease. Each frame covers its share of what is
+    // left between the last displayed pose and the host's current one, so it ends
+    // in a fixed time and never leaves the line between them.
     static constexpr float GlideReach=4.f;
     static constexpr double GlideSpeed=4.,GlideTurn=6.; // averages, metres/s and radians/s
     static Time GlideTime(float metres,double radians){
         return static_cast<Time>((std::max)(.1,(std::max)(double(metres)/GlideSpeed,radians/GlideTurn))*1.e6);
     }
-    Pose drawn{},origin{},landing{};
+    Pose drawn{},origin{};
     Time glide{};
     bool pending{},active{},directed{};
     unsigned started{},finished{},cut{},large{},missing{};
@@ -120,7 +121,7 @@ struct Handback {
                 ++large;
                 const auto metres=Distance(drawn,target);
                 if(!mayGlide||metres>GlideReach)return false;
-                glide=GlideTime(metres,Angle(drawn,target));landing=target;
+                glide=GlideTime(metres,Angle(drawn,target));
             }
             start=last=now;origin=drawn;result=drawn;active=true;++started;return true;
         }
@@ -132,11 +133,14 @@ struct Handback {
         // speed can pull backwards for a frame just as the host passes that point.
         const auto elapsed=now>start?now-start:0;
         if(glide){
-            const double u=(std::min)(1.,double(elapsed)/double(glide)),done=u*u*(3.-2.*u);
-            result=Blend(origin,target,done);
-            for(unsigned i=0;i<3;++i)
-                result.position[i]=target.position[i]+static_cast<float>((1.-done)*(double(origin.position[i])-landing.position[i]));
-            last=now;
+            const auto left=[&](Time at){
+                const double v=(std::min)(1.,double(at>start?at-start:0)/double(glide));return 1.-v*v*(3.-2.*v);
+            };
+            const double u=(std::min)(1.,double(elapsed)/double(glide)),before=left(last);
+            // Turning from the displayed facing keeps a host that spins past the
+            // opposite direction from flipping the enemy to the other side.
+            result=Blend(drawn,target,before>0.?1.-left(now)/before:1.);
+            last=(std::max)(last,now);
             if(u==1.){result=target;glide=0;directed=active=false;++finished;}
             return true;
         }
@@ -217,7 +221,7 @@ struct Playback {
     Clock clock;
     Handback handback;
     PairReturn pair;
-    bool protectedOwner{},canConfirm{},mayGlide{};
+    bool protectedOwner{},canConfirm{};
     Time pairEpoch{};
     void BeginPair(PairWriter writer){
         if(!pair.held||pair.owner!=writer)handback.Forget();
@@ -257,7 +261,7 @@ struct Playback {
         protectedOwner=returning;
     }
     Choice Select(History& history,Time frame,Time present,Time now,bool boundedReturn=false){
-        canConfirm=false;selectionUs=now;mayGlide=!boundedReturn;
+        canConfirm=false;selectionUs=now;
         Resume();
         const auto* latest=history.Latest();
         if(!latest||host_motion::Age(*latest,now)>FreshUs){
@@ -266,7 +270,7 @@ struct Playback {
         const auto t=clock.Advance(present,Near(clock.latest,history.First()->captured));
         auto selected=history.AtCapture(static_cast<std::uint32_t>(t),now);
         Pose result{};atSelection=handback;
-        if(!handback.Apply(frame,now,selected.pose,result,mayGlide)){
+        if(!handback.Apply(frame,now,selected.pose,result)){
             if(boundedReturn){protectedOwner=true;return {};}
             selected=history.Draw(latest->received,now);
             // Resume from the corrected moment. Do not step back to the buffer.
@@ -283,6 +287,8 @@ struct Playback {
         if(!selected.Ready())return selected;
         Resume();
         Pose blended{};
+        // Infected only. A human can fire during a long return and would seem to
+        // shoot from the wrong place, so humans keep the immediate correction.
         if(handback.Apply(frame,now,selected.pose,blended,true))selected.pose=blended;
         return selected;
     }
@@ -298,7 +304,7 @@ struct Playback {
             choice.capture=stamp;return true;
         }
         auto corrected=atSelection;Pose result{};
-        if(!corrected.Apply(frame,selectionUs,actual.pose,result,mayGlide))return false;
+        if(!corrected.Apply(frame,selectionUs,actual.pose,result))return false;
         handback=corrected;actual.pose=result;choice=actual;return true;
     }
 };

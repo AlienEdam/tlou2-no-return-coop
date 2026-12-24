@@ -115,8 +115,8 @@ inline void GlideControls(){
             Check(h.Apply(frame,now,target,shown,true),"a long return keeps a position every frame");
             if(first){began=now;Check(shown==from&&h.large==1&&h.started==1,"a long return starts from the last displayed pose");first=false;}
             const float left=ht::Distance(shown,target);
-            Check(left<=remaining+.0005f+(n?0.f:run*.04f),"the distance to the host never grows again");
-            if(n)Check(ht::Distance(before,shown)<=(1.5f*float(ht::Handback::GlideSpeed)+run)*float(stepUs)*1.e-6f+.002f,"no visible frame can jump");
+            Check(left<=gap+run*.17f+.0005f&&(run||left<=remaining+.0005f),"a running host stretches the return only briefly");
+            if(n)Check(ht::Distance(before,shown)<=1.5f*(float(ht::Handback::GlideSpeed)+run)*float(stepUs)*1.e-6f+.002f,"no visible frame can jump");
             remaining=left;before=shown;h.Draw(frame,now,shown);
             if(!h.active)break;
         }
@@ -138,6 +138,34 @@ inline void GlideControls(){
      Check(history.Push(s),"host sample");p.clock.Packet(s);p.OwnerTookOver(true);p.Draw(10,1000000,place(1.5f,0),"reaction");
      const auto c=p.SelectLocomotion(history,11,1016000,1016000);
      Check(c.Ready()&&c.pose==place(1.5f,0)&&p.handback.glide,"an infected return after a reaction starts where it was shown");}
+    // The host comes back toward the displayed enemy and stops short of it, or turns
+    // on the spot past the opposite facing. No frame may overshoot or flip.
+    unsigned paths{};
+    for(const float gap:{.6f,1.04f,3.06f,3.9f})for(const unsigned stepUs:{8000u,16000u,33000u})for(const float run:{2.f,6.f})for(const float stop:{.5f,.9f,1.5f}){
+        ht::Handback h;hm::Pose shown{};hm::Time now=1000000,frame=10;h.Draw(frame,now,place(gap,0));h.pending=true;float reach{};
+        for(unsigned n=0;n<400;++n){
+            now+=stepUs;++frame;const float x=(std::min)(gap*stop,run*float(now-1000000)*1.e-6f);reach=(std::max)(reach,x);
+            const float before=h.drawn.position[0];
+            Check(h.Apply(frame,now,place(x,0),shown,true),"an approaching host keeps the return");
+            if(h.glide)Check(shown.position[0]<=(std::max)(before,x)+.0001f&&shown.position[0]>=(std::min)(before,x)-.0001f,"each step goes toward the host");
+            Check(shown.position[0]>=-.0001f&&
+                  shown.position[0]<=(std::max)(gap,reach)+.0001f,"never beyond the last displayed place and the host");
+            h.Draw(frame,now,shown);if(!h.active)break;
+        }
+        Check(!h.active&&h.finished==1,"an approached return ends");++paths;
+    }
+    const auto facing=[&](double a){auto p=place(0,0);p.rotation={0,float(std::sin(a/2)),0,float(std::cos(a/2))};return p;};
+    for(const float gap:{.6f,2.f,3.9f})for(const unsigned stepUs:{8000u,16000u,33000u})for(const double begin:{0.,1.6,3.1})for(const double turn:{-6.,-3.7,3.7,6.}){
+        ht::Handback h;hm::Pose shown{};hm::Time now=1000000,frame=10;h.Draw(frame,now,place(gap,0));h.pending=true;
+        for(unsigned n=0;n<400;++n){
+            now+=stepUs;++frame;const auto target=facing(begin+turn*(std::min)(1.,double(now-1000000)*1.e-6));const auto before=h.drawn;
+            Check(h.Apply(frame,now,target,shown,true),"a turning host keeps the return");
+            Check(ht::Angle(before,shown)<=(stepUs>16000?1.05:.55),"no facing flips in one frame");
+            h.Draw(frame,now,shown);if(!h.active)break;
+        }
+        Check(!h.active&&h.finished==1,"a turning return ends");++paths;
+    }
+    std::printf("PASS r815 returns stay between the enemy and the host in %u approaching and turning paths\n",paths);
     std::puts("PASS r815 long returns: 63 recorded sizes, frame rates and host speeds");
 }
 inline void Controls(){
