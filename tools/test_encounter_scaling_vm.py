@@ -97,6 +97,21 @@ class Vm:
                 return 0
             if command == sid("nr-boss-factor"):
                 return self.settings[4] if values == [4] else 1
+            if command == sid("nr-boss-phase"):
+                room, step, *args = values
+                assert room in (sid("t2r-ratking-fight"), sid("t2r-courthouse-carpark"))
+                if step in (0, 1, 2):
+                    mode, maximum, hp = args
+                    factor = self.settings[4] if mode == 4 else 1
+                    if step == 1 and room == sid("t2r-courthouse-carpark"): return 1
+                    if step == 2:
+                        if factor == 1 or maximum == self.target_max: return 0
+                        self.target_max = int(maximum * factor)
+                    return factor
+                if step in (3, 4):
+                    assert args[:2] == args[2:] == self.life
+                    return 0
+                raise AssertionError(("unexpected phase step", step))
             if command == sid("nr-boss-secondary"):
                 _, maximum, hp = values
                 if hp <= 0 or maximum == self.target_max:
@@ -344,7 +359,7 @@ def main(directory, roster_file):
     v.reg[2] = 150
     v.run(garage, 11, 12)
     assert v.reg[2] == 450
-    for idx, pc in ((12, 4), (13, 8)):
+    for idx, pc in ((12, 8), (13, 8)):
         f = program(next(directory.glob(f"*-{idx}.bin")))
         v.life, v.target_max, v.health = [100.0, 30.5], 0, []
         v.run(f, pc)
@@ -354,6 +369,7 @@ def main(directory, roster_file):
     for idx,pc,reg in ((14,15,1),(16,5,1),(16,17,1),(17,5,1),(17,12,1),(17,23,7)):
         f=program(next(directory.glob(f"*-{idx}.bin")))
         v.reg[reg]=100.;v.reg[0]=1.
+        if idx == 14: v.reg[31] = v.settings[4]  # supplied by the gate before FAdd
         v.run(f,pc,pc+1)
         if idx==17 and pc==23: assert v.reg[7]==300
         elif idx==17 and pc==12: assert v.reg[1]==300. and v.reg[2]==1.

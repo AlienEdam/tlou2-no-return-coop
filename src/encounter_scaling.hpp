@@ -1,6 +1,7 @@
 #pragma once
 #include "wave_spawns.hpp"
 #include "arcade_arrivals.hpp"
+#include "boss_phase.hpp"
 #include "lib/run-join/encounter-start/start_core.hpp"
 #include <charconv>
 #include <atomic>
@@ -121,10 +122,11 @@ inline constexpr Id HoldoutTarget=Sid("nr-holdout-stock-target"),HoldoutGroup=Si
 inline constexpr Id HoldoutWait=Sid("nr-holdout-wait-for-peer");
 inline constexpr Id HoldoutScope=Sid("nr-holdout-scope"),HoldoutGoal=Sid("nr-holdout-host-goal"),
     HoldoutProgress=Sid("nr-holdout-progress"),HoldoutSuccess=Sid("nr-holdout-success");
-inline constexpr std::array Commands{arcade::Select,arcade::Gate,arcade::Begin,arcade::Before,arcade::Append,theater::Open,theater::Before,theater::Append,boss_setup::Setup,boss_setup::Readback,HoldoutScope,HoldoutGoal,HoldoutProgress,HoldoutSuccess,HoldoutWait,HoldoutTarget,HoldoutGroup,Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
+inline constexpr std::array Commands{arcade::Select,arcade::Gate,arcade::Begin,arcade::Before,arcade::Append,theater::Open,theater::Before,theater::Append,boss_phase::Command,boss_setup::Setup,boss_setup::Readback,HoldoutScope,HoldoutGoal,HoldoutProgress,HoldoutSuccess,HoldoutWait,HoldoutTarget,HoldoutGroup,Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
 inline float Float(Id bits){return std::bit_cast<float>(static_cast<std::uint32_t>(bits));}
 inline HuntedClock clock;
 inline std::mutex clockLock,bossLock;
+inline boss_phase::Gate phases;
 inline bool huntedWasScaled{};
 struct Fight {
     unsigned factor{};
@@ -182,7 +184,15 @@ struct Lease {
     Settings settings{};
     Id until{};
     bool scaleHoldoutGoal{};
-    void Set(Settings s,Id expiry,bool goal=false){std::lock_guard g(lock);settings=s;until=expiry;scaleHoldoutGoal=goal;}
+    boss_phase::Attempt attempt{};
+    void Set(Settings s,Id expiry,bool goal=false,boss_phase::Attempt key={}){
+        std::lock_guard g(lock);settings=s;until=expiry;scaleHoldoutGoal=goal;attempt=key;
+    }
+    std::pair<boss_phase::Attempt,unsigned> Phase(Id room,Id now){
+        std::lock_guard g(lock);
+        auto key=attempt;key.room=room;
+        return {key,CanApplyRules()&&now<until?settings.boss:1u};
+    }
     Id HoldoutGoal(Id stock,Id now){
         std::lock_guard g(lock);
         if(stock>INT_MAX||!scaleHoldoutGoal||!CanApplyRules()||now>=until||settings.holdout<=1)return 0;
@@ -275,6 +285,9 @@ inline void Json(std::ostream& out,Id now,Id activeHostScope=0){
        <<",\"HuntedSpawnRate\":"<<s.rate<<",\"HuntedActiveEnemyCap\":"<<s.cap<<",\"BossHealth\":"<<s.boss
        <<",\"cappedGroups\":"<<cappedGroups.load()<<",\"lastCappedRequest\":"<<lastRequested.load()
        <<",\"lastCappedTotal\":"<<lastAllowed.load()<<",\"refusedSchemas\":"<<overlayRefusals.load();
+    boss_phase::Record phase;
+    {std::lock_guard g(bossLock);phase=phases.Latest();}
+    out<<",\"bossPhase\":";boss_phase::Write(out,phase);
     RuleFailure firstSchema,lastSchema;
     {std::lock_guard g(failuresLock);firstSchema=firstFailure;lastSchema=lastFailure;}
     {out<<",\"firstSchemaFailure\":";WriteFailure(out,firstSchema);

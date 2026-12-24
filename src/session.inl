@@ -695,7 +695,10 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         }
         encounter_scaling::hunted.Update(huntedRoom,leaveRoom,role==Role::Host,scaling.Current(now),
             scaling.Expiry(now),now,scaling.AdmissionReason());
-        encounter_scaling::effective.Set(scaling.Current(now),scaling.Expiry(now),scaling.HoldoutGoalAgreed(now));
+        const bool bossHost=role==Role::Host;
+        encounter_scaling::effective.Set(scaling.Current(now),scaling.Expiry(now),scaling.HoldoutGoalAgreed(now),
+            {bossHost?session->Boot():session->PeerBoot(),bossHost?session->PeerBoot():session->Boot(),
+             session->CurrentSeq(),attempt,0});
         const auto current=role==Role::Host?offer:activeRules.load();
         const bool present=signer&&session->PeerPresent(now)&&!session->SameRole();
         const bool tracePresent=readPairing&&view.paired&&present;
