@@ -3,6 +3,11 @@
 #include "../src/spawn_distance.hpp"
 #include "../src/dog_release.hpp"
 #include "../src/stuck_arrow.hpp"
+#include "../src/knowledge_watch.hpp"
+#include <cstring>
+#include <memory>
+#include <sstream>
+#include <vector>
 #include "../src/boss_infected.hpp"
 #include "../src/hunted_adapter.hpp"
 #include <map>
@@ -49,6 +54,39 @@ inline void Arrows(){
     works=false;Check(!tick(true,2000)&&c.refused==1&&!tick(true,2016)&&c.refused==1,"a refusal is not repeated every frame");
     works=true;Check(tick(true,2250)&&!lodged,"it is tried again");
     lodged=true;readable=false;Check(!tick(true,3000)&&lodged&&calls==4,"an unreadable state changes nothing");
+}
+// Play 4: a body-part ID replaced the table of slot 18 of 24 and the next move crashed.
+inline void Slots(){
+    namespace kw=standalone::knowledge_watch;
+    constexpr Id image=0x140000000,actor=0x10000,part=0x20000,store=0x40000,bits=0x30000;
+    for(const auto& kind:kw::Kinds){const Id good=image+kind.entity;
+    std::vector<Id> slots(24*kw::Stride/8);for(unsigned i=0;i<24;++i)slots[i*kw::Stride/8]=good;
+    standalone::knowledge_slot::Pool pool{store,0,bits,24,0,1,0,24,kw::Stride};
+    bool readable=true;
+    const auto read=[&](Id at,auto& out)->bool{
+        const auto put=[&](const void* from){std::memcpy(&out,from,sizeof out);return true;};
+        const Id component=part,table=image+kind.component,used=7;
+        if(at==actor+kw::Component&&sizeof out==8)return put(&component);
+        if(at==part&&sizeof out==8)return put(&table);
+        if(at==part+kw::Pool&&sizeof out<=sizeof pool)return put(&pool);
+        if(at==bits&&sizeof out==8)return put(&used);
+        if(!readable||at<store||at+sizeof out>store+slots.size()*8)return false;
+        return put(reinterpret_cast<const char*>(slots.data())+(at-store));
+    };
+    const auto own=std::make_unique<kw::Watch>();auto& w=*own;const kw::Key who{99,237903};
+    Check(!w.Check(image,actor,who,1000,read)&&w.checks==1&&!w.damaged,"sound slots");
+    Check(!w.Check(image,actor,who,1016,read)&&w.checks==1,"not every frame");
+    slots[18*kw::Stride/8]=0xf382caeb26b77af0ULL;const auto hurt=slots;
+    readable=false;Check(!w.Check(image,actor,who,1100,read)&&!w.damaged,"an unreadable pass decides nothing");readable=true;
+    Check(w.Check(image,actor,who,1200,read)&&w.damaged==1&&w.kept==1,"the damage is kept");
+    const auto& d=w.rows[0];
+    Check(d.slot==18&&d.bad==1&&d.capacity==24&&d.lastGood==1000&&d.tick==1200&&d.occupied==7&&d.copied&&
+          d.bytes[0]==0xf382caeb26b77af0ULL,"what, where and since when");
+    Check(!w.Check(image,actor,who,1300,read)&&w.damaged==1&&slots==hurt,"once per enemy and nothing is written");
+    std::ostringstream text;w.Write(text);
+    Check(text.str().find("\"slot\":18")!=std::string::npos&&text.str().find("f382caeb26b77af0")!=std::string::npos,"status shows it");
+    pool.stride=0x700;Check(!w.Check(image,actor,{100,1},2000,read)&&w.damaged==1,"another layout is left alone");
+    }
 }
 inline void Spawns(){
     namespace sd=standalone::spawn_distance;
@@ -163,7 +201,7 @@ inline void Countdown(){
     Check(at==std::vector<unsigned>{5,9},"the display changes once when a backpack pauses it and once when it resumes");
 }
 inline void Run(){
-    Falls();Arrows();Spawns();BossDogs();DogHold();Countdown();
+    Falls();Arrows();Slots();Spawns();BossDogs();DogHold();Countdown();
     std::puts("PASS r817 guest falls, clear spawn markers, Captain dogs, dog hold release and one Hunted display");
 }
 }

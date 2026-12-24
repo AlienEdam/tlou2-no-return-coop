@@ -1,4 +1,6 @@
 #pragma once
+#include "knowledge_slot_native.hpp"
+#include "knowledge_watch.hpp"
 #include "shield_observe.hpp"
 #include "paired_kill_native.hpp"
 #include "rescue_trace.hpp"
@@ -324,6 +326,7 @@ inline void ObserveMotionDraw(mem::Handle h,const nr_enemy::View& row,const Visi
             }else limb_record::Displayed(actor,d,d.rigPostureHeights);
         }
         enemy_motion::journal.Observe(d,human&&row.killed);
+        knowledge_watch::watch.Check(knowledge_slot::image,actor,{b.id,h.generation},now,[](auto p,auto& v){return mem::Read(p,v);});
     }
     else{
         if(human&&shield_trace::enabled.load())++shield_trace::invalid;
