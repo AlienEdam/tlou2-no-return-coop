@@ -1,6 +1,6 @@
 #pragma once
 #include "coop_time_inputs.hpp"
-#include "hunted_wire.hpp"
+#include "nhp_wire.hpp"
 #include <atomic>
 #include "lib/enemy/pose_wire.hpp"
 #include "lib/enemy/types.hpp"
@@ -9,6 +9,9 @@
 
 namespace standalone::hunted_prep {
 using Id=std::uint64_t;
+using nhp_wire::Bytes;
+inline constexpr unsigned BodyBytes=nhp_wire::PreparationBody;
+inline bool Marker(Bytes b){return nhp_wire::Classify(b)==nhp_wire::Kind::Preparation;}
 using Link=nr_enemy::Link;
 using coop_time::Inputs;
 using encounter_start::Sid;
@@ -76,7 +79,7 @@ inline auto Encode(const Packet& p){
     return o.bytes;
 }
 inline bool Decode(Bytes b,Packet& p){
-    if(!Marker(b)||b.size()!=BodyBytes)return false;
+    if(b.size()!=BodyBytes||!nhp_wire::Label(b))return false;
     nr_enemy::pose::In in{b};in.Get(4);
     p.room={in.Get(8),in.Get(8),in.Get(8),std::uint32_t(in.Get(4)),std::uint32_t(in.Get(4))};
     p.period=in.Get(8);p.echo=in.Get(8);p.serial=in.Get(8);p.revision=in.Get(8);p.ack=in.Get(8);
@@ -295,9 +298,9 @@ public:
         body.insert(body.end(),tag.begin(),tag.end());return send(Bytes(body));
     }
     template<class Verify> bool Receive(Bytes bytes,const Link& l,Id now,Verify verify){
-        if(!PreparationWire(bytes)||!l.Fresh(now))return false;
+        if(!Marker(bytes)||!l.Fresh(now))return false;
         Packet p{};const auto body=bytes.first(BodyBytes);
-        if(!verify(body,bytes.last(TagBytes))||!Decode(body,p)||p.host==l.host||!p.room.Matches(l))return false;
+        if(!verify(body,bytes.last(nhp_wire::TagBytes))||!Decode(body,p)||p.host==l.host||!p.room.Matches(l))return false;
         std::lock_guard lock(mutex_);
         if(!connected_||!r.period||r.room!=p.room||r.host!=l.host||p.serial<=r.received||
            (p.echo&&p.echo!=r.period)||p.period<r.other||p.ack>r.seq)return false;

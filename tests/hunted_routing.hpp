@@ -2,11 +2,14 @@
 #include "coop_time.hpp"
 #include "public_join.hpp"
 #include "../src/encounter_outcome.hpp"
+#include "../src/hit_wire.hpp"
 #include "../src/clicker_reaction_wire.hpp"
 #include "../src/grapple_rescue_wire.hpp"
 
 namespace hunted_routing_tests {
 namespace hp=standalone::hunted_prep;
+namespace nhp=standalone::nhp_wire;
+namespace hits=standalone::hits;
 namespace outcome=standalone::encounter_outcome;
 using namespace native_join;
 using r258_public_join_tests::Address;
@@ -56,12 +59,14 @@ inline void Route(hp::Room room,bool direct,bool fast){
     ej::Digest key{};key[0]=17;
     nr_enemy::Signer auth(key);
     ej::Signer signer(key);
+    auto guestHits=std::make_unique<hits::Channel>(hits::Origin::Guest);
+    auto hostHits=std::make_unique<hits::Channel>(hits::Origin::Host);
     Id now=100;
     auto due=[&](Seat& source){
         Wire wire;
         source.link.at=now;
         Check(source.channel.SendDue(source.link,now,[&](auto body){return auth.Mac(body);},
-            [&](auto data){wire.assign(data.begin(),data.end());return true;})&&hp::PreparationWire(wire),
+            [&](auto data){wire.assign(data.begin(),data.end());return true;})&&hp::Marker(wire),
             "preparation packet due with signed size");
         return wire;
     };
@@ -73,7 +78,7 @@ inline void Route(hp::Room room,bool direct,bool fast){
         const auto prior=dest.channel.Status().received;
         auto receive=[&](hp::Bytes bytes,const sockaddr_in& from){
             ++seen;
-            Check(dest.peer.Same(from)&&hp::PreparationWire(bytes),"only paired preparation reaches gameplay");
+            Check(dest.peer.Same(from)&&hp::Marker(bytes),"only paired preparation reaches gameplay");
             dest.link.at=now;
             const bool ok=dest.channel.Receive(bytes,dest.link,now,[&](auto body,auto mac){
                 const auto tag=auth.Mac(body);
@@ -85,7 +90,10 @@ inline void Route(hp::Room room,bool direct,bool fast){
         if(fast)dest.socket.DrainPaired(dest.peer,receive);
         else ej::Pump(dest.socket,signer,dest.peer,dest.session,nullptr,dest.net,now,true,{},[]{return ej::BoardState{};},
             [](auto){return true;},{},nullptr,ej::IgnoreRules{},nullptr,nullptr,
-            [&](auto bytes,const sockaddr_in& from,Id){return receive(bytes,from);});
+            [&](auto bytes,const sockaddr_in& from,Id){
+                // The normal session checks the two hit queues before enemy transport.
+                return guestHits->Receive(bytes,now)||hostHits->Receive(bytes,now)||receive(bytes,from);
+            });
         Check(seen==unsigned(!foreign)&&dest.channel.Status().received==prior+accepted,"one validated delivery or rejection");
     };
     auto intro=due(host);
@@ -136,20 +144,49 @@ inline void Route(hp::Room room,bool direct,bool fast){
               !rows[Trace::Direct].received&&rows[Trace::Preparation].received>totals.received,
               "separate socket reads, accepted messages, commits and first active loop");
     }
+    // Host throws use the same four bytes. A fast read must preserve the
+    // authenticated contact for the hit queue on the next ordinary pass.
+    hits::Scope scope{room.host,room.guest,room.start,room.encounter};
+    hits::Event impact{scope,5,{211336530113448753ULL,1,14349479277476673631ULL,14349479277476673631ULL},
+                       0.f,hits::Cause::ThrownImpact};
+    impact.impactGeneration=197099;impact.bullet.contact.item=16220499410559332265ULL;
+    auto packet=hits::EncodeProjectile(key,hits::Encode(key,hits::Kind::Request,impact,0,true),impact.bullet.contact);
+    Check(Trace::Classify(packet)==Trace::HostProjectile&&!hp::Marker(packet),"host contact has a distinct route");
+    hostHits->Pair(key);hostHits->Link(scope,false,now,true,false,false,false,true,true,true);
+    unsigned applications{};
+    for(bool corrupt:{true,false}){
+        auto data=packet;if(corrupt)data.back()^=1;
+        Check(host.socket.Send(Address(Loopback,guest.socket.Port()),data),"send host contact");
+        WaitReadable(guest.socket);
+        if(fast){
+            guest.socket.DrainPaired(guest.peer,[](auto bytes,const sockaddr_in&){return hp::Marker(bytes);});
+            Check(guest.socket.KeptCount()==1,"fast Hunted dispatch preserves host contact");
+        }
+        ej::Pump(guest.socket,signer,guest.peer,guest.session,nullptr,guest.net,now,true,{},[]{return ej::BoardState{};},
+            [](auto){return true;},{},nullptr,ej::IgnoreRules{},nullptr,nullptr,
+            [&](auto bytes,const sockaddr_in&,Id){return guestHits->Receive(bytes,now)||hostHits->Receive(bytes,now);});
+        hostHits->Drain(now,[&](const hits::Event& hit,hits::Progress&){
+            Check(hit==impact,"authenticated contact retains its identity");
+            ++applications;return hits::Result::Applied;
+        });
+        Check(applications==unsigned(!corrupt),"host contact verified before application");
+    }
+    Check(guest.socket.trace.Current().rows[Trace::HostProjectile].routed==2,"both host contacts reached gameplay");
 }
 inline void Labels(){
-    static_assert(hp::WireBytes==117);
+    static_assert(nhp::PunchBytes==54&&nhp::PreparationBytes==117&&nhp::ProjectileBytes==210);
     Wire bytes(8192);std::memcpy(bytes.data(),"NHP1",4);
     sockaddr_in source=Address(Loopback,40000).value;
     for(unsigned n=4;n<=bytes.size();++n){
         auto w=hp::Bytes(bytes).first(n);
-        Check(Trace::Classify(w)==(n==hp::WireBytes?Trace::Preparation:Trace::Direct),"one size for diagnostics");
-        if(n==54||(n>=hp::WireBytes-1&&n<=hp::WireBytes+1))
-            Check(FilterDirect(source,w,100)==(n!=hp::WireBytes),"direct filter retains punches and malformed sizes");
+        const auto kind=n==117?Trace::Preparation:n==210?Trace::HostProjectile:Trace::Direct;
+        Check(Trace::Classify(w)==kind&&hp::Marker(w)==(n==117)&&hits::IsWire(w)==(n==210),"disjoint NHP1 validators");
+        if(n==54||(n>=116&&n<=118)||(n>=209&&n<=211))
+            Check(FilterDirect(source,w,100)==(kind==Trace::Direct),"direct filter retains punches and malformed sizes");
     }
     for(auto label:{"NDA1","NDJ1"}){
         std::memcpy(bytes.data(),label,4);
-        Check(Trace::Classify(hp::Bytes(bytes).first(hp::WireBytes))==Trace::Direct,"envelopes stay direct");
+        Check(Trace::Classify(hp::Bytes(bytes).first(nhp::PreparationBytes))==Trace::Direct,"envelopes stay direct");
     }
     std::memcpy(bytes.data(),"NGR1",4);
     for(unsigned n=4;n<=512;++n){
@@ -299,7 +336,7 @@ inline void Run(){
     Winsock winsock;
     Labels();
     for(auto room:rooms)for(bool direct:{false,true})for(bool fast:{false,true})Route(room,direct,fast);
-    std::puts("PASS r808 Hunted signed preparation through Pump and DrainPaired on both rooms and routes");
+    std::puts("PASS r808 signed Hunted and host projectile routing through Pump and DrainPaired on both rooms and routes");
     Departures();
 }
 } // namespace hunted_routing_tests

@@ -4,7 +4,6 @@
 #include "source_rate.hpp"
 #include "internet_join.hpp"
 #include "direct_service.hpp"
-#include "../../hunted_wire.hpp"
 #include "board_transfer.hpp"
 #include "../../player_playback.hpp"
 #include "../../tw_player_state.hpp"
@@ -305,9 +304,11 @@ public:
         return SendPeer(peer_,control_.Encode(ControlKind::Leave,shared.local));
     }
     bool DirectDatagram(const sockaddr_in& sender,join_flow::Span bytes,std::uint64_t readAt) {
-        if(standalone::hunted_prep::PreparationWire(bytes))return false;
+        namespace nhp=standalone::nhp_wire;
+        const auto kind=nhp::Classify(bytes);
+        if(kind==nhp::Kind::Preparation||kind==nhp::Kind::HostProjectile)return false;
         const bool envelope=direct::Prefix(bytes,"NDA1")||direct::Prefix(bytes,"NDJ1");
-        if(!envelope&&!direct::Prefix(bytes,"NHP1")&&!stun::Marker(bytes))return false;
+        if(!envelope&&kind==nhp::Kind::Other&&!stun::Marker(bytes))return false;
         const join_flow::Endpoint from{ntohl(sender.sin_addr.s_addr),ntohs(sender.sin_port)};
         std::lock_guard guard(shared.mutex);
         auto& svc=direct::service;
