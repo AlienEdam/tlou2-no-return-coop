@@ -89,10 +89,24 @@ inline void Exercise(f::State& actors){
         removed(actors.host.address,actors.partner.id,true);removed(actors.partner.address,actors.partner.id,false);
         removed(actors.host.address,actors.host.id,false);
     }
+    // Crawler and shambler struggles have other layouts and the same mash icon.
+    for(const Id move:{Id{0x68c69550039c704dULL},Id{0x90f3c142ace354a7ULL},Id{0xbb45674a7b532b23ULL}}){
+        auto l=g::Layouts[0];l.move=move;l.count=40;l.hud=11;l.begin=3;l.escape=30;
+        data.roles={actors.npc.Target(),actors.partner.Target(),{}, {}};data.Populate(l);
+        const auto before=g::hiddenOtherHud.load();
+        ask(data.Row(l.hud),true);Check(g::hiddenOtherHud==before+1,"a struggle without a listed layout hides its own mash icon");
+        ask(data.Row(l.begin),false);ask(data.Row(l.escape),false);
+        ++data.constants[6];ask(data.Row(l.hud),false);--data.constants[6];
+        ++data.owner[0x58/8];ask(data.Row(l.hud),false);--data.owner[0x58/8];
+        data.roles[1]=actors.host.Target();data.SetRoles();ask(data.Row(l.hud),false);
+        data.roles[1]=actors.partner.Target();data.roles[2]=actors.host.Target();data.SetRoles();ask(data.Row(l.hud),false);
+        data.roles[2]={};data.SetRoles();ask(data.Row(l.hud),true);
+    }
     g::removal.Close();g::stockEligible=old;g::stockRemoval=oldRemoved;g::stockCurrent=oldCurrent;native_join::practiceProfile=practice;
 }
 inline void Run(){
     f::NativeBoundary(&Exercise);
     std::puts("PASS r172 partner grab escape HUD and input isolation on standing, wall and low-cover struggles");
+    std::puts("PASS r819 the partner's mash icon is hidden for crawler and shambler struggles");
 }
 }

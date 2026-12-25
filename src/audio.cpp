@@ -343,7 +343,7 @@ bool __fastcall VoiceHook(void* component,const void* request){
     Id ticket{};
     if(observe){
         std::lock_guard guard(mutex);
-        if(SameLive(s,now)&&voiceHistory.Begin({who,c,cue},now,ticket)==VoiceResult::Covered){
+        if(SameLive(s,now)&&voiceHistory.Begin({who,c,cue},now,ticket,{},0,true,hurt?combat_voice::History::HurtWindow:160)==VoiceResult::Covered){
             ++counts.duplicates;SetLastError(err);return false;
         }
     }
@@ -670,7 +670,9 @@ VoiceResult ArmVoice(unsigned slot,Id token,Body who,Ptr component,Id cue,bool r
        !session.Ready(q.last)||!Recent(q.born,q.last,wire::Life))return VoiceResult::Waiting;
     if(q.voiceStarted)return VoiceResult::Covered;
     q.resolvedVoice={who,component,cue};
-    const auto result=voiceHistory.Begin(q.resolvedVoice,q.last,q.voiceTicket,q.VoiceId(),q.ready,room);
+    const auto* line=q.e.kind==Kind::Effort?nr_feedback::VoiceCue(q.e.cue):nullptr;
+    const auto result=voiceHistory.Begin(q.resolvedVoice,q.last,q.voiceTicket,q.VoiceId(),q.ready,room,
+        line&&line->pain?combat_voice::History::HurtWindow:160);
     if(ticket)*ticket=q.voiceTicket;
     return result;
 }

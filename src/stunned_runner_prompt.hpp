@@ -327,6 +327,27 @@ inline bool PhysicalClickerChoice(Id controller,Id target,Id grab,Id strike,cons
         state?state->origin:0,state?state->revision:0,grab,strike,add?StrikeLabel:strike,candidate.options,host,nativeOrFact,sameCandidate});
     return add;
 }
+// The game runs this icon for the partner's copy too. Whatever the enemy is, the
+// partner's own PC shows and answers it, so this one must not.
+inline bool PartnerChoice(Id controller,Id target,Id grab,Id strike){
+    if((!grab&&!strike)||!controller)return false;
+    const auto error=GetLastError();
+    Id owner{},owned{},table{};
+    const bool partner=mem::Read(controller+0x118,owner)&&owner&&owner!=mem::Player(0)&&owner==mem::Player(1)&&
+        r26_melee_camera::IsRemoteRequester(owner)&&mem::Read(owner+0x3108,owned)&&owned==controller&&
+        mem::Read(controller,table)&&table==mem::game+tw_player_paired::ControllerTable;
+    if(partner){
+        std::uint16_t queued{};
+        if(mem::Read(controller+0x15a3,queued)&&queued){
+            if(mem::Write(controller+0x15a3,std::uint16_t{}))
+                discarded.fetch_add(unsigned((queued&0xff)!=0)+unsigned((queued>>8)!=0),std::memory_order_relaxed);
+            else ++clearFaults;
+        }
+        ++skipped;
+        NotePresenter(controller,target,owner,"partner choice hidden");
+    }
+    SetLastError(error);return partner;
+}
 inline Route __fastcall Check(std::uintptr_t controller,std::uintptr_t target,Id grab,Id strike,const StockCandidate* selected,unsigned nativeOrFact){
     const auto error=GetLastError();
     Id physical{};mem::Handle cached{};
@@ -338,7 +359,7 @@ inline Route __fastcall Check(std::uintptr_t controller,std::uintptr_t target,Id
         PhysicalClickerChoice(controller,target,grab,strike,selected,nativeOrFact!=0,enemies::channel.Raw(),enemies::scopeVersion.load(),
             r15_awareness::channel.authority,enemies::FindLocal,[](unsigned slot){return enemies::book.TrialAt(slot);});
     SetLastError(error);
-    const auto result=add?Route::AddStrike:Guard(controller,target,grab,strike,enemies::FindLocal)?Route::SkipPartner:Route::Stock;
+    const auto result=add?Route::AddStrike:Guard(controller,target,grab,strike,enemies::FindLocal)||PartnerChoice(controller,target,grab,strike)?Route::SkipPartner:Route::Stock;
     melee_trace::ErrorState preserve;
     if(stun_observation::Searching(GetTickCount64()))
         obs::Note(obs::Stock,"presenter labels","scope host controllerTag bodyTag grab strike nativeOrFact route",

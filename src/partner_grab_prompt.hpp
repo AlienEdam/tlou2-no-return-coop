@@ -78,9 +78,27 @@ inline bool CopiedVictim(const Grab& g,Victim& v){
        mem::Player(0)!=physical||mem::Player(1)!=partner)return false;
     v={physical,partner,enemy.id,victim.id};return true;
 }
+// Every struggle that shows the mash icon passes the same command to the icon
+// call, whatever the enemy or move is. The listed layouts cover runners only.
+inline bool MashIcon(std::uintptr_t entry){
+    std::uintptr_t call{},constants{};
+    if(!entry||!mem::Read(entry,call)||!call||!mem::Read(call+8,constants)||!constants)return false;
+    Id command{};
+    return mem::Read(constants+6*8,command)&&command==Mash;
+}
+// The icon is the partner's when their copy is the held one and this PC's
+// player takes no part in the action.
+inline bool PartnerMashIcon(std::uintptr_t action,std::uintptr_t entry){
+    if(!action||!MashIcon(entry))return false;
+    Grab g{};g.action=action;Victim v{};Id name{};
+    if(!mem::Read(action+0xe90,g.definition)||!g.definition||!mem::Read(g.definition,name)||!name)return false;
+    const auto current=vr::AcceptedAction(action,name);
+    if(!current.generation||tw_player_dodge_root::CurrentDefinition(current)!=g.definition)return false;
+    g.generation=current.generation;return CopiedVictim(g,v);
+}
 using Eligible=bool(__fastcall*)(std::uintptr_t,int,std::uintptr_t,float);
 inline Eligible stockEligible{};
-inline std::atomic<Id> hiddenHud{},hiddenSound{},ignoredInput{},ignoredEscape{},protectedReset{};
+inline std::atomic<Id> hiddenHud{},hiddenOtherHud{},hiddenSound{},ignoredInput{},ignoredEscape{},protectedReset{};
 inline bool EligibilityImplementation(std::uintptr_t action,int index,std::uintptr_t entry,float frame){
     const auto error=GetLastError();
     const auto stock=[&]{SetLastError(error);return stockEligible(action,index,entry,frame);};
@@ -88,7 +106,11 @@ inline bool EligibilityImplementation(std::uintptr_t action,int index,std::uintp
     std::uint8_t kind{};
     if(!mem::Read(entry+0x10,kind)||(kind!=0x3c&&kind!=0x6d&&(kind<0x5f||kind>0x62)))return stock();
     Grab g{};
-    if(!ReadGrab(action,g)||entry<g.rows||entry>=g.rows+g.layout->count*0x38||(entry-g.rows)%0x38)return stock();
+    if(!ReadGrab(action,g)){
+        if(kind!=0x3c||!PartnerMashIcon(action,entry))return stock();
+        ++hiddenOtherHud;SetLastError(error);return false;
+    }
+    if(entry<g.rows||entry>=g.rows+g.layout->count*0x38||(entry-g.rows)%0x38)return stock();
     const auto event=Which(*g.layout,static_cast<unsigned>((entry-g.rows)/0x38),kind);
     Victim victim{};
     if(event==Event::Other||!CopiedVictim(g,victim))return stock();
@@ -339,7 +361,7 @@ inline bool Prepare(std::uintptr_t base){
            MH_CreateCallHook(at(0xca4de9),at(0xdabea0),reinterpret_cast<void*>(&ResetPlayer))==MH_OK;
 }
 inline std::string Stats(){
-    std::ostringstream out;out<<"{\"hudSkipped\":"<<hiddenHud<<",\"mashCueSkipped\":"<<hiddenSound
+    std::ostringstream out;out<<"{\"otherHudSkipped\":"<<hiddenOtherHud<<",\"hudSkipped\":"<<hiddenHud<<",\"mashCueSkipped\":"<<hiddenSound
         <<",\"inputEventsSkipped\":"<<ignoredInput<<",\"localEscapeChecksSkipped\":"<<ignoredEscape
         <<",\"physicalResetsPrevented\":"<<protectedReset<<",\"missedSaveCallbackEdges\":"<<missedSaveEdges.load()<<",\"saveFactCallbacks\":[";
     std::array<SaveCallback,16> rows;Id count{};

@@ -51,6 +51,9 @@ inline void R15AudioUnits(){
         w::PainGate gate;unsigned sent{};
         for(unsigned at=1000;at<1200;at+=16)sent+=gate.Pass(1,at);
         Check(sent==1&&!gate.Pass(2,1050)&&gate.Pass(2,1300)&&gate.Pass(1,1500),"repeated frames of one hurt voice are sent once");
+        w::PainGate mixed;
+        Check(mixed.Pass(1,1000)&&mixed.Pass(2,1128)&&!mixed.Pass(1,1256)&&mixed.Pass(1,1400),
+              "another hurt voice in between does not send the first one again");
     }
     p.event={w::Kind::Impact,0,nr_contact_audio::Blade,0,77,2,{1.f,2.f,3.f}};
     Check(w::Valid(p)&&w::Decode(w::Encode(p),decoded)&&decoded.event.point==p.event.point&&decoded.event.ordinal==2,

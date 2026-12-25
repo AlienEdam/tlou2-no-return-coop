@@ -32,10 +32,13 @@ inline bool Measured(float before,float after){
 }
 // Stock can submit one hurt voice on several frames.
 struct PainGate {
-    Id cue{},at{};
-    bool Pass(Id next,Id now){
-        if(at&&now>=at&&now-at<(next==cue?400u:120u))return false;
-        cue=next;at=now;return true;
+    struct Sent {Id cue{},at{};};
+    std::array<Sent,8> sent{};
+    unsigned next{};
+    bool Pass(Id cue,Id now){
+        for(const auto& s:sent)
+            if(s.at&&now>=s.at&&now-s.at<(s.cue==cue?400u:120u))return false;
+        sent[next++%sent.size()]={cue,now};return true;
     }
 };
 inline bool Bounded(const std::array<float,3>& point){

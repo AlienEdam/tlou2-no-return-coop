@@ -77,7 +77,11 @@ inline void __fastcall Start(void* cloud,void* source,const void* owner){
         if(replay){Refuse(GetTickCount64(),"stock allocation failed",*replay);return;}
         // These two direct callers still invoke Start after a refused allocation.
         const auto caller=reinterpret_cast<Id>(_ReturnAddress())-base;
-        if(caller==retail::cloudStartA||caller==retail::cloudStartB)return;
+        if(caller==retail::cloudStartA||caller==retail::cloudStartB){
+            const auto room=spores::authority.room.Load();
+            if(room.host&&spores::Paired(room)){Event e{};Scope(e,room);Refuse(GetTickCount64(),"host cloud allocation failed",e);}
+            return;
+        }
     }
     const auto link=spores::authority.room.Load();
     if(!replay&&(!link.host||!spores::Paired(link)||native_join::practiceProfile))return start(cloud,source,owner);

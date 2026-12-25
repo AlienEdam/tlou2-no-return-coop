@@ -50,7 +50,10 @@ class History {
 public:
     void Clear(){rows_={};}
     // Only the opposite path may take a match. Never merge two signed hits.
-    Result Begin(Key key,Id now,Id& ticket,Occurrence packet={},Id received=0,bool room=true){
+    // One hit's packet and stock's own copy of a player's hurt voice can be
+    // further apart than an attack voice. The sender spaces equal cues by 400 ms.
+    static constexpr Id HurtWindow=390;
+    Result Begin(Key key,Id now,Id& ticket,Occurrence packet={},Id received=0,bool room=true,Id window=160){
         const bool relay=packet.serial!=0;
         Row* oldest{};
         for(auto& row:rows_){
@@ -62,8 +65,8 @@ public:
             // waiting when stock starts remains eligible until its own expiry.
             if(relay){
                 const Id observed=row.start?row.start:row.at;
-                if(received>observed&&received-observed>160)continue;
-            }else if(!Recent(row.at,now,160))continue;
+                if(received>observed&&received-observed>window)continue;
+            }else if(!Recent(row.at,now,window))continue;
             if(!oldest||row.id<oldest->id)oldest=&row;
         }
         if(oldest){
