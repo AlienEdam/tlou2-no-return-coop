@@ -14,7 +14,7 @@ Revision **r766** (23 December 2026). This page holds the current state only: re
 
 ## Works in two-PC play
 
-- **Joining:** the host shares an invite code (or a LAN/VPN IPv4 address) and the guest uses JOIN RUN. Standard and Custom runs; the guest keeps their own character and outfit and gets the host's seed, difficulty, custom options, board and hideout.
+- **Joining:** the host selects HOST and shares one code; the guest enters it in JOIN. On the same network the host's local IP and port also work. Standard and Custom runs; the guest keeps their own character and outfit and gets the host's seed, difficulty, custom options, board and hideout.
 - **Partner presentation:** movement, animation, weapon switches, flashlight, inventory and footsteps.
 - **Combat:** shared waves with guns, melee and throwables; dodges, grabs, stuns, finishers, kills, blood and wound effects on both screens.
 - **Encounter scaling:** the host's `NoReturnCoopEncounters.ini` raises enemy limits for two players (default 2) and applies to both PCs.
@@ -27,5 +27,5 @@ Revision **r766** (23 December 2026). This page holds the current state only: re
 - Dogs and the untested bosses.
 - Grabs and finishers can place the two characters slightly differently on the two PCs.
 - Blood and hit reactions are sometimes missing on the observer's screen.
-- A host behind CGNAT cannot open its port; the other player should host.
-- Crashes still happen. Report them with the crash issue form and both PCs' `NoReturnStandalone.status.json` files.
+- Some routers block direct connections and there is no relay server. Let the other player host, or use a LAN or private VPN.
+- Crashes still happen. Report them with the crash issue form and the `NoReturnCoop\logs` files from both PCs.

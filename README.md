@@ -17,24 +17,72 @@ An unofficial plugin that lets two PCs play one **No Return** run of *The Last o
 - **Holdout, marking and shared pickups.** Holdout waves work in co-op, both players hear the marking callout, and a picked-up item disappears for both and goes to the player who took it.
 - **Co-op scoreboard and shared world.** The encounter results show both players' stats; doors and breaking glass match on both PCs.
 
-## Play
+## Install
 
-Use the same build on both PCs for short invites. Close the game, then from a release folder:
+Do this on both PCs, with the same version of the mod.
 
-```powershell
-.\Install-Standalone.ps1 -GameDirectory "<game folder>"
+1. Close the game.
+2. Download the latest build from [Releases](https://github.com/AlienEdam/tlou2-no-return-coop/releases) and extract it.
+3. Copy `NoReturnCoop.asi` into the game folder, next to `tlou-ii.exe`.
+4. If you have no ASI loader yet, also copy `winmm.dll` from the `loader` folder. If the game folder already has a `winmm.dll` or another loader, keep yours.
+
+**Updating from an older build:** delete `NoReturnStandalone.asi`, the mod's old name. `NoReturnStandalone.ini` is no longer used, so you can delete it too.
+
+Turn off other co-op mods, including Twelve Weeks. They cannot run together. There is no installer and no settings file to edit.
+
+**Uninstall:** delete `NoReturnCoop.asi` and the `NoReturnCoop` folder.
+
+## Host and join
+
+1. The host selects **HOST** in the No Return menu and sends the code to their friend privately.
+2. The friend selects **JOIN**, pastes the code and picks a character.
+3. Both players arrive in the host's hideout. The host picks the encounter from the board.
+
+On the same network, the friend can type the local IP address and port shown on **HOST** instead of the code.
+
+| Problem | What to do |
+|---|---|
+| **MOD VERSION MISMATCH**, or a correct code is rejected | Install the same version on both PCs, then host again. Older versions use different codes. |
+| The code is incorrect or has expired | Ask the host for a fresh code. |
+| No connection | Let the other player host, or use the same LAN or a private VPN. Some routers block direct connections, and there is no relay server. |
+
+### Number of enemies
+
+Co-op runs have twice the normal enemies and boss health. To change this, the host creates `NoReturnCoopEncounters.ini` next to `tlou-ii.exe` and restarts the game:
+
+```ini
+[Encounters]
+CaptureEnemies=1
+AssaultEnemiesPerWave=1
+HoldoutEnemiesPerWave=1
+HuntedSpawnRate=1
+HuntedActiveEnemyCap=1
+BossHealth=1
 ```
 
-1. The host selects **INVITE**, shares the copied code privately and enters the hideout.
-2. The guest selects **JOIN RUN** and types the code with its dash or pastes it. The formatted code starts the connection automatically. For ten characters without the dash, confirm with **JOIN**. Select **CANCEL JOIN** to stop looking. Pick a character as usual.
+1 is the normal game, up to 8. A line you leave out stays at 2. The host's values apply to both players.
 
-Starting or resuming a run keeps a pending invite active. The short code lasts up to four hours while hosting. A guest can rejoin with the same code after a temporary outage.
+### Privacy
 
-An r525 guest can paste an r521 host's full **DH1** invite. For an r521 guest or a guest who cannot reach the invite services, the r525 host presses **Ctrl+F** in the **INVITE** dialog to show and copy the full **DH1** code. Press **Ctrl+F** again to return to the short code. If short invites are unavailable, share the full **DH1** code shown instead. When a warning opens automatically or a displayed code changes on its own, press **Ctrl+C** to copy it. If the guest then sees a **DR1** reply, the host pastes it with **Ctrl+V** in the hideout. For LAN or VPN, enter the host's IPv4 address in **JOIN RUN**. The existing **COPY JOIN CODE** option also works.
+Anyone with the code can try to join, so share it privately. The two PCs connect directly and learn each other's IP address. To find each other they use public STUN servers and send encrypted setup messages through ntfy.sh and ntfy.adminforge.de. Those services can see your IP address and when you connected.
 
-### Direct invite privacy
+The mod does not upload crash reports unless you turn that on and give it a destination yourself.
 
-Anyone with the code can try joining. Both PCs use STUN to learn their public UDP address and port. While waiting for a guest or joining, the plugin uses HTTPS to exchange encrypted setup messages through ntfy.sh and ntfy.adminforge.de. Each service sees the source IP, request timing, a derived topic and encrypted message data that it can cache. The code, peer addresses and game ports stay out of the cleartext messages. The peers learn each other's address and port. Gameplay travels directly between PCs. Some routers block direct connections even after both PCs try.
+## Report a bug
+
+Recordings are off by default. To record a session, create `NoReturnCoop.ini` next to `tlou-ii.exe` and restart the game:
+
+```ini
+[NoReturnCoop]
+TraceEnemyMotion=1
+TraceCombatHistory=1
+TraceCombatDecisions=1
+TracePlayerMovement=1
+TraceJoinTransport=1
+TraceStatus=1
+```
+
+Everything is saved in `NoReturnCoop\logs` in the game folder; a long session can take about 250 MB. The mod never deletes these files. Set the values to 0 or delete the file to stop recording, then [open an issue](https://github.com/AlienEdam/tlou2-no-return-coop/issues) with the logs from both PCs. Remove join codes, IP addresses and names first.
 
 ## Contribute
 

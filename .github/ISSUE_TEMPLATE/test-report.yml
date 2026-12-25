@@ -26,6 +26,6 @@ body:
     id: reports
     attributes:
       label: Paired session reports
-      description: Attach redacted NoReturnStandalone.status.json and NoReturnStandalone.movement.json from each PC for the same session. Mark host and guest. Remove join codes, addresses, names, save IDs and local paths. If unavailable, say which files are missing.
+      description: Attach the redacted files from each PC's NoReturnCoop/logs folder for the same session. Mark host and guest. Remove join codes, addresses, names, save IDs and local paths. If unavailable, say which files are missing.
     validations:
       required: true
