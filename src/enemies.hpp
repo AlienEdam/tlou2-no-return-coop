@@ -893,10 +893,13 @@ inline void PlaceLateHuman(Game& game,const encounter_join::EnemyBook::SpawnRese
     RootPose target=actual;const auto before=ordinary_transition::Position(actual.position);
     target.position={sample->pose.position[0],sample->pose.position[1],sample->pose.position[2],1};
     target.rotation=sample->pose.rotation;
+    // The position can outlive the enemy. Follow only one the roster still reports alive.
+    const auto host=book.LivingHost(key,now);
+    if(!host||(sample->sourceId&&sample->sourceId!=host))return;
     if(!nr_enemy::pose::Finite(target)||version!=scopeVersion.load()||!book.SpawnRecorded(key,id)||
        !SetRoot(actor,identity.handle,target)||!enemy_animation::ReadRoot(actor,actual)||!RootMatches(actual,target))return;
     ++initialRoots;++lateHumanRoots;
-    enemy_motion::journal.Relocated({enemy_motion::GuestActor(key.spawner,key.occurrence,sample->sourceId,id,identity.handle.generation,enemy_motion::Human),
+    enemy_motion::journal.Relocated({enemy_motion::GuestActor(key.spawner,key.occurrence,host,id,identity.handle.generation,enemy_motion::Human),
         WaveFrame(),enemy_motion::Micros(tw_movement::NowMs()),"late spawn","birth placement",before,
         ordinary_transition::Position(actual.position),ordinary_transition::Position(target.position)});
 }

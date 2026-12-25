@@ -301,8 +301,13 @@ inline void SpawnAndOwnership(){
     Check(late.key.occurrence==1&&late.existingId==702&&local.SpawnRecorded(late.key,702),"late retail call adopts exact locally repaired body");
     Check(!local.RecordSpawn(late.key,late.location,999,ej::WaveSpawnRecipe,false,1453),"duplicate allocation cannot replace same live identity");
     Check(!local.MissingWave(1453).key.run,"friendly and already materialized spawns excluded");
+    Check(local.LivingHost(first.key,1453)==9001&&local.LivingHost(late.key,1453)==9002,"living host enemies are found by name");
+    auto other=late.key;other.spawner=77;other.occurrence=0;Check(!local.LivingHost(other,1453),"a friendly is not a host enemy to follow");
+    other=late.key;other.occurrence=7;Check(!local.LivingHost(other,1453),"an unreported enemy has no host position to trust");
     p.serial=2;p.entries[0].flags=ej::EnemyDead;local.Receive(p,1460);
+    Check(!local.LivingHost(late.key,1460)&&local.LivingHost(first.key,1460)==9001,"a reported death ends only that enemy's position");
     local.Link(10,true);local.EnterStandaloneEncounter();
+    Check(!local.LivingHost(first.key,1470),"an earlier run's enemy is never followed");
     Check(!local.SpawnRecorded(late.key,702)&&!local.RecordSpawn(late.key,late.location,702,ej::WaveSpawnRecipe,true,1470),"previous run cannot populate a replacement book");
     nr_enemy::Link link{100,200,9,1,2200,true,false,true};
     nr_enemy::View v;v.key={9,1,1,62,700,0};v.following=true;v.alive=true;v.sampled=2200;

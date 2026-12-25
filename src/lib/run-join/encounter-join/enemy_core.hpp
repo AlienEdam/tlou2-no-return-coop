@@ -1755,6 +1755,14 @@ public:
         EnemyEntry e{};e.spawner=t->spawner;e.occurrence=t->occurrence;e.location=t->location;e.id=t->id;
         e.flags=t->flags;e.recipe=t->recipe;e.x=t->x;e.y=t->y;e.z=t->z;return e;
     }
+    // The host's id for this name while its enemy is reported alive and hostile, otherwise 0.
+    std::uint64_t LivingHost(const SpawnReservation& key,std::uint64_t now) const {
+        std::lock_guard guard(lock_);
+        if(role_!=Role::Join||!following_||!PeerLive()||!key.run||key.run!=seq_||
+           key.encounter!=epoch_||key.generation!=generation_)return 0;
+        const auto* t=Find(key.spawner,key.occurrence);
+        return t&&t->flags==EnemyAlive&&!t->firstDeadAt&&Fresh(*t,now)?t->id:0;
+    }
     SpawnReservation OrderedKey(std::uint32_t run,std::uint32_t encounter,std::uint64_t spawner,std::uint16_t occurrence) const {
         std::lock_guard guard(lock_);
         if(!following_||seq_!=run||epoch_!=encounter||!epoch_||!spawner||occurrence>=MaxEnemies)return {};
