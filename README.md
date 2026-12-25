@@ -2,7 +2,7 @@
 
 An unofficial plugin that lets two PCs play one **No Return** run of *The Last of Us Part II Remastered* together, each on their own screen. P1 hosts the run and the enemies; P2 joins with their own character over a direct internet connection, LAN or a private VPN.
 
-**Status:** experimental. Infected encounters are in a great state and human encounters in a good state; dogs aren't replicated yet. Bloaters, the Infected Infestation and the Rattler's Captain are tested; other bosses aren't yet. Details and open problems: [docs/STATUS.md](docs/STATUS.md).
+**Status:** experimental. Infected encounters are in a great state and human encounters in a good state. Bloaters, the Infected Infestation and the Rattler's Captain are tested; other bosses aren't yet. Details and open problems: [docs/STATUS.md](docs/STATUS.md).
 **Game version:** PC 1.6.10721.105 only. You need your own copy of the game.
 
 ## Features
