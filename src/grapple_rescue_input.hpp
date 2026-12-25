@@ -300,9 +300,13 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
     const auto error=GetLastError();
     const auto pass=[&]{SetLastError(error);stockEnqueue(queue,sid,direction,strength,time,merge,flag);};
     if(!polling||polling->queue!=queue||!polling->tested||!polling->pressed||sid!=Symbol("melee-attack")){pass();return;}
-    if(struggle_release::guard.Blocks(polling->body,GetTickCount64())){
-        ++struggle_release::guard.ignored;SetLastError(error);return;
-    }
+    // A rescue takes its press first. Only the ordinary swing is dropped.
+    const auto swing=[&]{
+        if(struggle_release::guard.Blocks(polling->body,GetTickCount64())){
+            ++struggle_release::guard.ignored;SetLastError(error);return;
+        }
+        pass();
+    };
     const auto c=offered.load();const auto now=GetTickCount64();
     {std::lock_guard lock(inputLock);
      if(HandleSignedPress(sid)){SetLastError(error);return;}
@@ -346,7 +350,7 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
              channel.Publish(inputScope,now,observed,Step::Passed,{},false,Family::Knife,declined);
          }
      }}
-    pass();
+    swing();
 }
 inline float QueueTime(Id body,float original){
     Id clock{};std::int64_t tick{};float unit{};

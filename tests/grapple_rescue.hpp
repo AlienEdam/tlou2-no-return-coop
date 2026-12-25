@@ -318,9 +318,15 @@ inline void Physical(f::State& s){
     Check(insertions==1&&!g::choice.deferred,"a button held before the grab stays ordinary");
     {
         namespace sr=standalone::struggle_release;
-        tick(false);insertions=0;sr::guard.Arm(s.host.address,GetTickCount64());tick(true);
-        Check(!insertions,"a press right after the holder died is not queued");
-        sr::guard.Clear();tick(false);tick(true);Check(insertions==1,"the next press swings as usual");
+        tick(false);g::ResetInput(scope);g::inputEnabled=true;g::offered.store(nullptr);insertions=0;tick(false);
+        const auto before=sr::guard.ignored.load();
+        sr::guard.Arm(s.host.address,GetTickCount64());tick(true);
+        Check(!insertions&&sr::guard.ignored==before+1,"a press right after the holder died is not queued");
+        tick(false);offer(true);sr::guard.Arm(s.host.address,GetTickCount64());tick(true);
+        Check(g::choice.deferred&&!insertions&&sr::guard.ignored==before+1,"the same press still starts a partner's rescue");
+        sr::guard.Clear();tick(false);g::ResetInput(scope);g::inputEnabled=true;g::offered.store(nullptr);tick(false);tick(true);
+        Check(insertions==1,"the next press swings as usual");
+        tick(false);g::ResetInput(scope);g::inputEnabled=true;offer(true);
     }
     tick(false);insertions=0;insertOnPoll=false;tick(true);
     const auto edge=g::tracePress;Check(edge.press&&!g::choice.deferred,"mapped edge independently observable before native queue");
