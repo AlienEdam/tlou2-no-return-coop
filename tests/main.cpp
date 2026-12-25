@@ -665,7 +665,7 @@ struct Script {
 };
 #include "peer_commands.hpp"
 #include "peer_melee.hpp"
-static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::string_view ordering,bool menuSetup=false,bool overlap=false) {
+static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::string_view ordering,bool menuSetup=false,bool overlap=false,bool together=false) {
     setup::enabled=menuSetup;
     WSADATA ws{};Check(!WSAStartup(MAKEWORD(2,2),&ws),"WinSock startup");
     const auto localPort=static_cast<std::uint16_t>(guest?port+5:port);
@@ -708,7 +708,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
     const bool fastLoader=(hub==Hub::Theater)!=guest;
     std::uint32_t waitEpoch{};
     bool heldDuringLoad{},heldForPlacement{},entryWaitVerified{};
-    std::uint64_t earlyAt{};
+    std::uint64_t earlyAt{},hostRunAt{};
     bool checkedBoard{};
     Script script{run};standalone::Departure departure;
     namespace movement=standalone::tw_state;
@@ -785,8 +785,16 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
             if(!link.ready)link.Choose(ownCharacter,ownLook);
             if(link.other.kind==setup::Kind::Ready){
                 Check(link.other.character==(hub==Hub::Theater?5u:0u)&&link.other.look==peerLook&&!run.created,"host has guest choice before creating run");
-                link.started=true;offer=run.CreateHost();session.OfferRules(ej::RulesId(*offer));
+                link.started=true;
                 if(overlap)shared.FirstHub(hub);
+                if(together&&!hostRunAt){
+                    // The host's game loads for a while before it creates its run.
+                    hostRunAt=now+1500;
+                    link.departure={hub,static_cast<std::uint32_t>(run.Context().mode),{savedPreset,savedPreset,savedPreset,savedPreset,savedPreset,savedPreset}};
+                    Check(link.departure.Valid(),"host start");scene=Scene::Loading;
+                }
+                if(now<hostRunAt){Sleep(5);continue;}
+                offer=run.CreateHost();session.OfferRules(ej::RulesId(*offer));
                 scene=overlap?Scene::Loading:Scene::Hub;
                 std::cout<<"PASS r674 host received guest choice and confirmed simulated stock setup\n";
             }
@@ -850,6 +858,20 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
             Check(shared.other.partnerSeenStart==session.CurrentSeq()&&shared.local.partnerSeenStart==session.CurrentSeq()&&
                   !wait::WorldHeld(now),"both endpoints acknowledged encounter placement before the clock released");
             entryWaitVerified=true;
+        }
+        if(together&&!guest&&shared.WaitingForGuest())heldStart=true;
+        if(together&&guest&&shared.flow.Early()&&shared.flow.State()==Stage::ConfirmingRun){
+            Check(!received&&!network.PendingBoard()&&!shared.flow.Paired()&&shared.admittedHostHub==hub&&shared.flow.StartRun(),
+                  "guest leaves its menu before the host's run exists");
+            scene=Scene::Loading;earlyAt=now;
+        }
+        if(together&&guest&&!run.created&&shared.flow.State()==Stage::LoadingRun&&!shared.flow.Early()){
+            const auto pending=network.PendingBoard();
+            Check(received&&pending&&shared.rulesMatch&&now-earlyAt>1000&&HostTask(shared.admittedHostHub,HubNode,ownTask)==wanted,
+                  "the host's run arrives while the guest loads");
+            run.StageGuest(shared.hostType,*received,*pending);run.CreateGuest(*received,*pending);
+            run.memory->Put(0x4162d28,wanted);scene=Scene::Hub;earlyAt=0;
+            std::cout<<"PASS r821 guest loaded with the host and took its run on arrival\n";
         }
         if(menuSetup&&!guest&&(scene==Scene::Hub||(overlap&&scene==Scene::Loading))&&shared.sessionPresent&&shared.peerFresh&&shared.other.scene==Scene::Menu){
             Check(shared.WaitingForGuest(),"guest overwrite prompt blocks both board actions");heldStart=true;
@@ -1590,6 +1612,10 @@ int main(int argc,char** argv){
         }
         if(argc==5&&std::string_view(argv[1])=="setup-menu"){
             setup_menu_tests::Run(std::string_view(argv[2])=="guest",unsigned(std::stoul(argv[3])),argv[4]);return 0;
+        }
+        if((argc==4||argc==5)&&std::string_view(argv[1])=="host-together-loop"){
+            Endpoint(std::string_view(argv[2])=="guest",argc==5?Hub::Theater:Hub::Aquarium,static_cast<unsigned>(std::stoul(argv[3])),2,"haymaker",true,true,true);
+            return 0;
         }
         if((argc==4||argc==5)&&std::string_view(argv[1])=="host-load-loop"){
             Endpoint(std::string_view(argv[2])=="guest",argc==5?Hub::Theater:Hub::Aquarium,static_cast<unsigned>(std::stoul(argv[3])),2,"haymaker",true,true);

@@ -91,7 +91,7 @@ struct Shared {
     }
     bool LoadingBoard(const Presence& host)const{
         return setup::enabled&&preRun.Active()&&preRun.ticket==flow.Attempt()&&preRun.guest&&
-            preRun.link.promoted&&flow.State()==Stage::AwaitingRules&&host.scene==Scene::Loading&&
+            preRun.link.promoted&&flow.NeedsRun()&&host.scene==Scene::Loading&&
             host.hub!=Hub::Unknown&&preRun.link.settings.Matches(host);
     }
     bool WaitingForGuest()const{
@@ -202,6 +202,7 @@ struct Shared {
     std::atomic<unsigned> statusTrampolineBytes{};
     std::atomic<const char*> statusTrampolineCheck{"not_requested"};
     std::atomic<std::uint64_t> menuFocusReturns{},menuFocusFailures{};
+    std::atomic<std::uint64_t> earlyStarts{},runWaits{};
     std::atomic<std::uint64_t> summarySkipped{},summaryAccepted{},summaryFailures{};
     std::atomic<std::uint64_t> characterConfirmed{},characterExits{},characterWaits{},characterResumed{},characterFailures{};
     std::atomic<std::uint64_t> progressLabelUpdates{},progressLabelFailures{};

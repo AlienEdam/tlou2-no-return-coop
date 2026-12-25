@@ -184,7 +184,7 @@ inline bool RunPromptNameMatches(const char* name) {
 inline bool QueueSummary(const char* name,std::uint64_t context,Message callback,int flags,bool menuScene) {
     if(context!=RunSummary||callback||flags!=1||!menuScene||!RunPromptNameMatches(name))return false;
     std::lock_guard guard(shared.mutex);
-    if(!shared.flow.Client()||!shared.flow.Paired()||shared.flow.State()!=Stage::ConfirmingRun||
+    if(!shared.flow.Confirming()||
         !shared.selectionValid||!shared.rogue||shared.hostType<0||shared.hostType>1||modal.page)return false;
     if(summaryAdvance.page==shared.rogue&&summaryAdvance.ticket==shared.flow.Attempt())return true;
     summaryAdvance.Request(shared.rogue,shared.flow.Attempt(),shared.frames,GetTickCount64());
@@ -209,7 +209,7 @@ inline bool ApplyHostDifficulty(std::uint64_t ticket);
 inline void ContinueSummary(Scene scene) {
     bool active{};void* page{};std::uint64_t ticket{};
     {std::lock_guard guard(shared.mutex);ticket=shared.flow.Attempt();page=shared.rogue;
-        active=scene==Scene::Menu&&shared.flow.Client()&&shared.flow.Paired()&&shared.flow.State()==Stage::ConfirmingRun;}
+        active=scene==Scene::Menu&&shared.flow.Confirming();}
     // Retail page 8 folds uniform axes into a preset. Reapply the signed preset
     // immediately before its stock OK handler copies pending values to active settings.
     const auto accept=[ticket](void* root){return ApplyHostDifficulty(ticket)&&AcceptSummary(root);};
@@ -714,6 +714,15 @@ inline void RestoreDifficulty() {
     }
     if(!pendingDifficulty.Restore(settings,&native::Read<std::int32_t>,&native::Write<std::int32_t>))++shared.menuFaults;
 }
+// The final menu values, read once stock has accepted this host's own start.
+inline bool ReadDeparture(setup::Departure& out) {
+    const auto manager=DifficultyManager();
+    if(!manager||!native::Read(native::game+0x4144614,out.mode))return false;
+    for(std::size_t i=0;i<out.difficulty.size();++i)
+        if(!native::Read(manager+lobby_difficulty::Offsets[i],out.difficulty[i]))return false;
+    if(out.difficulty[0]!=6)for(std::size_t i=1;i<out.difficulty.size();++i)out.difficulty[i]=out.difficulty[0];
+    return out.Valid();
+}
 inline bool CaptureSelection() {
     std::array<std::uint8_t,28> selection{};std::uint32_t character{};std::uint64_t look{};
     if(!native::Read(native::game+0x4162cec,selection))return false;
@@ -746,7 +755,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
             {
                 std::lock_guard guard(shared.mutex);
                 if(shared.flow.Client()||shared.flow.State()==Stage::HostSetup)promptReturns.Response(context);
-                if(PromptReturns::Bit(context)&&shared.flow.Client()&&shared.flow.Paired()&&shared.flow.State()==Stage::ConfirmingRun)
+                if(PromptReturns::Bit(context)&&shared.flow.Confirming())
                     ticket=shared.flow.Attempt();
             }
             if(ticket&&!ApplyHostDifficulty(ticket)){
@@ -895,7 +904,7 @@ inline void ContinueCharacter(Scene scene) {
     bool active{};void* page{};std::uint64_t ticket{};int mode=-1;std::array<std::uint8_t,28> selection{};
     {std::lock_guard guard(shared.mutex);
         ticket=shared.flow.Attempt();page=shared.rogue;mode=shared.hostType;selection=shared.selection;
-        active=scene==Scene::Menu&&shared.flow.Client()&&shared.flow.Paired()&&shared.flow.State()==Stage::ConfirmingRun;
+        active=scene==Scene::Menu&&shared.flow.Confirming();
         if(shared.continuePending){
             if(active&&shared.continueTicket==ticket&&!characterAdvance.page)
                 characterAdvance.Request(page,ticket,shared.frames,GetTickCount64());

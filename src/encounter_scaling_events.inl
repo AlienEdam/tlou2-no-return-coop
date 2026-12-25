@@ -244,6 +244,16 @@ inline std::uint64_t ScriptBossDecision(std::span<const std::uint64_t> a,std::ui
         return decision;
     });
 }
+// A guest that started with the host can create its run before the host's run
+// arrives. The flow's own time limit, a cancel or a lost host ends the wait.
+bool AwaitingHostRun(){
+    std::lock_guard lock(nj::shared.mutex);
+    const auto& flow=nj::shared.flow;
+    if(!flow.LoadingGuest(flow.Attempt()))return false;
+    if(flow.Early())return true;
+    const auto rules=activeRules.load();
+    return !rules||!nj::network.PendingBoard()||!nj::shared.rulesMatch||nj::shared.other.rules!=RulesId(*rules);
+}
 // The command and its arguments come from a fingerprinted Standalone script action.
 bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* context){
     namespace es=encounter_scaling;
@@ -251,6 +261,10 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
     if(std::find(es::Commands.begin(),es::Commands.end(),cmd)==es::Commands.end())return false;
     *out=0;
     const auto now=GetTickCount64();
+    if(cmd==es::AwaitRun){
+        if(AwaitingHostRun()){++nj::shared.runWaits;*out=theater::Pending;}
+        return true;
+    }
     if(cmd==boss_phase::Command){*out=PhaseEvent(a,now);return true;}
     if(cmd==boss_schedule::Command){*out=ScriptBossDecision(a,now,context);return true;}
     if(cmd==arcade::Select||cmd==arcade::Gate||cmd==arcade::Begin||cmd==arcade::Before||cmd==arcade::Append){

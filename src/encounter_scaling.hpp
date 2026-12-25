@@ -124,7 +124,8 @@ inline constexpr Id HoldoutTarget=Sid("nr-holdout-stock-target"),HoldoutGroup=Si
 inline constexpr Id HoldoutWait=Sid("nr-holdout-wait-for-peer");
 inline constexpr Id HoldoutScope=Sid("nr-holdout-scope"),HoldoutGoal=Sid("nr-holdout-host-goal"),
     HoldoutProgress=Sid("nr-holdout-progress"),HoldoutSuccess=Sid("nr-holdout-success");
-inline constexpr std::array Commands{boss_schedule::Command,arcade::Select,arcade::Gate,arcade::Begin,arcade::Before,arcade::Append,theater::Open,theater::Before,theater::Append,boss_phase::Command,boss_setup::Setup,boss_setup::Readback,HoldoutScope,HoldoutGoal,HoldoutProgress,HoldoutSuccess,HoldoutWait,HoldoutTarget,HoldoutGroup,Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
+inline constexpr Id AwaitRun=Sid("nr-await-host-run");
+inline constexpr std::array Commands{AwaitRun,boss_schedule::Command,arcade::Select,arcade::Gate,arcade::Begin,arcade::Before,arcade::Append,theater::Open,theater::Before,theater::Append,boss_phase::Command,boss_setup::Setup,boss_setup::Readback,HoldoutScope,HoldoutGoal,HoldoutProgress,HoldoutSuccess,HoldoutWait,HoldoutTarget,HoldoutGroup,Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
 inline float Float(Id bits){return std::bit_cast<float>(static_cast<std::uint32_t>(bits));}
 inline HuntedClock clock;
 inline std::mutex clockLock;

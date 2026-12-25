@@ -69,6 +69,30 @@ inline void Load(Shared& s,bool guest){
     }
     s.flow.Observe(Scene::Loading,true,true);Check(!s.flow.ActorAllowed(),"no actors during load");
 }
+inline void Early(){
+    const auto open=[](Flow& f){
+        f.EnterAddress(true);Check(f.JoinMenu(f.Attempt()),"join");f.Available(f.Attempt(),true,true);Check(f.WaitForHost(),"guest waits");
+    };
+    {
+        Flow f;open(f);
+        Check(f.StartEarly(100).continueRun&&f.Confirming()&&f.Early()&&!f.Paired()&&!f.NeedsRun(),"leave the menu before pairing");
+        Check(!f.StartEarly(100).continueRun&&f.StartRun()&&f.LoadingGuest(f.Attempt()),"one start");
+        Check(!f.Observe(Scene::Hub,true,true).unpair&&!f.ActorAllowed(),"no actor before the host's run");
+        Check(f.StartTogether(200)&&f.State()==Stage::LoadingRun&&f.NeedsRun(),"pair while loading");
+        f.RunArrived();Check(!f.NeedsRun()&&!f.Early()&&f.LoadingGuest(f.Attempt()),"one import");
+        f.Observe(Scene::Hub,true,true);Check(f.State()==Stage::Joined&&f.ActorAllowed(),"joined");
+    }
+    {
+        Flow f;open(f);f.StartEarly(100);
+        Check(f.StartTogether(150)&&f.Confirming()&&f.NeedsRun()&&f.StartRun(),"the run can arrive while the guest is still in its menu");
+    }
+    {
+        Flow f;open(f);f.StartEarly(100);f.StartRun();const auto ticket=f.Attempt();
+        Check(!f.Tick(100+Flow::LoadMs-1,true).unpair&&f.Tick(100+Flow::LoadMs,false).unpair&&f.State()==Stage::Failed&&
+              !f.LoadingGuest(ticket)&&!f.Early(),"a host run that never comes ends the wait");
+    }
+    std::puts("PASS r821 guest leaves with the host, pairs while loading and gives up in time");
+}
 inline void Start(Shared& s,bool guest){
     Load(s,guest);
     s.flow.Observe(Scene::Hub,true,true);s.actorAllowed=s.flow.ActorAllowed();
@@ -124,6 +148,10 @@ inline void ArrivalResponse(){
         Check(!ui::modal.page&&shared.BlockBoardStart(2)&&shared.BlockBoardStart(3),
               "no unsafe guest cancel or board input with an older host");
         shared.preRun.link.arrivalReturn=true;
+        shared.preRun.link.departure={Hub::Theater,0,{2,2,2,2,2,2}};shared.local.boardKnown=false;
+        frame();
+        Check(!ui::modal.page&&ui::setupPanel==ui::Panel::None,"no box before this guest's own run exists");
+        shared.local.boardKnown=true;
         frame();
         Check(ui::setupPanel==ui::Panel::WaitArrival&&ui::panelTicket==ticket&&
               m::Top()==m::box.Address()&&!ui::modal.closing,"guest wait missing");
@@ -307,6 +335,7 @@ inline void Run(){
     const bool old=setup::enabled;setup::enabled=true;
     Wait();
     EarlyBoard();
+    Early();
     ArrivalResponse();
     ArrivalControl();
     StaggeredResults();

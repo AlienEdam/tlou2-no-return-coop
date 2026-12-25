@@ -275,6 +275,17 @@ inline void Messages(){
         g.Choose(pick,55);h.Choose(pick,55);
         pair.Beat();
         Check(h.parallelLoad&&h.other.kind==v::Kind::Ready&&h.other.character==pick&&!g.Handoff()&&!h.Handoff(),"same-character ready and no early start");
+        {
+            // The host's own start reaches the guest before any run exists.
+            v::Departure go;go.hub=pick%2?Hub::Theater:Hub::Aquarium;go.mode=pick%2;
+            go.difficulty=pick%3?std::array<std::int32_t,6>{2,2,2,2,2,2}:std::array<std::int32_t,6>{6,0,1,5,3,4};
+            h.departure=go;pair.Beat();
+            Check(!g.departure.Valid(),"no start before stock accepted the host's run");
+            h.started=true;pair.Beat();
+            Check(g.departure==go&&!g.settings.rules&&!g.Handoff()&&!h.Handoff(),"the start carries no run and hands nothing over");
+            auto bad=go;bad.difficulty[1]=6;Check(!bad.Valid()&&v::Encode(h.key,[&]{auto keep=h.departure;h.departure=bad;auto m=h.Snapshot(v::Kind::Go);h.departure=keep;return m;}()).empty(),"an unknown difficulty is never sent");
+            bad=go;bad.hub=Hub::Unknown;Check(!bad.Valid(),"the hideout must be known");
+        }
         h.started=true;pair.local.mode=1;pair.local.rules=723;pair.local.board[5]=3;pair.local.boardKnown=true;
         pair.Beat();Check(!g.Handoff(),"wait for a ready hideout");
         pair.local.canJoin=true;pair.Beat();

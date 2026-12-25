@@ -299,8 +299,44 @@ def theater(directory):
     print("PASS r782 compiled Theater loops, native arguments, append, combat, wait, failure, closure and phase end")
 
 
+class HostRun(Vm):
+    """A guest in the hideout before the host's run arrives."""
+    def __init__(self, asks):
+        super().__init__()
+        self.asks, self.frames, self.order = asks, 0, []
+
+    def call(self, name, args):
+        if name == sid("send-event"):
+            assert args == [sid("nr-await-host-run")]
+            self.order.append("ask")
+            self.asks -= 1
+            return sid("nr-theater-pending") if self.asks >= 0 else 0
+        if name == sid("wait-one-frame"):
+            self.order.append("frame")
+            return 0
+        self.order.append(name)
+        return 0
+
+
+def host_run(directory):
+    paths = [p for p in directory.glob("ss-encounter-manager-*.bin")]
+    code = program(max(paths, key=lambda p: int(p.stem.rsplit("-", 1)[1])))
+    stock = None
+    for asks in (0, 1, 300):
+        v = HostRun(asks)
+        assert v.run(code, 0) is None
+        waits, tail = v.order[:2*asks], v.order[2*asks:]
+        assert waits == ["ask", "frame"]*asks and tail[0] == "ask"
+        assert len(tail) == 2 and tail[1] not in ("ask", "frame")
+        assert stock in (None, tail[1])
+        stock = tail[1]
+    assert stock == sid("run-gen--reset-run-svars")
+    print("PASS r821 run creation waits a frame at a time, then runs the stock action once")
+
+
 def main(directory, roster_file):
     theater(directory)
+    host_run(directory)
     wave = program(roster_file)
     for mode in (0, 2, 3):
         v = roster(wave, mode)

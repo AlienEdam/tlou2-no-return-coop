@@ -479,6 +479,12 @@ public:
         if(!link.punched&&session.directStarted){
             direct::service.Clear();directInbox_.clear();session.directStarted=false;
         }
+        if(link.guest&&!link.Handoff()&&link.departure.Valid()&&shared.flow.State()==Stage::WaitingHost){
+            shared.hostType=static_cast<int>(link.departure.mode);
+            shared.admittedHostHub=link.departure.hub;
+            shared.Apply(shared.flow.StartEarly(now));
+            ++shared.earlyStarts;
+        }
         if(!link.Handoff())return;
         if(!shared.flow.StartTogether(now)){shared.Fail(Failure::MenuTransition);return;}
         if(link.guest)target_=session.targets.target;
@@ -743,18 +749,27 @@ public:
         shared.other=peer; shared.otherAt=control_.SeenAt();
         shared.boardsMatch=boardKnown&&peer.boardKnown&&board==peer.board;
         shared.rulesMatch=rulesId&&rulesId==peer.rules;
-        if(shared.flow.Client()&&shared.flow.State()==Stage::AwaitingRules&&rulesReady&&fresh&&sessionPresent) {
+        if(shared.flow.NeedsRun()&&rulesReady&&fresh&&sessionPresent) {
             const bool loading=shared.LoadingBoard(peer);
             const auto target=boardInbox_.Get(peer,loading);
             if(!target||peer.hub==Hub::Unknown)return;
             if(shared.preRun.Active()&&!shared.preRun.link.settings.Matches(peer)){
                 shared.Fail(Failure::Incompatible);return;
             }
+            const bool sameRules=rulesId&&rulesId==peer.rules;
+            if(shared.flow.Early()){
+                // This game already loads the announced hideout and mode.
+                if(mode!=shared.hostType||peer.hub!=shared.admittedHostHub||!peer.canJoin||!sameRules){
+                    shared.Fail(Failure::Incompatible);return;
+                }
+                pendingBoard_.store(target);shared.flow.RunArrived();
+            }else{
             shared.admittedHostHub=peer.hub;
             pendingBoard_.store(target);
             shared.hostType=mode;
             shared.Apply(shared.flow.Rules(shared.flow.Attempt(),(peer.scene==Scene::Hub||loading)&&peer.canJoin,
-                mode>=0&&mode<=1&&rulesId&&rulesId==peer.rules,now));
+                mode>=0&&mode<=1&&sameRules,now));
+            }
         }
         // Leave is explicitly authenticated. A streaming peer may publish a menu frame while both actors unload.
         shared.signedStartRequired=shared.flow.Client()&&shared.flow.ActorAllowed();
@@ -906,7 +921,7 @@ public:
             <<",\"statusLastRequested\":\""<<std::hex<<shared.statusLastRequested.load()<<std::dec<<"\""
             <<",\"statusLastFile\":\""<<std::hex<<shared.statusLastFile.load()<<std::dec<<"\""
             <<",\"menuFocusReturns\":"<<shared.menuFocusReturns<<",\"menuFocusFailures\":"<<shared.menuFocusFailures
-            <<",\"summarySkipped\":"<<shared.summarySkipped<<",\"summaryAccepted\":"<<shared.summaryAccepted<<",\"summaryFailures\":"<<shared.summaryFailures
+            <<",\"earlyStarts\":"<<shared.earlyStarts<<",\"hostRunWaits\":"<<shared.runWaits<<",\"summarySkipped\":"<<shared.summarySkipped<<",\"summaryAccepted\":"<<shared.summaryAccepted<<",\"summaryFailures\":"<<shared.summaryFailures
             <<",\"autoReconnect\":false,\"nativeGameplayValidated\":false}";
         return out.str();
     }

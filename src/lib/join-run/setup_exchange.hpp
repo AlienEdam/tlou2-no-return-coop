@@ -39,7 +39,29 @@ struct Settings {
         return rules&&p.boardKnown&&mode==p.mode&&rules==p.rules&&board==p.board;
     }
 };
-enum class Kind : std::uint8_t { Here=1,Ready,Start,Ack,Cancel,Unsupported,Offer,Confirmed,ParallelLoad,ArrivalReturn };
+// What a guest needs to start loading before the host's run exists.
+struct Departure {
+    Hub hub=Hub::Unknown;
+    std::uint32_t mode{};
+    std::array<std::int32_t,6> difficulty{}; // lobby_difficulty::Values order
+    bool operator==(const Departure&)const=default;
+    bool Valid()const{
+        if((hub!=Hub::Theater&&hub!=Hub::Aquarium)||mode>1||difficulty[0]<0||difficulty[0]>6)return false;
+        for(unsigned i=1;i<6;++i)if(difficulty[i]<0||difficulty[i]>5||(difficulty[0]!=6&&difficulty[i]!=difficulty[0]))return false;
+        return true;
+    }
+    Settings Pack()const{
+        Settings s;s.mode=mode;s.board[0]=static_cast<std::uint8_t>(hub);
+        for(unsigned i=0;i<6;++i)s.board[i+1]=static_cast<std::uint8_t>(difficulty[i]);
+        return s;
+    }
+    static Departure Unpack(const Settings& s){
+        Departure d;d.hub=static_cast<Hub>(s.board[0]);d.mode=s.mode;
+        for(unsigned i=0;i<6;++i)d.difficulty[i]=s.board[i+1];
+        return d.Valid()&&d.Pack()==s?d:Departure{};
+    }
+};
+enum class Kind : std::uint8_t { Here=1,Ready,Start,Ack,Cancel,Unsupported,Offer,Confirmed,ParallelLoad,ArrivalReturn,Go };
 struct Message {
     Kind kind=Kind::Here;
     bool guest{};
@@ -50,6 +72,8 @@ struct Message {
     bool Valid()const{
         if(!sequence)return false;
         switch(kind){
+        case Kind::Go:
+            return !guest&&character==UINT32_MAX&&!look&&Departure::Unpack(settings).Valid();
         case Kind::ParallelLoad:
             return guest&&character==UINT32_MAX&&!look&&settings==Settings{};
         case Kind::ArrivalReturn:
@@ -103,6 +127,7 @@ struct Exchange {
     std::uint32_t character=UINT32_MAX;
     std::uint64_t look{};
     Settings settings;
+    Departure departure; // The host's own start, or the one it sent to this guest.
     Message other;
     bool Bound()const{return peer.port!=0;}
     void Bind(bool client,Endpoint from,std::uint16_t bridge,const Bytes32& session,Tick now){
@@ -113,6 +138,7 @@ struct Exchange {
     }
     Message Snapshot(Kind kind){
         Message m;m.sequence=++sent;m.guest=guest;m.kind=kind;
+        if(kind==Kind::Go)m.settings=departure.Pack();
         if(kind==Kind::Ready||kind==Kind::Ack||kind==Kind::Start){
             m.character=character;m.look=look;
             if(kind!=Kind::Ready)m.settings=settings;
@@ -137,6 +163,10 @@ struct Exchange {
         // Older peers ignore these hints. Neither substitutes for the
         // following snapshot, advances readiness or refreshes the heartbeat.
         if(m.kind==Kind::ParallelLoad){parallelLoad=true;return Failure::None;}
+        if(m.kind==Kind::Go){
+            if(ready&&!settings.rules&&!departure.Valid())departure=Departure::Unpack(m.settings);
+            return Failure::None;
+        }
         if(m.kind==Kind::ArrivalReturn){
             if(!promoted)arrivalReturn=true; // Control already fixed its options at promotion.
             return Failure::None;

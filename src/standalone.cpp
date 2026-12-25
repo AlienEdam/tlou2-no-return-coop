@@ -388,14 +388,21 @@ void __fastcall Step(int step) {
         }
         if(nj::shared.flow.Client()) {
             const auto mode=nj::shared.hostType;
-            if(mode<0||mode>1||!nj::shared.flow.Paired()||!activeRules.load()||
-               nj::shared.flow.State()!=nj::Stage::ConfirmingRun)return;
+            if(mode<0||mode>1||!nj::shared.flow.Confirming()||(!nj::shared.flow.Early()&&!activeRules.load()))return;
             if(!nj::native::Write(gameBase+0x4144614,static_cast<std::uint32_t>(mode))||!nj::shared.flow.StartRun()) {
                 nj::shared.Fail(nj::Failure::NativeRefused);return;
             }
         }
     }
     originalStep(step);
+    if(step==9&&nj::setup::enabled){
+        // Stock has chosen the hideout and begun loading. The guest can go too.
+        std::lock_guard lock(nj::shared.mutex);
+        auto& s=nj::shared.preRun;
+        nj::setup::Departure go;go.hub=s.firstHub;
+        if(nj::shared.flow.State()==nj::Stage::HostSetup&&!s.guest&&s.link.started&&
+           !s.link.settings.rules&&nj::ui::ReadDeparture(go)){s.link.departure=go;s.link.next=0;}
+    }
 }
 void __fastcall RunInfo(void* manager,std::uint64_t runTemplate,std::uint64_t structure) {
     const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase;
@@ -1680,7 +1687,13 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     nj::ui::readJoinDifficulty=[](std::uint64_t ticket,nj::lobby_difficulty::Values& out){
         std::lock_guard lock(nj::shared.mutex);
         const auto& flow=nj::shared.flow;
-        if(!flow.Client()||!flow.Paired()||flow.Attempt()!=ticket||flow.State()!=nj::Stage::ConfirmingRun)return start_report::Refused(__LINE__);
+        if(!flow.Confirming()||flow.Attempt()!=ticket)return start_report::Refused(__LINE__);
+        if(flow.Early()){
+            // The signed values are applied again when this game creates the run.
+            const auto& go=nj::shared.preRun.link.departure;
+            if(!go.Valid())return start_report::Refused(__LINE__);
+            out=go.difficulty;return true;
+        }
         const auto rules=activeRules.load();
         const auto board=nj::network.PendingBoard();
         if(!rules||!board||!nj::shared.rulesMatch||RulesId(*rules)!=nj::shared.other.rules)return start_report::Refused(__LINE__);

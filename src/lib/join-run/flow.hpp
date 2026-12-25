@@ -19,10 +19,11 @@ class Flow {
     std::uint64_t attempt_=0,deadline_=0;
     bool client_=false,paired_=false,peerInRun_=false,actorAllowed_=false;
     bool wasInRun_=false,peerFinished_=false;
+    bool early_=false; // This guest left its menu before the host's run existed.
     // A script may finish a verified fight after losing its peer. Every
     // attempt transition retires the previous permission before re-use.
     alignas(8) mutable std::uint64_t surviving_{};
-    void Clear() {std::atomic_ref(surviving_).store(0);paired_=peerInRun_=actorAllowed_=wasInRun_=peerFinished_=false;deadline_=0;}
+    void Clear() {std::atomic_ref(surviving_).store(0);paired_=peerInRun_=actorAllowed_=wasInRun_=peerFinished_=early_=false;deadline_=0;}
     Effects End(Failure why,bool notify,bool failed) {
         const bool hadPeer=paired_;
         endedStage_=stage_;++attempt_; Clear(); failure_=why;stage_=failed?Stage::Failed:Stage::Solo;
@@ -39,6 +40,9 @@ public:
     std::uint64_t SurvivingAttempt() const {return std::atomic_ref(surviving_).load();}
     bool Client() const {return client_;}
     bool Paired() const {return paired_;}
+    bool Early() const {return early_;}
+    bool Confirming() const {return client_&&(paired_||early_)&&stage_==Stage::ConfirmingRun;}
+    bool NeedsRun() const {return client_&&paired_&&(early_||stage_==Stage::AwaitingRules);}
     bool ActorAllowed() const {return actorAllowed_;}
     // A quiet peer return and a disconnect both leave the last joined
     // attempt eligible for its own unfinished results. Local Leave does not.
@@ -49,7 +53,7 @@ public:
         const bool lost=stage_==Stage::Failed&&failure_==Failure::Disconnected;
         return peerFinished_||lost?attempt_-1:0;
     }
-    bool LoadingGuest(std::uint64_t ticket) const {return client_&&paired_&&attempt_==ticket&&stage_==Stage::LoadingRun;}
+    bool LoadingGuest(std::uint64_t ticket) const {return client_&&(paired_||early_)&&attempt_==ticket&&stage_==Stage::LoadingRun;}
     // New Run never connects or inherits a previous attempt's host settings.
     Effects NewRun() {auto e=End(Failure::None,true,false);client_=false;return e;}
     Effects EnterAddress(bool onRoguePage) {
@@ -77,7 +81,17 @@ public:
         if(stage_!=Stage::Selecting)return false;
         stage_=Stage::WaitingHost;return true;
     }
+    // The host's game is loading. Leave the menu now. Its run follows on the
+    // setup link and must arrive before this game creates its own.
+    Effects StartEarly(std::uint64_t now){
+        if(!client_||stage_!=Stage::WaitingHost)return {};
+        early_=true;stage_=Stage::ConfirmingRun;deadline_=now+LoadMs;return {.continueRun=true};
+    }
+    void RunArrived(){early_=false;}
     bool StartTogether(std::uint64_t now){
+        if(early_&&!paired_&&(stage_==Stage::ConfirmingRun||stage_==Stage::LoadingRun)){
+            paired_=true;return true;
+        }
         if(stage_!=(client_?Stage::WaitingHost:Stage::HostSetup))return false;
         paired_=true;stage_=Stage::AwaitingRules;deadline_=now+(client_?RulesMs:LoadMs);return true;
     }

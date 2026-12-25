@@ -4,7 +4,7 @@ namespace scaling_vm {
 #include "theater_script.inl"
 enum class Edit { Clock,Spawn,Full,Health,Garage,PhaseMain,Attached,Listener,Thresholds,Released,Split,
                   Received,Entered,Restored,Detached,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals,ArcadeThreshold,ArcadeTrigger,ArcadeMembers,ArcadeTimer,Preparation,BagOpen,BagClose,PrepEnd,LiveMenu,
-    CourtOpening,CourtWait,CourtMembers,CourtPhase,CourtSet,Rifle,CombatPoll,SearchDeath,SearchTension,MolotovWait,Molotov,RevolverWait,Revolver,Handover,CourtRequest,MainBar,DetachedBar,RatResults };
+    CourtOpening,CourtWait,CourtMembers,CourtPhase,CourtSet,Rifle,CombatPoll,SearchDeath,SearchTension,MolotovWait,Molotov,RevolverWait,Revolver,Handover,CourtRequest,MainBar,DetachedBar,RatResults,AwaitRun};
 struct Route {
     const char* manager;const char* state;const char* track;unsigned index,kind;Id event,hash;
     Edit edit;std::array<unsigned,2> strings{};
@@ -67,7 +67,8 @@ constexpr Route routes[]{
     {"ss-bloater-king","setup","main",6,0,0,0x44419bc035e81ae4,Edit::Thresholds},
     {"ss-bloater-king","phase-one","main",0,0,0,0x4d4c71cc0df6f476,Edit::Released},
     {"ss-bloater-king","phase-two","main",0,0,0,0x86efbda662ddbb69,Edit::Entered},
-    {"ss-bloater-king","phase-three","main",0,0,0,0x9a584d23eedcebc9,Edit::Entered}
+    {"ss-bloater-king","phase-three","main",0,0,0,0x9a584d23eedcebc9,Edit::Entered},
+    {"ss-encounter-manager","generate-run","main",1,0,0,0xf20d4c491a48f181,Edit::AwaitRun}
 };
 // A busy publication is neither a multiplier nor a setter refusal.
 // Re-enter at the observation, before any write or stock side effect.
@@ -245,6 +246,11 @@ inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Progr
     }else if(route.edit==Edit::CourtPhase||(route.edit>=Edit::Garage&&route.edit<=Edit::Restored))
         PhaseScript(c,route,fn.count);
     else if(route.edit==Edit::LiveMenu)PauseMenu(c);
+    else if(route.edit==Edit::AwaitRun){
+        // Before stock creates anything: ask, wait one frame, ask again.
+        auto stock=c.Redirect(0);const auto again=c.Pc();
+        c.Event(es::AwaitRun,46);AwaitBoss(c,again,46);c.Resume(0,stock);
+    }
     else if(route.edit>=Edit::CourtOpening)ScriptBoss(c,route.edit);
     else if(route.edit>=Edit::Preparation)Preparation(c,route.edit);
     else if(route.moduleId==boss_rooms::Reinforcements){

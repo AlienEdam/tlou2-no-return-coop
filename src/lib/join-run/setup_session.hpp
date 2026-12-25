@@ -385,6 +385,8 @@ public:
                 link.arrivalReturn=true;
                 send(link.peer,Encode(link.key,link.Snapshot(Kind::ArrivalReturn)));
             }
+            if(!guest&&link.started&&!link.settings.rules&&link.departure.Valid())
+                send(link.peer,Encode(link.key,link.Snapshot(Kind::Go)));
             if(kind==Kind::Ready)send(link.peer,Encode(link.key,link.Snapshot(Kind::ParallelLoad)));
             send(link.peer,Encode(link.key,link.Snapshot(kind)));link.next=now+BeatMs;
         }
