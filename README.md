@@ -100,6 +100,10 @@ Read **[AGENTS.md](AGENTS.md)** first; it is written for people and for AI assis
 .\Build.ps1 -Python python -RetailExecutable "<game folder>\tlou-ii.exe"
 ```
 
+## Credits
+
+**A huge thank you to Cyan Pinniped**, who spent countless hours testing this mod with me. Co-op can't be tested alone, and they kept coming back for another run, bugs and all. This mod is much better because of their time and patience.
+
 ## License
 
 GPL-3.0 ([LICENSE.txt](LICENSE.txt)). Third-party code: [THIRD_PARTY.md](THIRD_PARTY.md). Not affiliated with Naughty Dog or Sony Interactive Entertainment.
