@@ -13,6 +13,7 @@
 #include "tw_player_root_commit.hpp"
 #include "melee_camera.hpp"
 #include "tw_player_paired.hpp"
+#include "struggle_release.hpp"
 
 namespace standalone::stunned_runner_prompt {
 namespace mem=native_join::native;
@@ -186,7 +187,12 @@ inline bool __fastcall ContextualStrike(Id pad,Id symbol,bool mode){
     const bool pressed=stockInput(pad,symbol,mode);
     CommandResult(stun_finder_pins::StrikeCall,pad,symbol,mode,pressed);
     if(!mode&&symbol==0xb7cdaeb146f30125ULL){
-        const auto saved=GetLastError();RecordPhysicalMelee(pad,pressed,true);SetLastError(saved);
+        const auto saved=GetLastError();RecordPhysicalMelee(pad,pressed,true);
+        const auto physical=mem::Player(0);
+        const bool mashing=pressed&&physical&&pad==physical+0x4cb0&&struggle_release::guard.Blocks(physical,GetTickCount64());
+        if(mashing)++struggle_release::guard.ignored;
+        SetLastError(saved);
+        if(mashing)return false;
     }
     return pressed;
 }

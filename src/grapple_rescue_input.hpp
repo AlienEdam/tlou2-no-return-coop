@@ -7,6 +7,7 @@
 #include "retail_pins.hpp"
 #include "tw_player_paired.hpp"
 #include "tw_player_inputs.hpp"
+#include "struggle_release.hpp"
 
 namespace standalone::grapple_rescue {
 inline bool OnlySwingTarget(const Cast& cast,const victim_roots::Action& action,const std::array<mem::Handle,4>& roles){
@@ -299,6 +300,9 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
     const auto error=GetLastError();
     const auto pass=[&]{SetLastError(error);stockEnqueue(queue,sid,direction,strength,time,merge,flag);};
     if(!polling||polling->queue!=queue||!polling->tested||!polling->pressed||sid!=Symbol("melee-attack")){pass();return;}
+    if(struggle_release::guard.Blocks(polling->body,GetTickCount64())){
+        ++struggle_release::guard.ignored;SetLastError(error);return;
+    }
     const auto c=offered.load();const auto now=GetTickCount64();
     {std::lock_guard lock(inputLock);
      if(HandleSignedPress(sid)){SetLastError(error);return;}

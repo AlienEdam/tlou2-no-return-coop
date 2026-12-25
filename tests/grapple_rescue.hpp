@@ -316,6 +316,12 @@ inline void Physical(f::State& s){
     g::inputEnabled=true;insertions=0;insertOnPoll=false;tick(false);tick(true);
     offer(true);insertOnPoll=true;tick(true);
     Check(insertions==1&&!g::choice.deferred,"a button held before the grab stays ordinary");
+    {
+        namespace sr=standalone::struggle_release;
+        tick(false);insertions=0;sr::guard.Arm(s.host.address,GetTickCount64());tick(true);
+        Check(!insertions,"a press right after the holder died is not queued");
+        sr::guard.Clear();tick(false);tick(true);Check(insertions==1,"the next press swings as usual");
+    }
     tick(false);insertions=0;insertOnPoll=false;tick(true);
     const auto edge=g::tracePress;Check(edge.press&&!g::choice.deferred,"mapped edge independently observable before native queue");
     direction={1,.5f,0,-1};strength={.3f,.4f,2,8};const auto a=direction,b=strength;

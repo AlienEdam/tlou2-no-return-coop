@@ -4,6 +4,7 @@
 #include "melee_camera.hpp"
 #include "melee_blend_guard.hpp"
 #include "tw_player_dodge_root.hpp"
+#include "struggle_release.hpp"
 
 namespace standalone::partner_grab_prompt {
 namespace mem=native_join::native;
@@ -290,6 +291,18 @@ struct Call {Id* out;std::uintptr_t fn;unsigned count;const Id* args;Id* result;
 inline void __fastcall Invoke(void* raw){
     auto& c=*static_cast<Call*>(raw);c.result=TraceSaveCallback(c.out,c.fn,c.count,c.args,stockRemoval);
 }
+// The enemy leaves the struggle first because it died, not because the player got free.
+inline bool KilledHolder(Id action,Id move,const Id* args){
+    std::array<mem::Handle,2> roles{};
+    if(!struggle_release::Struggle(move)||args[0]!=args[1]||!mem::Read(action+0x1108,roles))return false;
+    const auto physical=mem::Player(0);
+    if(!physical||mem::Resolve(roles[1])!=physical||guest_combat::Identify(physical).id!=args[2])return false;
+    const auto body=mem::Resolve(roles[0]);
+    const auto enemy=guest_combat::Identify(body);
+    if(!body||enemy.id!=args[1])return false;
+    std::uintptr_t component{};float hp{};
+    return guest_combat::ReadHealth(mem::game,enemy,body,0,component,hp,nullptr,true)&&hp<=0;
+}
 inline Id* RemovedImplementation(Id* out,std::uintptr_t fn,unsigned count,const Id* args){
     const auto error=GetLastError();Removal scope{};const Removal* active=nullptr;
     Id allocation{},move{};
@@ -300,6 +313,11 @@ inline Id* RemovedImplementation(Id* out,std::uintptr_t fn,unsigned count,const 
            (args[0]==args[1]||args[0]==args[2]))active=&scope;
     }
     if(active)melee_trace::Mark(melee_trace::Remove);
+    if(move&&KilledHolder(allocation,move,args)){
+        const auto now=GetTickCount64();
+        struggle_release::guard.Arm(mem::Player(0),now);
+        history_log::Keep(history_log::Bite,"holder killed in struggle","move attacker now",{move,args[1],now});
+    }
     const auto serial=history_log::Next();
     history_log::Keep(history_log::Bite,"removal enter","serial actionTag move programTag count",
         {serial,obs::Tag(allocation),move,obs::Tag(fn),count});
@@ -361,7 +379,8 @@ inline bool Prepare(std::uintptr_t base){
            MH_CreateCallHook(at(0xca4de9),at(0xdabea0),reinterpret_cast<void*>(&ResetPlayer))==MH_OK;
 }
 inline std::string Stats(){
-    std::ostringstream out;out<<"{\"otherHudSkipped\":"<<hiddenOtherHud<<",\"hudSkipped\":"<<hiddenHud<<",\"mashCueSkipped\":"<<hiddenSound
+    std::ostringstream out;out<<"{\"holderKilledReleases\":"<<struggle_release::guard.armed.load()<<",\"releasePressesIgnored\":"<<struggle_release::guard.ignored.load()
+        <<",\"otherHudSkipped\":"<<hiddenOtherHud<<",\"hudSkipped\":"<<hiddenHud<<",\"mashCueSkipped\":"<<hiddenSound
         <<",\"inputEventsSkipped\":"<<ignoredInput<<",\"localEscapeChecksSkipped\":"<<ignoredEscape
         <<",\"physicalResetsPrevented\":"<<protectedReset<<",\"missedSaveCallbackEdges\":"<<missedSaveEdges.load()<<",\"saveFactCallbacks\":[";
     std::array<SaveCallback,16> rows;Id count{};

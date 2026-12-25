@@ -89,6 +89,33 @@ inline void Exercise(f::State& actors){
         removed(actors.host.address,actors.partner.id,true);removed(actors.partner.address,actors.partner.id,false);
         removed(actors.host.address,actors.host.id,false);
     }
+    // The holder dies while this PC's player is still mashing.
+    {
+        namespace sr=standalone::struggle_release;
+        std::array<Id,16> health{};const auto component=reinterpret_cast<Id>(health.data());
+        Id saved{};g::mem::Read(actors.npc.address+0x610,saved);
+        f::Store(actors.npc.address+0x610,component);f::Store(component,g::mem::game+standalone::guest_combat::HealthVtable);
+        f::Store(component+0x4c,100);
+        const auto leave=[&](Id gone,int hp,Id move,Id defender){
+            sr::guard.Clear();const auto before=sr::guard.armed.load();
+            data.roles={actors.npc.Target(),defender==actors.host.id?actors.host.Target():actors.partner.Target(),{}, {}};
+            auto l=g::Layouts[0];l.move=move;data.Populate(l);f::Store(component+0x40,hp);
+            const std::array<Id,7> args{gone,actors.npc.id,defender,0,0,0,data.Action()};
+            Id out{};currentPlayer=actors.host.address;SetLastError(144);g::Removed(&out,0x18000,7,args.data());
+            return sr::guard.armed.load()-before;
+        };
+        const auto standing=g::Layouts[0].move;
+        Check(leave(actors.npc.id,0,standing,actors.host.id)==1&&sr::guard.Blocks(actors.host.address,GetTickCount64()),
+              "a dead holder leaves the held player's last presses unused");
+        Check(!leave(actors.npc.id,40,standing,actors.host.id),"getting free from a living enemy keeps melee");
+        Check(!leave(actors.host.id,0,standing,actors.host.id),"the player leaving first keeps melee");
+        Check(!leave(actors.npc.id,0,standing,actors.partner.id),"the partner's struggle does not block this player");
+        Check(!leave(actors.npc.id,0,0xbbf1ea22d682d7d1ULL,actors.host.id),"the stock escape move keeps melee");
+        sr::Guard quiet;quiet.Arm(5,1000);
+        Check(quiet.Blocks(5,1000)&&quiet.Blocks(5,1599)&&!quiet.Blocks(5,1600)&&!quiet.Blocks(6,1100)&&!quiet.Blocks(0,1100),
+              "only that player's presses are unused, for 600 ms");
+        sr::guard.Clear();f::Store(actors.npc.address+0x610,saved);
+    }
     // Crawler and shambler struggles have other layouts and the same mash icon.
     for(const Id move:{Id{0x68c69550039c704dULL},Id{0x90f3c142ace354a7ULL},Id{0xbb45674a7b532b23ULL}}){
         auto l=g::Layouts[0];l.move=move;l.count=40;l.hud=11;l.begin=3;l.escape=30;
@@ -108,5 +135,6 @@ inline void Run(){
     f::NativeBoundary(&Exercise);
     std::puts("PASS r172 partner grab escape HUD and input isolation on standing, wall and low-cover struggles");
     std::puts("PASS r819 the partner's mash icon is hidden for crawler and shambler struggles");
+    std::puts("PASS r820 presses left over from a struggle do not swing after the holder is killed");
 }
 }
