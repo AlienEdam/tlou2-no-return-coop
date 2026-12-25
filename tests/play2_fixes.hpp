@@ -272,6 +272,15 @@ inline void DogHold(){
     run(1,8100);now=free;run(1,8116);
     Check(aborts==3,"a waiting killing shot ends the hold once");
 }
+inline void CommandSize(){
+    using standalone::assault_director::script::scaling_vm::Code;
+    std::vector<Id> body,pool;Code c{body,pool};
+    c.Event(1,34,{30,31,32,37,36,26,27});
+    Check(body.size()==10,"the Hunted commit fits the hook that takes private commands");
+    bool refused{};
+    try{c.Event(1,34,{30,31,32,33,34,35,36,37});}catch(const std::runtime_error&){refused=true;}
+    Check(refused&&body.size()==10,"a command too long for the hook is refused when it is built");
+}
 inline void Countdown(){
     namespace hp=standalone::hunted_prep;
     const hp::Room room{33,44,55,1,1};
@@ -296,7 +305,7 @@ inline void Countdown(){
     Check(at==std::vector<unsigned>{5,9},"the display changes once when a backpack pauses it and once when it resumes");
 }
 inline void Run(){
-    Falls();Arrows();HealthWrites();Downed();FaultMemory();Slots();Spawns();BossDogs();DogHold();Countdown();
+    Falls();Arrows();HealthWrites();Downed();FaultMemory();Slots();Spawns();BossDogs();DogHold();CommandSize();Countdown();
     std::puts("PASS r817 guest falls, clear spawn markers, Captain dogs, dog hold release and one Hunted display");
 }
 }

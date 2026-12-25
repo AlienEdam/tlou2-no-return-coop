@@ -1050,8 +1050,9 @@ encounter_scaling::Life RatLife(std::uint64_t id){
 #include "encounter_scaling_events.inl"
 #include "coop_time_events.inl"
 std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context){
-    if(count>=1&&count<=7&&out&&argv&&context&&reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase==VmCallSite){
-        const auto saved=GetLastError();std::array<std::uint64_t,7> args{};
+    constexpr auto limit=assault_director::script::scaling_vm::Code::EventArgs;
+    if(count>=1&&count<=limit&&out&&argv&&context&&reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase==VmCallSite){
+        const auto saved=GetLastError();std::array<std::uint64_t,limit> args{};
         if(nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),count*8)&&
            (ObserveSpawnChoice(out,std::span(args).first(count),context)||
             encounter_spawn::Event(out,std::span(args).first(count),context)||

@@ -3,6 +3,9 @@
 namespace scaling_vm {
 namespace es=standalone::encounter_scaling;
 struct Code {
+    // Name included. HudEvent takes private commands up to this size. A longer one
+    // would reach the stock event reader, which uses the values as addresses.
+    static constexpr unsigned EventArgs=8;
     std::vector<Id>& body;
     std::vector<Id>& pool;
     unsigned Pc() const{return static_cast<unsigned>(body.size());}
@@ -24,6 +27,7 @@ struct Code {
         Op(Lookup,47,Constant(name));Op(native?FastCall:27,dest,47,dst-49);
     }
     void Event(Id name,unsigned dest,std::initializer_list<unsigned> args={}){
+        if(args.size()+1>EventArgs)throw std::runtime_error("private script command has too many values");
         Sym(49,name);unsigned dst=50;for(auto reg:args)Op(Move,dst++,reg);
         Op(Lookup,47,Constant(Sid("send-event")));Op(FastCall,dest,47,dst-49);
     }
