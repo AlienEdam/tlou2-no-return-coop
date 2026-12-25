@@ -90,8 +90,8 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     const auto a=melee::Actors(api.context,v,1);
     const Pair p{v.key,v.peerId,a.player,a.enemy,a.playerBody,a.enemyBody};
     const auto bound=[&]{
-        const auto tick=GetTickCount64();
-        if(!FreshRunnerSample(row,tick,transit)||!pd::PlayerBound(p,1,link,scope,tick)||localConflict.load()==s.action)return false;
+        // One clock for the pass. Identity and the physical fight stay live between the two roles.
+        if(!FreshRunnerSample(row,now,transit)||!pd::PlayerBound(p,1,link,scope,now)||localConflict.load()==s.action)return false;
         const auto local=mem::Player(0);
         const auto physical=pd::StageController(guest_combat::Identify(local),local);
         const auto infected=pd::StageController(p.defender,p.defenderBody);

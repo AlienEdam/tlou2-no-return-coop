@@ -1692,7 +1692,8 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
         const auto life=bystander::SampleLife(transit);
         const auto& move=msg.id.grab.Stock(msg.family);
-        const auto currentCast=[&]{return transit<=life&&msg.Fresh(GetTickCount64(),life-transit)&&c.Bound(false)&&
+        // Age is settled once for this pass. A tick between two roles must not move only one of them.
+        const auto currentCast=[&]{return transit<=life&&msg.Fresh(now,life-transit)&&c.Bound(false)&&
             runtimeScope==enemies::scopeVersion.load()&&ResolveCast(api.context,link,msg.id.grab.target,false)==c&&CompatibleObserver(c,move);};
         if(freshPacket&&msg.step==Step::Phase&&currentCast()){
             const auto& helper=msg.draws[0];
