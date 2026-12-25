@@ -26,9 +26,7 @@ Do this on both PCs, with the same version of the mod.
 3. Copy `NoReturnCoop.asi` into the game folder, next to `tlou-ii.exe`.
 4. If you have no ASI loader yet, also copy `winmm.dll` from the `loader` folder. If the game folder already has a `winmm.dll` or another loader, keep yours.
 
-**Updating from an older build:** delete `NoReturnStandalone.asi`, the mod's old name. `NoReturnStandalone.ini` is no longer used, so you can delete it too.
-
-Turn off other co-op mods, including Twelve Weeks. They cannot run together. There is no installer and no settings file to edit.
+Turn off other co-op mods. There is no installer and no settings file to edit.
 
 **Uninstall:** delete `NoReturnCoop.asi` and the `NoReturnCoop` folder.
 
