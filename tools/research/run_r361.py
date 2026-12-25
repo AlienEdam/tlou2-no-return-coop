@@ -10,7 +10,7 @@ from pathlib import Path
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--build-root",type=Path,default=Path("D:/TLOU2-build"))
+    ap.add_argument("--build-root",type=Path,required=True,help="folder holding the temp and worktrees folders")
     ap.add_argument("--r356-host-session",type=Path,help="optional readable original closed host-mode session")
     ap.add_argument("--out",type=Path,default=Path("private-evidence/finisher-rescue"))
     a=ap.parse_args()
