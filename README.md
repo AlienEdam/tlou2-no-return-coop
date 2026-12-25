@@ -23,12 +23,12 @@ Do this on both PCs, with the same version of the mod.
 
 1. Close the game.
 2. Download the latest build from [Releases](https://github.com/AlienEdam/tlou2-no-return-coop/releases) and extract it.
-3. Copy `NoReturnCoop.asi` into the game folder, next to `tlou-ii.exe`.
-4. If you have no ASI loader yet, also copy `winmm.dll` from the `loader` folder. If the game folder already has a `winmm.dll` or another loader, keep yours.
+3. Copy `NoReturnCoop.asi` and `winmm.dll` into the game folder, next to `tlou-ii.exe`. `winmm.dll` is the loader that starts the mod.
+4. If Windows asks to replace `winmm.dll`, you already have a loader. Choose **Skip** to keep it. Replace it only if the mod does not start.
 
 Turn off other co-op mods. There is no installer and no settings file to edit.
 
-**Uninstall:** delete `NoReturnCoop.asi` and the `NoReturnCoop` folder.
+**Uninstall:** delete `NoReturnCoop.asi` and the `NoReturnCoop` folder. If no other mod needs the loader, delete `winmm.dll` too.
 
 ## Host and join
 
