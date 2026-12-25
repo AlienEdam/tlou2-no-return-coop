@@ -51,7 +51,8 @@ public:
     void Clear(){rows_={};}
     // Only the opposite path may take a match. Never merge two signed hits.
     // One hit's packet and stock's own copy of a player's hurt voice can be
-    // further apart than an attack voice. The sender spaces equal cues by 400 ms.
+    // further apart than an attack voice. Each hit has its own packet, and a match
+    // is used once, so a second hit inside the window keeps its voice.
     static constexpr Id HurtWindow=390;
     Result Begin(Key key,Id now,Id& ticket,Occurrence packet={},Id received=0,bool room=true,Id window=160){
         const bool relay=packet.serial!=0;

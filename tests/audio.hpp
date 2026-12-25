@@ -1,6 +1,7 @@
 #pragma once
 #include "../src/audio_wire.hpp"
 #include "../src/audio_identity.hpp"
+#include "../src/combat_voice_queue.hpp"
 #include "../src/melee_audio.hpp"
 #include "../src/host_audio.hpp"
 #include "../src/lib/enemy/wire.hpp"
@@ -50,9 +51,18 @@ inline void R15AudioUnits(){
     {
         w::PainGate gate;unsigned sent{};
         for(unsigned at=1000;at<1200;at+=16)sent+=gate.Pass(1,at);
-        Check(sent==1&&!gate.Pass(2,1050)&&gate.Pass(2,1300)&&gate.Pass(1,1500),"repeated frames of one hurt voice are sent once");
+        Check(sent==1&&gate.Pass(2,1190)&&gate.Pass(1,1300)&&gate.Pass(1,1620),"repeated frames of one hurt voice are sent once and each later hit again");
+        {
+            // Hits 320 ms apart. The first plays from its packet, stock starts the second itself.
+            namespace cv=standalone::r15_audio::combat_voice;
+            cv::History history;const cv::Key key{{7,8,9},10,11};const cv::Occurrence one{{1,2,3},1},two{{1,2,3},2};
+            constexpr auto window=cv::History::HurtWindow;cv::Id ticket{};
+            Check(history.Begin(key,1096,ticket,one,1064,true,window)==cv::Result::Entered&&
+                  history.Begin(key,1320,ticket,{},0,true,window)==cv::Result::Covered&&
+                  history.Begin(key,1416,ticket,two,1384,true,window)==cv::Result::Entered,"each of two close hits keeps one hurt voice");
+        }
         w::PainGate mixed;
-        Check(mixed.Pass(1,1000)&&mixed.Pass(2,1128)&&!mixed.Pass(1,1256)&&mixed.Pass(1,1400),
+        Check(mixed.Pass(1,1000)&&mixed.Pass(2,1016)&&!mixed.Pass(1,1032)&&!mixed.Pass(2,1048),
               "another hurt voice in between does not send the first one again");
     }
     p.event={w::Kind::Impact,0,nr_contact_audio::Blade,0,77,2,{1.f,2.f,3.f}};
