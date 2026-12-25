@@ -6,6 +6,8 @@
 #include "coop_revive_outcome_native.hpp"
 #include "coop_revive_target.hpp"
 #include "coop_revive_play.hpp"
+#include "downed_watch.hpp"
+#include "victim_camera_view.hpp"
 
 namespace standalone::coop_revive_game {
 inline void ObserveSeats(const coop_revive::View& state,const coop_revive_health::Pair& p){
@@ -55,6 +57,45 @@ inline void WriteInputs(std::ostream& out,decltype(helperInputs)& history){
     });
 }
 
+// Reads only. The stock command query runs in the same owner context as the
+// rescue button sample.
+inline void WatchDown(void* vm,const coop_revive_play::Seats& s,const coop_revive::View& v,bool presenting,std::uint64_t now){
+    namespace dw=downed_watch;namespace play=coop_revive_play;namespace mem=native_join::native;
+    if(!dw::journal.Due(now,v.localDown,v.localEpisode,v.binding))return;
+    const auto error=GetLastError();
+    dw::Row r{};r.tick=now;r.down=v.localDown;r.helped=v.beingHelped;r.restoring=v.restorePending;
+    r.check=v.stockCheck;r.defer=v.deferFall;r.presenting=presenting;
+    constexpr std::uint64_t camera=play::Sid("camera"),move=play::Sid("move");
+    const auto read=[](std::uintptr_t at,auto& value){return mem::Read(at,value);};
+    r.limits=dw::ReadLimits(mem::game,camera,move,read);
+    if(s.Current(0)){
+        std::copy_n(s.root[0].v.begin(),3,r.body.begin());
+        play::OnOwner(s,[&]{
+            // Inside the owner context: this callback can belong to the partner.
+            if(const auto stance=play::Stance(vm))r.posture=int(*stance);
+            std::uint64_t out{};
+            if(play::input::Invoke(play::input::Command,vm,&camera,out))r.camera=out!=0;
+            if(play::input::Invoke(play::input::Command,vm,&move,out))r.move=out!=0;
+            return true;
+        });
+        const auto manager=victim_camera::Viewport(s.object[0]).manager;
+        coop_death::Shot shot{};
+        if(manager&&mem::Read(manager+0x130,shot.camera.position)&&mem::Read(manager+0x140,shot.camera.rotation)&&
+           player_math::Unit(shot.camera.rotation)){
+            const auto f=player_math::Rotate(shot.camera.rotation,{0,0,1,0});
+            std::copy_n(shot.camera.position.begin(),3,r.view.begin());std::copy_n(f.begin(),3,r.forward.begin());r.viewRead=true;
+        }
+    }
+    // Movement keys and the pointer, only while this game is the front window.
+    DWORD front{};GetWindowThreadProcessId(GetForegroundWindow(),&front);
+    if(r.focused=front==GetCurrentProcessId();r.focused){
+        constexpr int keys[]{'W','A','S','D'};
+        for(unsigned i=0;i<4;++i)if(GetAsyncKeyState(keys[i])&0x8000)r.keys|=1u<<i;
+        POINT p{};if(GetCursorPos(&p)){r.mouseX=p.x;r.mouseY=p.y;}
+    }
+    dw::journal.Put(r);
+    SetLastError(error);
+}
 // Invoked on the serialized retail VM frame. Network packets never carry a
 // local actor handle, and only this PC can restore or kill its physical player.
 inline void Script(void* vm,std::uint64_t now,bool held){
@@ -172,6 +213,7 @@ inline void Script(void* vm,std::uint64_t now,bool held){
         victim_camera::Patient(now,{who.id,who.handle.slot,who.handle.generation},state.binding,
             state.localDown?state.localEpisode:prior.localEpisode,state.localDown,presenting);
     }
+    WatchDown(vm,seats,state,presenting,now);
     if(state.localDown)RecordInput(now,seats,state,state.localEpisode,false,true,bindRefusal,patientRefusal);
     else if(prior.remoteDown||state.remoteDown)
         RecordInput(now,seats,state,state.remoteDown?state.remoteEpisode:prior.remoteEpisode,

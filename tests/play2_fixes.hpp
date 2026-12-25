@@ -2,6 +2,15 @@
 #include "../src/fall_guard.hpp"
 #include "../src/spawn_distance.hpp"
 #include "../src/dog_release.hpp"
+#include "../src/stuck_arrow.hpp"
+#include "../src/knowledge_watch.hpp"
+#include "../src/health_writes.hpp"
+#include "../src/downed_watch.hpp"
+#include "../src/fault_memory.hpp"
+#include <cstring>
+#include <memory>
+#include <sstream>
+#include <vector>
 #include "../src/boss_infected.hpp"
 #include "../src/hunted_adapter.hpp"
 #include <map>
@@ -34,6 +43,145 @@ inline void Falls(){
     Check(!fg::Keep(base,actor,read,write)&&!writes,"another class has no such count");
     words[table+fg::UpdateSlot]=base+fg::Update;timer=NAN;
     Check(!fg::Keep(base,actor,read,write)&&!writes&&!fg::Keep(base,0,read,write),"unreadable body");
+}
+// Play 3: an arrow took four 10 HP debits after each revive and Tommy stayed locked.
+inline void Arrows(){
+    standalone::stuck_arrow::Clear c;bool lodged=true,readable=true,works=true;unsigned calls=0;
+    const auto tick=[&](bool down,Id now){return c.Tick(down,now,[&]()->std::optional<bool>{if(!readable)return {};return lodged;},
+        [&]{++calls;if(works)lodged=false;return works;});};
+    Check(!tick(false,1000)&&lodged&&!calls,"a standing player pulls the arrow out as usual");
+    Check(tick(true,1016)&&!lodged&&calls==1,"going down removes it");
+    Check(!tick(true,1032)&&calls==1,"nothing left to remove");
+    lodged=true;Check(tick(true,1300)&&calls==2,"another arrow while down");
+    lodged=true;Check(!tick(false,1600)&&lodged,"after the revive stock rules apply again");
+    works=false;Check(!tick(true,2000)&&c.refused==1&&!tick(true,2016)&&c.refused==1,"a refusal is not repeated every frame");
+    works=true;Check(tick(true,2250)&&!lodged,"it is tried again");
+    lodged=true;readable=false;Check(!tick(true,3000)&&lodged&&calls==4,"an unreadable state changes nothing");
+}
+// Play 4: a body-part ID replaced the table of slot 18 of 24 and the next move crashed.
+inline void HealthWrites(){
+    namespace hw=standalone::health_writes;
+    auto j=std::make_unique<hw::Journal>();
+    // Play 5: a boss at 430 HP emptied without a debit or a set.
+    hw::Write w{};w.tick=5;w.component=0x9000;w.method=hw::Raw;w.before={430,.5f};w.after={0,0};w.callers[0]=0x140001234;
+    Check(j->Note(w),"a living body emptied by an unwatched method is kept");
+    auto x=w;x.after={1,0};Check(!j->Note(x),"a body with health left is not a death");
+    x=w;x.after={0,.5f};Check(!j->Note(x),"a fraction of health is still alive");
+    x=w;x.before={0,0};Check(!j->Note(x),"an empty body cannot be emptied again");
+    x=w;x.before={430,7.f};Check(!j->Note(x),"an unreadable value is not trusted");
+    std::array<std::uint32_t,88> words{};words[16]=430;bool readable=true;
+    const auto read=[&](std::uintptr_t at,auto& out){
+        if constexpr(sizeof out==8){if(at!=0x5000+0x610)return false;out=0x9000;return true;}
+        else {if(at!=0x9000||!readable)return false;out=words;return true;}
+    };
+    Check(j->Dead(10,7,8,2,0x5000,read)&&!j->Dead(11,7,8,2,0x5000,read),"each dead body is kept once");
+    Check(j->deaths[0].read&&j->deaths[0].words[16]==430,"a dead body keeps its health words");
+    readable=false;Check(j->Dead(12,7,8,3,0x5000,read)&&!j->deaths[1].read,"a reused ID is a new body and an unread one says so");
+    const auto racing=[&](std::uintptr_t at,auto& out){
+        if constexpr(sizeof out==8)j->Dead(13,70,8,4,0x5000,read);
+        return read(at,out);
+    };
+    Check(!j->Dead(13,70,8,4,0x5000,racing)&&j->deathCount==3,"two first sights of one body keep one record");
+    std::ostringstream text;j->Json(text,0x140000000);
+    Check(text.str().find("\"method\":\"raw current\"")!=std::string::npos&&text.str().find("\"callers\":[4660,0")!=std::string::npos,
+        "the writer and its caller are written as an offset");
+    for(Id i=0;i<200;++i){w.tick=100+i;j->Note(w);}
+    Check(j->writeCount==201&&j->writes[200%64].tick==299,"later deaths replace the oldest");
+}
+inline void Downed(){
+    namespace dw=standalone::downed_watch;
+    auto j=std::make_unique<dw::Journal>();
+    Check(!j->Due(1000,true,92,1),"nothing is read with the option off");
+    j->enabled=true;unsigned during{},later{};
+    // The recorded down lasted 25.5 s and the old recorder kept 1.5 s of it.
+    for(Id t=1000;t<=60000;t+=16){
+        const bool down=t<26500;
+        if(j->Due(t,down,down?92:0,1)){dw::Row r{};r.tick=t;r.down=down;j->Put(r);(down?during:later)++;}
+    }
+    Check(during>=220&&later>=40&&later<=52,"the whole down and five seconds after it are read");
+    Check(j->rows[j->count-1].episode==92,"the time after a down keeps its episode");
+    constexpr Id camera=11,move=22,image=0x140000000,manager=0x10000,set=0x20000,row=0x30000;
+    std::map<std::uintptr_t,std::vector<std::uint8_t>> memory;
+    const auto put=[&](std::uintptr_t at,const auto& v){auto& b=memory[at];b.resize(sizeof v);std::memcpy(b.data(),&v,sizeof v);};
+    const auto read=[&](std::uintptr_t at,auto& out){
+        const auto i=memory.find(at);if(i==memory.end()||i->second.size()!=sizeof out)return false;
+        std::memcpy(&out,i->second.data(),sizeof out);return true;
+    };
+    const auto pad=manager+dw::First+dw::Player*dw::Stride;
+    std::array<Id,dw::Names> names{};names[0]=camera;names[1]=move;
+    put(image+dw::Controllers,manager);put(pad+dw::Sets[0],set);put(set+0x20,int{2});
+    put(set,row);put(row,int{1});put(row+4,int{0});put(row+0x1b8,int{2});put(row+8,names);
+    std::array<Id,dw::Names> block{};block[0]=camera;
+    put(set+8,row+0x1000);put(row+0x1000,int{2});put(row+0x1004,int{1});put(row+0x11b8,int{1});put(row+0x1008,block);
+    const auto limits=dw::ReadLimits(image,camera,move,read);
+    Check(limits.count[0]==2&&limits.count[1]==-1,"an unreadable set is not an empty one");
+    Check(limits.rows[0][0]==dw::Limit{1,0,2,true,true}&&limits.rows[0][1]==dw::Limit{2,1,1,true,false},
+        "a separate block on the camera is told apart from our own allowed list");
+    put(set+0x20,int{9});Check(dw::ReadLimits(image,camera,move,read).count[0]==-1,"an impossible count is refused");
+    dw::Row r{};r.limits=limits;j->Put(r);std::ostringstream text;j->Json(text);
+    Check(text.str().find("[2,1,1,1,0]")!=std::string::npos,"the block is written out");
+}
+inline void FaultMemory(){
+    namespace fm=standalone::fault_memory;
+    auto w=std::make_unique<fm::Window>();
+    // A page that cannot be read costs only its own part.
+    constexpr Id at=0x20000100;
+    fm::Copy(*w,at,[](std::uint64_t from,void* out,std::size_t n){
+        if(from<0x20000000)return false;std::memset(out,0x5a,n);return true;});
+    Check(w->bytes==fm::Around+0x100&&w->data[fm::Around]==0x5a&&w->data[0]==0,"the readable part beside a missing page is kept");
+    unsigned asked{};const auto never=[&](std::uint64_t,void*,std::size_t){++asked;return true;};
+    fm::Copy(*w,0,never);fm::Copy(*w,0x1f,never);fm::Copy(*w,0xf382caeb26b77af0ULL,never);
+    Check(!asked&&!w->bytes,"numbers that are not addresses are never followed");
+    auto body=std::make_unique<std::array<unsigned char,0x2000>>();body->fill(0x7c);
+    EXCEPTION_RECORD record{};CONTEXT context{};EXCEPTION_POINTERS info{&record,&context};
+    record.ExceptionCode=EXCEPTION_ACCESS_VIOLATION;context.Rip=0x140001234;
+    context.Rcx=reinterpret_cast<std::uint64_t>(body->data()+0x1000);
+    fm::Observe(&info);Check(!fm::store.count,"nothing is kept before the game image is known");
+    fm::Arm(0x140000000,0x10000);
+    context.Rip=0x150000000;fm::Observe(&info);Check(!fm::store.count,"faults outside the game are left alone");
+    context.Rip=0x140001234;record.ExceptionCode=EXCEPTION_BREAKPOINT;fm::Observe(&info);
+    Check(!fm::store.count,"only access faults are kept");
+    record.ExceptionCode=EXCEPTION_ACCESS_VIOLATION;SetLastError(77);fm::Observe(&info);
+    const auto& f=fm::store.faults[0];
+    Check(fm::store.count==1&&GetLastError()==77&&f.pc==0x1234&&f.windows[1].bytes==2*fm::Around&&f.windows[1].data[fm::Around]==0x7c,
+        "a game fault keeps the memory around its registers");
+    for(unsigned i=0;i<9;++i){context.Rip=0x140002000+i;fm::Observe(&info);}
+    Check(fm::store.count==10&&fm::store.faults[9%fm::Faults].pc==0x2008,"the newest fault is always kept");
+    fm::Arm(0,0);
+}
+inline void Slots(){
+    namespace kw=standalone::knowledge_watch;
+    constexpr Id image=0x140000000,actor=0x10000,part=0x20000,store=0x40000,bits=0x30000;
+    for(const auto& kind:kw::Kinds){const Id good=image+kind.entity;
+    std::vector<Id> slots(24*kw::Stride/8);for(unsigned i=0;i<24;++i)slots[i*kw::Stride/8]=good;
+    standalone::knowledge_slot::Pool pool{store,0,bits,24,0,1,0,24,kw::Stride};
+    bool readable=true;
+    const auto read=[&](Id at,auto& out)->bool{
+        const auto put=[&](const void* from){std::memcpy(&out,from,sizeof out);return true;};
+        const Id component=part,table=image+kind.component,used=7;
+        if(at==actor+kw::Component&&sizeof out==8)return put(&component);
+        if(at==part&&sizeof out==8)return put(&table);
+        if(at==part+kw::Pool&&sizeof out<=sizeof pool)return put(&pool);
+        if(at==bits&&sizeof out==8)return put(&used);
+        if(!readable||at<store||at+sizeof out>store+slots.size()*8)return false;
+        return put(reinterpret_cast<const char*>(slots.data())+(at-store));
+    };
+    const auto own=std::make_unique<kw::Watch>();auto& w=*own;const kw::Key who{99,237903};
+    Check(!w.Check(image,actor,who,1000,read)&&w.checks==1&&!w.damaged,"sound slots");
+    Check(!w.Check(image,actor,who,1016,read)&&w.checks==1,"not every frame");
+    const auto sound=slots;for(auto& word:slots)word=0;
+    Check(!w.Check(image,actor,who,1060,read)&&!w.damaged&&w.moving==1,"a move still being copied is not damage");slots=sound;
+    slots[18*kw::Stride/8]=0xf382caeb26b77af0ULL;const auto hurt=slots;
+    readable=false;Check(!w.Check(image,actor,who,1120,read)&&!w.damaged,"an unreadable pass decides nothing");readable=true;
+    Check(w.Check(image,actor,who,1200,read)&&w.damaged==1&&w.kept==1,"the damage is kept");
+    const auto& d=w.rows[0];
+    Check(d.slot==18&&d.bad==1&&d.capacity==24&&d.lastGood==1000&&d.tick==1200&&d.occupied==7&&d.copied&&
+          d.bytes[0]==0xf382caeb26b77af0ULL,"what, where and since when");
+    Check(!w.Check(image,actor,who,1300,read)&&w.damaged==1&&slots==hurt,"once per enemy and nothing is written");
+    std::ostringstream text;w.Write(text);
+    Check(text.str().find("\"slot\":18")!=std::string::npos&&text.str().find("f382caeb26b77af0")!=std::string::npos,"status shows it");
+    pool.stride=0x700;Check(!w.Check(image,actor,{100,1},2000,read)&&w.damaged==1,"another layout is left alone");
+    }
 }
 inline void Spawns(){
     namespace sd=standalone::spawn_distance;
@@ -148,7 +296,7 @@ inline void Countdown(){
     Check(at==std::vector<unsigned>{5,9},"the display changes once when a backpack pauses it and once when it resumes");
 }
 inline void Run(){
-    Falls();Spawns();BossDogs();DogHold();Countdown();
+    Falls();Arrows();HealthWrites();Downed();FaultMemory();Slots();Spawns();BossDogs();DogHold();Countdown();
     std::puts("PASS r817 guest falls, clear spawn markers, Captain dogs, dog hold release and one Hunted display");
 }
 }

@@ -28,6 +28,7 @@
 #include "encounter_scoreboard.hpp"
 #include "dog_release.hpp"
 #include "partner_fire.hpp"
+#include "health_writes.hpp"
 
 namespace standalone::guest_combat {
 using Native=std::uint64_t*(__fastcall*)(std::uint64_t*,std::uint64_t,const std::uint64_t*,void*);
@@ -756,6 +757,61 @@ inline std::uintptr_t __fastcall ThrowHook(std::uint64_t type,std::uintptr_t own
 inline constexpr encounter_start_pin::Target HealthDamageMethod{"health-component-damage",0x1feb9a0,0x3c2,0x76af021a9fb78e24ULL};
 inline constexpr encounter_start_pin::Target HealthPredictMethod{"health-component-predict",0x1feb7d0,0x1cb,0xa1ff1e6034a2f6f9ULL};
 inline constexpr encounter_start_pin::Target HealthSetMethod{"health-component-set",0x1fecf70,0x84,0x7ee5e383e411e79bULL};
+// Watches the four stock writers that the debit and set hooks do not cover.
+// Every argument, result and error passes through unchanged.
+using HealthWriter=std::uintptr_t(__fastcall*)(void*,std::uintptr_t,std::uintptr_t,std::uintptr_t);
+inline std::array<HealthWriter,health_writes::MethodCount> stockWriters{};
+template<unsigned M> inline std::uintptr_t __fastcall WriterHook(void* component,std::uintptr_t a,std::uintptr_t b,std::uintptr_t c){
+    namespace hw=health_writes;
+    const auto entered=GetLastError();
+    hw::Write w{};w.component=reinterpret_cast<std::uintptr_t>(component);
+    const bool living=native::Read(w.component+0x40,w.before)&&hw::Living(w.before);
+    SetLastError(entered);
+    const auto result=stockWriters[M](component,a,b,c);
+    const auto left=GetLastError();
+    hw::journal.calls[M].fetch_add(1,std::memory_order_relaxed);
+    if(living&&native::Read(w.component+0x40,w.after)&&hw::Empty(w.after)){
+        w.tick=GetTickCount64();w.method=static_cast<hw::Method>(M);w.amount=static_cast<int>(a);
+        void* from[8]{};const auto n=RtlCaptureStackBackTrace(1,8,from,nullptr);
+        for(unsigned i=0;i<n;++i)w.callers[i]=reinterpret_cast<std::uintptr_t>(from[i]);
+        hw::journal.Note(w);
+    }
+    SetLastError(left);return result;
+}
+// Exactly the retail bytes and table slots, or nothing.
+inline bool HealthWritersUntouched(std::uintptr_t base){
+    namespace hw=health_writes;
+    for(const auto& e:hw::Entries)if(!pin_match::Strict(base+e.rva,e.bytes,e.hash))return false;
+    return tw_player_locator::MatchImagePointers(base,[base](std::uintptr_t code){
+        for(const auto& e:hw::Entries){
+            std::uintptr_t method{};
+            if(!native::Read(base+HealthVtable+e.slot,method)||method!=code+e.rva)return false;
+        }
+        return true;
+    });
+}
+// Called once, after co-op's own hooks are live and its startup checks are
+// closed, so nothing here can decide whether co-op starts. MinHook compares
+// each entry again with the other threads stopped before it writes.
+inline bool WatchHealthWriters(std::uintptr_t base){
+    namespace hw=health_writes;
+    if(hw::journal.hooked||!HealthWritersUntouched(base))return false;
+    const std::array<HealthWriter,hw::MethodCount> hooks{&WriterHook<0>,&WriterHook<1>,&WriterHook<2>,&WriterHook<3>};
+    const auto at=[base](unsigned i){return reinterpret_cast<void*>(base+hw::Entries[i].rva);};
+    unsigned made{};
+    while(made<hw::MethodCount&&MH_CreateHook(at(made),reinterpret_cast<void*>(hooks[made]),reinterpret_cast<void**>(&stockWriters[made]))==MH_OK)++made;
+    // The copies MinHook made must come from retail bytes too.
+    if(made<hw::MethodCount||!HealthWritersUntouched(base)){
+        while(made){--made;MH_RemoveHook(at(made));stockWriters[made]=nullptr;}
+        return false;
+    }
+    bool live=true;
+    for(unsigned i=0;i<hw::MethodCount;++i)live=live&&MH_QueueEnableHook(at(i))==MH_OK;
+    // On a conflict, leave everything as it is. An observer that did start only
+    // passes calls through, and switching it off could undo a newer hook.
+    if(!live||MH_ApplyQueued()!=MH_OK)return false;
+    hw::journal.hooked=true;return true;
+}
 inline bool HealthMethodsMatch(std::uintptr_t base){
     return tw_player_locator::MatchImagePointers(base,[base](std::uintptr_t code){
         std::uintptr_t damage{},predict{},set{};

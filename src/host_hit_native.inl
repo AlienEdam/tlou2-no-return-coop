@@ -99,6 +99,7 @@ struct NativeHost {
     hits::MeleeApplication meleeApplication{};
     hits::Source issuedSource{};
     const char* bulletWaitReason{};
+    bool heldByPairedAction{}; // This killing shot passed every other check.
     std::uint64_t receivedAt{};
     bool BindMelee(const hits::Event& e,Actor& actor,std::uintptr_t& body)const{
         return originalHealth&&LookupHitBody(context,row,e.target.hostId,actor,body)&&!practice::Exact(actor.id);
@@ -349,11 +350,10 @@ struct NativeHost {
                 e.bullet.weapon?e.bullet.weapon:e.hostContact.weapon,e.bullet.contact.joint?e.bullet.contact.joint:e.blow.joint,0),
                 address,0,v.component,{},&enemy_animation::Family);
         }
-        bulletWaitReason=nullptr;
+        bulletWaitReason=nullptr;heldByPairedAction=false;
         const bool entered=IssueBound<World>(e,obs,amount,route,why);
-        // A killing shot waits for the dog's hold to end. End that hold.
-        if(!entered&&dog::Recipe(e.target.spawner)&&clicker_reaction::Bullet(e.cause)&&!Outside(e)&&
-           ((e.health.Valid()&&e.health.after==0.f)||hits::DebitAmount(e)>=obs.health))
+        // Only the dog's own hold delays this killing shot. End that hold.
+        if(!entered&&heldByPairedAction&&dog::Recipe(e.target.spawner)&&!Outside(e))
             NoteDogShot(e,victim.id,obs.victim);
         watch.End(entered);
         return entered;
@@ -405,7 +405,9 @@ struct NativeHost {
             if(e.health.after==0.f&&r97_melee::playerDodges.SupportsDebitFinishers(scope)&&InfectedHealthTarget(native::game,address))
                 infected_finisher_order::observer.ReserveDebit(scope,now,row,victim,e,currentHp);
             if(!infected_finisher_order::observer.AllowsHealthWrite(scope,now,row,victim,e,currentHp,
-                [&]{return health.PeerDeathState(victim.id)==encounter_join::PeerDeath::Ready;}))return false;
+                [&]{const auto state=health.PeerDeathState(victim.id);
+                    heldByPairedAction=state==encounter_join::PeerDeath::Paired&&clicker_reaction::Bullet(e.cause);
+                    return state==encounter_join::PeerDeath::Ready;}))return false;
             if(route==hits::ShotRoute::Lethal)return issueLethal();
             countFallback();
             const int traceSubject=melee_trace::Subject(address);if(traceSubject>=0)melee_trace::bodies[traceSubject].component=component;
@@ -457,6 +459,7 @@ struct NativeHost {
                     if(ReadHealth(native::game,victim,address,obs.victim.component,component,hp)&&current())
                         hits::RecordPairedLethalShot(enemies::book,e,row,obs.victim,hp,receivedAt,GetTickCount64());
                 }
+                heldByPairedAction=state==encounter_join::PeerDeath::Paired&&clicker_reaction::Bullet(e.cause);
                 bulletWaitReason="waiting for local paired action";return false;
             }
         }

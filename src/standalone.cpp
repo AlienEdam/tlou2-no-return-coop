@@ -1345,6 +1345,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     impact::ring.enabled=option(L"TraceImpactFeedback")||option(L"TraceCameraHistory");
     camera_history::enabled=option(L"TraceCameraHistory");
     victim_camera::journal.enabled=option(L"TraceVictimCamera")!=0;
+    downed_watch::journal.enabled=option(L"TraceVictimCamera")!=0;
     bench::extra::enabled=option(L"ExtraBench")!=0;
     bench::trace=option(L"TraceBench")!=0;
     partner_input::enabled=option(L"TracePartnerInputs")!=0;
@@ -1835,6 +1836,10 @@ DWORD WINAPI RunWorker(void* module) {
         const bool capture=recording::options.Freeze()||upload;
         if(capture){
             try {
+                if(const auto retail=reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr))){
+                    const auto dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(retail);
+                    fault_memory::Arm(retail,reinterpret_cast<const IMAGE_NT_HEADERS*>(retail+dos->e_lfanew)->OptionalHeader.SizeOfImage);
+                }
                 if(!reports::StartCapture(launch.birth,imageHash,pluginHash,upload))
                     OutputDebugStringW(L"No Return public capture unavailable");
             }catch(...){OutputDebugStringW(L"No Return report channel unavailable");}
@@ -1893,6 +1898,7 @@ DWORD WINAPI RunWorker(void* module) {
         }
         pin_audit::EndChecks();
         pin_audit::worker.Enabled(GetTickCount64());
+        guest_combat::WatchHealthWriters(gameBase);
         PublishMeleeTraceEnabled();
         nj::shared.menuHooks=true;nj::shared.prepared=true;nj::shared.ready=true;callbacksReady=true;
         reportLifetime.Start(folder,launch.birth,failed_board::returnSupported);

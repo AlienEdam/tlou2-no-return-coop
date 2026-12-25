@@ -79,6 +79,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     out<<",\"actorScriptFrames\":"<<actors::scripts<<",\"posesApplied\":"<<actors::posesApplied<<",\"actorRefusals\":"<<actors::refused
        <<",\"cleanupRequests\":"<<actors::cleanupRequests<<",\"startWaits\":"<<startWaits<<",\"readyLocal\":"<<readySequence
        <<",\"readyPeer\":"<<peerReadySequence<<",\"startsAfterPosePause\":"<<startIssued<<",\"startTimeouts\":"<<startTimeouts<<",\"travelRemovalWaits\":"<<travelRemovalWaits
+       <<",\"knowledgeSlots\":"<<[]{std::ostringstream text;knowledge_watch::watch.Write(text);return text.str();}()
        <<",\"invalidKnowledgeSlotDeferrals\":"<<knowledge_slot::declined.load(std::memory_order_relaxed)
        <<",\"partnerRebinds\":"<<actors::travelRebinds<<",\"levelReleasedPartners\":"<<actors::engineReleases<<",\"returnReleasedPartners\":"<<actors::returnReleases
        <<",\"failedBoard\":{\"heldFrames\":"<<failed_board::heldFrames.load()
@@ -137,6 +138,8 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"stunnedRunnerPrompt\":"<<stunned_runner_prompt::Stats()
        <<",\"playerHitFeedback\":"<<player_feedback::journal.Json();
     victim_camera::Status(out);
+    out<<",\"downedWatch\":";downed_watch::journal.Json(out);
+    out<<",\"healthWrites\":";health_writes::journal.Json(out,native_join::native::game);
     impact::Status(out);
     camera_history::Status(out);
     solo_rescue::Status(out);

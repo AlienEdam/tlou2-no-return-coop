@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "prone_query.hpp"
+#include "stuck_arrow.hpp"
 #include "coop_revive_pose.hpp"
 #include "victim_camera.hpp"
 #include "interaction_history.hpp"
@@ -144,6 +145,20 @@ inline std::optional<retail::Native> Stance(void* vm){
         return value==1;
     });
 }
+inline stuck_arrow::Clear arrows; // Script thread only.
+inline std::atomic<Id> arrowsRemoved{},arrowsRefused{};
+// Both commands act on the script's current player, so the caller owns that context.
+inline void ClearArrow(void* vm,const Seats& s,bool down,Id now){
+    const bool cleared=arrows.Tick(down&&s.Current(0),now,[&]()->std::optional<bool>{
+        Id controller{},value[2]{};
+        if(!input::IsLocalContext(s.object[0])||!mem::Read(s.object[0]+0x3218,controller)||!controller||
+           !nr_enemy::GuardedNative(reinterpret_cast<nr_enemy::Native>(verified+retail::Natives[retail::ArrowStuck].entry.rva),
+                                    value,0,nullptr,vm)||value[0]>1)return {};
+        return value[0]==1;
+    },[&]{return Control(vm,retail::RemoveArrows);});
+    arrowsRemoved=arrows.removed;arrowsRefused=arrows.refused;
+    if(cleared)history_log::Keep(history_log::Bite,"patient arrow","player generation",{s.player[0].id,s.player[0].handle.generation},"removed while down");
+}
 inline revive_tracks::Root BodyRoot(const native_join::Body& body){
     const auto& v=body.v;
     return {v[0],v[1],v[2],std::atan2(2.f*(v[7]*v[5]+v[4]*v[6]),1.f-2.f*(v[4]*v[4]+v[5]*v[5]))};
@@ -245,6 +260,7 @@ inline void PoseFrame(void* vm,const Seats& s,const coop_revive::View& view,Id n
         p.rise[i].Tick(view,i,bodies[i],now,[&](bool request){return cast.StandPatient(patients,i,request,p.rise[i].stance);});
     performers::show.Tick(view,bodies,now,cast,p.rise[performers::show.pair.patient].until!=0);
     if(view.terminal||!view.binding){p={};return;}
+    ClearArrow(vm,s,view.localDown,now);
     if(view.localDown){
         if(view.beingHelped||view.restorePending)Control(vm,retail::Commands,{Sid("camera")});
         else Control(vm,retail::Commands,{Sid("camera"),Sid("move")});

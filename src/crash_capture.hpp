@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "result_trace.hpp"
+#include "fault_memory.hpp"
 #include <windows.h>
 #include "exit_observations.hpp"
 #include "lib/join-run/network_activity.hpp"
@@ -80,6 +81,7 @@ inline bool CrashExit(DWORD code){
 // First chance is just a hint. A handled fault followed by a normal exit is
 // never a crash. No file operations, waits, stack walks or exception ownership.
 inline LONG CALLBACK Observe(EXCEPTION_POINTERS* info) noexcept {
+    fault_memory::Observe(info);
     auto* s=capture.load(std::memory_order_acquire);
     if(!s||!info||!info->ExceptionRecord)return EXCEPTION_CONTINUE_SEARCH;
     const auto& e=*info->ExceptionRecord;
