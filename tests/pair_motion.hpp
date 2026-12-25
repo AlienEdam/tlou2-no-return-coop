@@ -120,7 +120,9 @@ inline void Rows(){
     auto first=Draw(a,100,1000,{1,2,3},freePair);first.hostRoot.owner="ordinary";
     trace.Drawn(rows,s,a,first);
     m::WriterCall w{a,1005,1006,101,101,44,"setter",false,{1,2,3},{4,2,3}};w.pairBefore=w.pairAfter=freePair;
+    w.pairAfter.move=99;
     trace.Written(rows,s,w,3);
+    Check(trace.summary.releases==0,"a solo move is not a release");
     auto second=Draw(a,101,1010,{4,2,3},freePair);second.hostRoot.owner="signed";second.hostRoot.signedBy="grab root";
     trace.Drawn(rows,s,a,second);
     const auto text=[](const m::MotionEvent& e){std::ostringstream out;e.WriteRow(out);return out.str();};
@@ -138,7 +140,7 @@ inline void Rows(){
     Check(line.starts_with("{\"batch\":7,\"pairMotion\":[[1,")&&line.find("],[2,")!=std::string::npos&&line.ends_with("]]}\n"),
           "a movement batch is one complete line");
     m::MotionEvent empty{};empty.event="hand-back";
-    Check(text(empty).find("null,null,0,null,null,null,null,null,null,null,null,null,null,0,0]")!=std::string::npos,
+    Check(text(empty).find("null,null,0,null,null,null,null,null,null,null,null,null,null,0,0,0,0]")!=std::string::npos,
           "missing names and positions stay empty");
 }
 inline void Run(){

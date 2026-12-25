@@ -61,7 +61,7 @@ struct MotionEvent {
         for(const auto* p:{&before,&after}){
             point(p->frame?&p->position:nullptr);name(p->writer);name(p->owner);name(p->signedBy);
         }
-        out<<','<<unsigned(prior.seat)<<','<<unsigned(next.seat)<<']';
+        out<<','<<unsigned(prior.seat)<<','<<unsigned(next.seat)<<','<<prior.move<<','<<next.move<<']';
     }
     void Write(std::ostream& out)const{
         out<<"{\"order\":"<<order<<",\"event\":"<<std::quoted(event)<<",\"room\":[";

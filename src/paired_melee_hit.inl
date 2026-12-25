@@ -40,8 +40,11 @@ inline enemy_motion::MotionPair MotionParticipants(const enemy_motion::Actor& a)
             }
             if(self!=1)return {};
         }
+        // A stagger or swing with nobody attached still has a move. Record its name only.
+        Id definition{},move{};
+        if(seen.action.live&&(!native::Read(seen.action.live+0xe90,definition)||!definition||!native::Read(definition,move)))move=0;
         if(seen!=Participants(a.bodyAddress)||!current())return {};
-        return {Pair::Free};
+        Pair free{Pair::Free};free.move=move;return free;
     }
     const auto& r=seen.rows;
     if(seen.state!=State::Paired||!r[0].address||!r[1].address||r[2].address||r[3].address)return {};
