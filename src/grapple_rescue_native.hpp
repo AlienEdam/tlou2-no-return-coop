@@ -1691,9 +1691,10 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         if(msg.reference)++bn::referencePresent;else ++bn::referenceMissing;
         const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
         const auto life=bystander::SampleLife(transit);
+        // Read the clock here, after anything that can wait, and only once for the helper and the pair.
+        const auto pass=GetTickCount64();
         const auto& move=msg.id.grab.Stock(msg.family);
-        // Age is settled once for this pass. A tick between two roles must not move only one of them.
-        const auto currentCast=[&]{return transit<=life&&msg.Fresh(now,life-transit)&&c.Bound(false)&&
+        const auto currentCast=[&]{return transit<=life&&msg.Fresh(pass,life-transit)&&c.Bound(false)&&
             runtimeScope==enemies::scopeVersion.load()&&ResolveCast(api.context,link,msg.id.grab.target,false)==c&&CompatibleObserver(c,move);};
         if(freshPacket&&msg.step==Step::Phase&&currentCast()){
             const auto& helper=msg.draws[0];
@@ -1705,7 +1706,7 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
                 ++bn::rescuePhysicalHelper[bool(msg.reference)];
             }
         }
-        if(!msg.reference||transit>life||!msg.Fresh(now,life-transit)){
+        if(!msg.reference||transit>life||!msg.Fresh(pass,life-transit)){
             ++bn::referenceDeclines;
             if(bn::referencePlayback.draw.rescue)bn::EndReference(api,false);
             return;
@@ -1717,8 +1718,8 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         stage.clips={msg.draws[1].clip,msg.draws[2].clip};stage.victim=0;stage.reference=*msg.reference;stage.solved=true;
         stage.ticket.allocation=msg.id.grab.token;stage.ticket.generation={c.actor[1].handle.generation,c.actor[2].handle.generation};
         stage.seconds={api.Seconds(c.actor[1].id,stage.clips[0]),api.Seconds(c.actor[2].id,stage.clips[1])};
-        const auto age=msg.age+now-msg.received+transit;
-        const auto why=bn::DrawReference(api,runtimeScope,msg.sequence,now+life-age,stage,pair,
+        const auto age=msg.age+pass-msg.received+transit;
+        const auto why=bn::DrawReference(api,runtimeScope,msg.sequence,pass+life-age,stage,pair,
             {msg.draws[1].phase,msg.draws[2].phase},msg.step==Step::Released?0.f:float(age)*.001f,life,true,currentCast);
         if(why)++bn::referenceDeclines;
         else{

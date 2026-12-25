@@ -82,7 +82,9 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     };
     if(f.released&&(!state.draw.scope||!SameTerminal(state.draw.stage,s))){current.reset();return;}
     const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
-    if(!FreshRunnerSample(row,now,transit)){fail("signed reference expired");return;}
+    // Read the clock here, after anything that can wait, and only once for both roles.
+    const Id pass=GetTickCount64();
+    if(!FreshRunnerSample(row,pass,transit)){fail("signed reference expired");return;}
     if(const auto* why=SourceRefusal(s)){fail(why);return;}
     const auto v=enemies::book.TrialView(s.target.spawner,s.target.occurrence);
     if(!v.key||v.key.id!=(link.host?s.target.host:s.target.guest)||v.peerId!=(link.host?s.target.guest:s.target.host)||
@@ -90,16 +92,16 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     const auto a=melee::Actors(api.context,v,1);
     const Pair p{v.key,v.peerId,a.player,a.enemy,a.playerBody,a.enemyBody};
     const auto bound=[&]{
-        // One clock for the pass. Identity and the physical fight stay live between the two roles.
-        if(!FreshRunnerSample(row,now,transit)||!pd::PlayerBound(p,1,link,scope,now)||localConflict.load()==s.action)return false;
+        // Identity and the physical fight stay live between the two roles.
+        if(!FreshRunnerSample(row,pass,transit)||!pd::PlayerBound(p,1,link,scope,pass)||localConflict.load()==s.action)return false;
         const auto local=mem::Player(0);
         const auto physical=pd::StageController(guest_combat::Identify(local),local);
         const auto infected=pd::StageController(p.defender,p.defenderBody);
         return physical&&infected&&!InP1Fight(p,*physical,*infected);
     };
     if(!bound()){fail("reference identity or physical fight");return;}
-    const Id age=now-row.at+row.queueMs+transit;
-    const auto* why=DrawReference(api,scope,f.sequence,now+SampleLife(transit)-age,s,p,*f.referencePhases,
+    const Id age=pass-row.at+row.queueMs+transit;
+    const auto* why=DrawReference(api,scope,f.sequence,pass+SampleLife(transit)-age,s,p,*f.referencePhases,
                                   f.released?0.f:float(age)*.001f,SampleLife(transit),false,bound);
     if(why){fail(why);return;}
     PlacedPhases placed{};
