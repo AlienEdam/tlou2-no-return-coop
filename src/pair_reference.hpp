@@ -19,10 +19,10 @@ struct ReferenceLayers {
 
     template<class Script,class Current>
     const char* Draw(const Script& api,const Stage& stage,const std::array<Id,2>& entities,
-                     const LayerPhases& owner,float age,Current current){
+                     const LayerPhases& owner,float age,Current current,float lifetime=.15f){
         placedMask=0;
         if(const auto* why=SourceRefusal(stage))return why;
-        if(!ValidPose(stage.reference)||!std::isfinite(age)||age<0||age>.15001f)return "reference expired";
+        if(!ValidPose(stage.reference)||!std::isfinite(age)||age<0||age>lifetime+.00001f)return "reference expired";
         for(unsigned role=0;role<2;++role){
             if(!(owner[role]>=0&&owner[role]<=1))return "signed phase missing";
             if(!Duration(api.Seconds(entities[role],stage.clips[role])))return "observer clip unavailable";

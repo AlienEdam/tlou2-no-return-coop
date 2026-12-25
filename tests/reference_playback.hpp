@@ -87,6 +87,11 @@ inline void Run(){
     const auto count=api.sets;
     Check(layers.Draw(api,f.move,api.ids,{-1,.2f},0,[]{return true;})&&layers.Draw(api,f.move,api.ids,*f.referencePhases,.151f,[]{return true;})&&
           layers.Draw(api,f.move,api.ids,*f.referencePhases,0,[]{return false;})&&api.sets==count,"missing, stale and physical takeover cannot place either role");
+    for(const Id transit:{Id(0),Id(20),Id(100),Id(150)}){
+        const float life=float(SampleLife(transit))*.001f;ReferenceLayers slow;
+        Check(!slow.Draw(api,f.move,api.ids,*f.referencePhases,life,[]{return true;},life)&&slow.placedMask==3,"both roles draw through the same travel allowance");
+        Check(slow.Draw(api,f.move,api.ids,*f.referencePhases,life+.001f,[]{return true;},life)&&!slow.placedMask,"neither role draws past it");
+    }
     for(auto gate:{G::Ordinary,G::Dodge,G::Cover,G::Knife,G::Held,G::Parent,G::Unverified,G::Paired,G::SignedHold}){
         Check(tw_player_root_owner::OwnerMayPlace(gate,true,false)&&!tw_player_root_owner::OwnerMayPlace(gate,true,true),"active reference wins in all states");
         Check(tw_player_root_owner::OwnerMayPlace(gate,false,false)==(gate!=G::Paired&&gate!=G::SignedHold),"native pairs retain both roles");

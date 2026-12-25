@@ -1718,7 +1718,7 @@ inline void Present(const Script& api,const nr_enemy::Link& link,const Message& 
         stage.seconds={api.Seconds(c.actor[1].id,stage.clips[0]),api.Seconds(c.actor[2].id,stage.clips[1])};
         const auto age=msg.age+now-msg.received+transit;
         const auto why=bn::DrawReference(api,runtimeScope,msg.sequence,now+life-age,stage,pair,
-            {msg.draws[1].phase,msg.draws[2].phase},msg.step==Step::Released?0.f:float(age)*.001f,true,currentCast);
+            {msg.draws[1].phase,msg.draws[2].phase},msg.step==Step::Released?0.f:float(age)*.001f,life,true,currentCast);
         if(why)++bn::referenceDeclines;
         else{
             ++bn::rescueReferenceFrames;

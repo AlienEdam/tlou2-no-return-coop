@@ -178,6 +178,14 @@ inline void Ingress() {
             Require(handled==1&&took>=60&&took<400,"simulated trip on every receive route");
             Require(fast||(at>=sent+60&&at<=GetTickCount64()),"simulated trip counts as travel");
         }
+        nr_netsim::Queue burst;unsigned fed{};std::vector<unsigned> order;std::uint64_t burstAt{};
+        nr_netsim::Configure(50,0,0);
+        for(unsigned i=0;i<13;++i){
+            auto one=[&](auto&,auto b){if(fed>=13)return -1;b[0]=static_cast<std::uint8_t>(fed++);return 1;};
+            sockaddr_in f{};Require(i||burst.Receive(f,buffer,one,1000,&burstAt)<0,"burst waits for its trip");
+            if(burst.Receive(f,buffer,one,51000,&burstAt)==1)order.push_back(buffer[0]);
+        }
+        Require(order.size()==13&&std::is_sorted(order.begin(),order.end()),"a burst keeps its order");
         nr_netsim::Configure(0,0,100);const auto lost=nr_netsim::dropped.load();sockaddr_in from{};
         // Loss is capped at 90 percent, so send enough to see some of it.
         for(unsigned i=0;i<100;++i)send(known,data);

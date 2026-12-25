@@ -212,7 +212,7 @@ inline void UpdateFinisherVisual(void* context,Id now,bool held){
         sample.clip&&(!stage.performers||(melee::ValidPerformers(*stage.performers,stage.name)&&
         stage.performers->player.role==0&&stage.performers->player.clip==sample.clip));
     const bool measured=matching&&clicker_pose::PhaseAt(sample.layer,sample.at,now)>=0&&
-        (same||now-sample.at<=150);
+        (same||now-sample.at<=SampleLife(static_cast<Id>(tw_state::frames.oneWayMs.load())));
     const bool dead=pd::FinisherDeath(stage,p,view,link.host);
     if(!live||(!same&&!measured&&m.lastSignedPlayback!=stage.serial)){clear();return;}
     const bool retained=same&&clicker_pose::PhaseAt(prior->layer,prior->layerAt,now)>=0.f;

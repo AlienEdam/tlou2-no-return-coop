@@ -32,8 +32,8 @@ class Queue {
 public:
     static constexpr std::size_t Capacity=4096;
 private:
-    struct Item {std::uint64_t dueUs{},readAt{};sockaddr_in from{};int size{};std::vector<std::uint8_t> data;};
-    std::vector<Item> items_;std::uint64_t rng_{0x9e3779b97f4a7c15ULL};
+    struct Item {std::uint64_t dueUs{},readAt{},order{};sockaddr_in from{};int size{};std::vector<std::uint8_t> data;};
+    std::vector<Item> items_;std::uint64_t order_{};std::uint64_t rng_{0x9e3779b97f4a7c15ULL};
     std::uint32_t Next(){rng_^=rng_<<13;rng_^=rng_>>7;rng_^=rng_<<17;return static_cast<std::uint32_t>(rng_>>32);}
 public:
     std::size_t Size()const{return items_.size();}
@@ -74,7 +74,7 @@ public:
             it.data.assign(buffer.begin(),buffer.begin()+n);
             const std::uint64_t jitter=jitterMs.load(std::memory_order_relaxed)*1000ULL;
             const std::uint64_t trip=delayMs.load(std::memory_order_relaxed)*1000ULL+(jitter?Next()%(jitter+1):0);
-            it.dueUs=now+trip;
+            it.dueUs=now+trip;it.order=++order_;
             // The receiver must see the delayed arrival, as on a real link.
             if(readAt)it.readAt=*readAt+trip/1000;
             latestDueUs.store(it.dueUs,std::memory_order_relaxed);
@@ -83,7 +83,8 @@ public:
             while(items_.size()>peak&&!maxQueued.compare_exchange_weak(peak,items_.size(),std::memory_order_relaxed)){}
         }
         std::size_t best=items_.size();
-        for(std::size_t i=0;i<items_.size();++i)if(items_[i].dueUs<=now&&(best==items_.size()||items_[i].dueUs<items_[best].dueUs))best=i;
+        for(std::size_t i=0;i<items_.size();++i)if(items_[i].dueUs<=now&&(best==items_.size()||items_[i].dueUs<items_[best].dueUs||
+                (items_[i].dueUs==items_[best].dueUs&&items_[i].order<items_[best].order)))best=i;
         if(best==items_.size())return -1;
         const auto& it=items_[best];from=it.from;std::copy_n(it.data.begin(),(std::min)(it.data.size(),buffer.size()),buffer.begin());
         if(readAt)*readAt=it.readAt;

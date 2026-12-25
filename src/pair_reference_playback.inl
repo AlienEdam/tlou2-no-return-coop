@@ -45,7 +45,7 @@ inline void EndReference(const clips::Script& api,bool handback){
 }
 template<class Current>
 inline const char* DrawReference(const clips::Script& api,Id scope,Id wire,Id through,const Stage& s,
-        const Pair& p,const LayerPhases& phases,float age,bool rescue,Current current){
+        const Pair& p,const LayerPhases& phases,float age,Id life,bool rescue,Current current){
     auto& state=referencePlayback;
     if(state.draw.scope!=scope||!SameTerminal(state.draw.stage,s)||state.draw.pair!=p||state.draw.rescue!=rescue){
         EndReference(api,false);
@@ -57,7 +57,7 @@ inline const char* DrawReference(const clips::Script& api,Id scope,Id wire,Id th
     if(!current()||!Displayed(p.attacker,p.attackerBody,before[0])||!Displayed(p.defender,p.defenderBody,before[1])){
         EndReference(api,false);return "reference participants changed before placement";
     }
-    const auto why=state.layers.Draw(api,s,{p.attacker.id,p.defender.id},phases,age,current);
+    const auto why=state.layers.Draw(api,s,{p.attacker.id,p.defender.id},phases,age,current,float(life)*.001f);
     if(why){
         if(state.layers.placedMask){
             ++referencePartial;
@@ -100,7 +100,7 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     if(!bound()){fail("reference identity or physical fight");return;}
     const Id age=now-row.at+row.queueMs+transit;
     const auto* why=DrawReference(api,scope,f.sequence,now+SampleLife(transit)-age,s,p,*f.referencePhases,
-                                  f.released?0.f:float(age)*.001f,false,bound);
+                                  f.released?0.f:float(age)*.001f,SampleLife(transit),false,bound);
     if(why){fail(why);return;}
     PlacedPhases placed{};
     for(unsigned i=0;i<2;++i)placed.Observe(i,now,s.clips[i],state.layers.phases[i],state.layers.world[i]);
