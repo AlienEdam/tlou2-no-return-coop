@@ -107,3 +107,5 @@ Read **[AGENTS.md](AGENTS.md)** first; it is written for people and for AI assis
 ## License
 
 GPL-3.0 ([LICENSE.txt](LICENSE.txt)). Third-party code: [THIRD_PARTY.md](THIRD_PARTY.md). Not affiliated with Naughty Dog or Sony Interactive Entertainment.
+
+Feel free to use this code in your own projects. If you do, a credit and a link back here would be appreciated!
