@@ -40,8 +40,7 @@ struct Pending {
         return !closed&&m.serial>move.serial&&melee::SameBoundAction(move,m)&&
             (m.phase==move.phase||(m.phase.index>move.phase.index&&m.phase.previous==move.name));
     }
-    // Leave one 30 Hz service interval for queueing and dispatch on slow links.
-    static Id Lifetime(Id transit){return (std::max)(MaxAge,transit+34);}
+    static Id Lifetime(Id transit){return SampleLife(transit);}
     bool Match(const Received& row,bool host,Id now,Id transit)const{
         const auto& f=row.frame;const auto& s=f.move;
         return !closed&&!f.released&&Valid(f)&&ValidTerminalMeasurement(f)&&f.terminalRoles->wire==f.sequence&&

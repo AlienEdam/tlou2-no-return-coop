@@ -1324,7 +1324,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     if(s.victim==1&&!f.released&&s.ticket.playerWire&&s.clips[0]&&f.playerLayer.Valid()&&
        terminal_tracks::Matches(s.clips)){
         const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
-        if(FreshRunnerSample(row,now,transit,150)&&row.at>transit+row.queueMs){
+        if(FreshRunnerSample(row,now,transit)&&row.at>transit+row.queueMs){
             const auto at=row.at-transit-row.queueMs;
             if(finisherSample.scope!=scope||at>=finisherSample.at)
                 finisherSample={scope,s.ticket.playerWire,at,s.target,s.move,s.clips[0],f.playerLayer};
@@ -1358,7 +1358,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     const bool signedTerminal=s.solved&&s.victim==1&&terminal_tracks::Matches(s.clips);
     // A coalesced player wire can advance the source stage while the same two native roles still play.
     const bool attachedFinisher=signedTerminal&&!f.released&&terminal.draw.scope==scope&&now<=terminal.draw.through&&
-        ContinuedFinisher(terminal.draw.stage,s)&&FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150)&&
+        ContinuedFinisher(terminal.draw.stage,s)&&FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()))&&
         pd::StageController(terminal.draw.pair.attacker,terminal.draw.pair.attackerBody)==terminal.draw.actions[0]&&
         pd::StageController(terminal.draw.pair.defender,terminal.draw.pair.defenderBody)==terminal.draw.actions[1];
     if(terminal.draw.scope&&!attachedFinisher&&(!SameTerminal(terminal.draw.stage,s)||terminal.draw.scope!=scope)){
@@ -1450,7 +1450,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                     const bool measuredRelease=f.released&&s.victim==0&&active.playing&&
                         active.scope==scope&&active.actors==pair&&active.stage.action==s.action&&active.stage.stage==s.stage&&
                         active.stage.target==s.target&&active.grabPlacement.performers[0].wire&&
-                        active.grabPlacement.performers[1].wire&&FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150);
+                        active.grabPlacement.performers[1].wire&&FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()));
                     if(!measuredRelease||!ClickerTargetOnly(pair,*physical,*enemy))localConflict.store(s.action);
                 }
                 const bool sameStage=prior->stage.stage==s.stage&&prior->wire<f.sequence;
@@ -1463,7 +1463,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                     if(!standing||!prior->stage.ticket.allocation||!prior->stage.ticket.generation[0]||
                        !prior->stage.ticket.generation[1])return true;
                     if(!living||!EnemyValid(*prior)||!StandingReleaseMatches(prior->stage,f,prior->wire,
-                       FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150)))return false;
+                       FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()))))return false;
                     const auto copyAction=pd::StageController(pair.attacker,pair.attackerBody);
                     const auto seat=mem::Seat(0);
                     return copyAction&&(!copyAction->instance||pd::NativeStageRoles(*copyAction,pair,seat)==pd::Occupancy::Ready)&&
@@ -1516,7 +1516,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                 }
                 const auto escapeEnd=[&](unsigned role){
                     return EscapeEndpoint(f,role,standingExit&&sameStage&&localConflict.load()!=s.action&&
-                        FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150),
+                        FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load())),
                         active.grabPlacement.performers[role].wire);
                 };
                 if(!keptTail&&standingExit&&(prior->roles&1)&&localConflict.load()!=s.action&&copyBound&&(deadVictim||(f.released&&prior->wire<f.sequence))){
@@ -1595,7 +1595,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     const bool committed=localConflict.load()==s.action;
     const bool measuredGrab=s.victim==0&&infected_archetype::Clicker(s.target.spawner)&&melee::playerDodges.SupportsGrabRoots(scope);
     const bool targetOnly=measuredGrab&&localFight&&!committed&&ClickerTargetOnly(p,*physical,*ea);
-    const bool nomination=targetOnly&&GrabPairSample(f)&&FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150);
+    const bool nomination=targetOnly&&GrabPairSample(f)&&FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()));
     if((localFight&&!nomination)||committed){
         handbacks.Cancel(binding.actor);HandCopyBack(prior,f);Drop(game,true);
         const char* why="physical P1 fight";
@@ -1617,7 +1617,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
     const bool retry=playback.retryLocal&&f.sequence>playback.attemptedWire&&FreshRunner(row,now);
     if(newStage||retry){
         playback.attemptedWire=f.sequence;
-        const bool fresh=FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150);
+        const bool fresh=FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()));
         bool divergentStalker=false;
         reason=physical&&ea&&ca?Start(game,link,scope,now,f,p,*ca,*ea,elapsed,playback.segmentEntrance,nomination,fresh,divergentStalker):"participant unavailable";
         if(!link.host&&reason&&infected_archetype::Runner(s.target.spawner)&&std::string_view(reason)=="finisher player role clip unavailable on observer")++guestRunnerClipUnavailable;
@@ -1675,7 +1675,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                 }
                 std::array<std::optional<Pose>,2> placement{};
                 const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
-                const bool fresh=grab&&FreshRunnerSample(row,now,transit,150);
+                const bool fresh=grab&&FreshRunnerSample(row,now,transit);
                 if(stalkerGrab&&fresh&&GrabPairSample(f)&&
                    (active.grabPlacement.performers[0].wire<f.sequence||active.grabPlacement.performers[1].wire<f.sequence)){
                     Roots shown{};
@@ -1717,7 +1717,7 @@ inline void Observe(const clips::Script& game,const nr_enemy::Link& link,Id scop
                             const auto phase=clicker_pose::PhaseAt(f.playerLayer,row.at-transit-row.queueMs,now);
                             if(phase>=0){lease.ownerGrabPhase=phase;lease.measuredPlayerLayer=true;}
                         }
-                        lease.grabRigThrough=row.at+(150-transit-row.queueMs);
+                        lease.grabRigThrough=row.at+(SampleLife(transit)-transit-row.queueMs);
                     }
                     PublishLease(lease);
                     const bool both=sampled[0]>=0&&sampled[1]>=0;
@@ -1978,7 +1978,7 @@ inline void AfterSignedStart(void* context,Id now,bool held){
     if(!link.host||m.closed||m.terminal.ended||m.scope!=scope||m.last.ended||!melee::SameRoute(link,scope,now)||
        !wait.Matches(scope,f.sequence,s,f.released,m.lastSignedPlayback,m.last.name,SignedTarget(m.last),MeasuredTerminalEntry(f))||
        m.last.serial!=m.lastSignedPlayback||!m.last.performers||!melee::ValidPerformers(*m.last.performers,m.last.name)||
-       !FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150))return;
+       !FreshRunnerSample(row,now,static_cast<Id>(tw_state::frames.oneWayMs.load())))return;
     const auto& roles=*m.last.performers;
     if(roles.player.role!=0||roles.infected.role!=1||roles.player.clip!=s.clips[0]||roles.infected.clip!=s.clips[1]||
        roles.player.generation!=s.ticket.generation[0]||roles.infected.generation!=s.ticket.generation[1]||
@@ -2155,7 +2155,7 @@ inline void Script(void* context,Id now,bool held,Id serviceTick){
         if(visual&&!replay.local&&target.spawner==replay.cue.move.spawner&&
            target.occurrence==replay.cue.move.occurrence&&!next->frame.move.victim)continue;
         if(current&&EarlierStandingRelease(current->frame,next->frame)&&
-           FreshRunnerSample(*current,now,static_cast<Id>(tw_state::frames.oneWayMs.load()),150))continue;
+           FreshRunnerSample(*current,now,static_cast<Id>(tw_state::frames.oneWayMs.load())))continue;
         if(traceKillStage)traceKillStage(link,scope,next->frame,true);
         const auto& f=next->frame;
         const bool finishing=paired_down::Shared(scope)&&f.released&&active.playing&&active.scope==scope&&

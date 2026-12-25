@@ -184,7 +184,7 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
     auto& d=terminal.draw;
     const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
     if(!terminal.ending){
-        if(!FreshRunnerSample(row,now,transit,150)){EndTerminal(f.sequence,true);return 0;}
+        if(!FreshRunnerSample(row,now,transit)){EndTerminal(f.sequence,true);return 0;}
         if(f.released){
             terminal.ending=row;
             // The signed durations bound the remaining local layer after the owner's END.
@@ -212,7 +212,7 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
         }
     }
     if(!(terminal.retired&2u))PrepareTerminalEnemyLayout(d,now);
-    d.through=terminal.ending?(std::min)(now+150,terminal.deadline):row.at+150-row.queueMs-transit;
+    d.through=terminal.ending?(std::min)(now+150,terminal.deadline):row.at+SampleLife(transit)-row.queueMs-transit;
     d.wire=f.sequence;
     const auto frame=ordinary_transition::Frame();
     unsigned verified{};terminal.layers=MissingLayers;
@@ -226,10 +226,10 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
         if(!live){d.world[i].reset();continue;}
         if(*live!=d.actions[i]||!pd::PairRoles(*live,pd::NativeOrder(p,escape))){
             std::optional<Pose> endRoot;
-            if(escape&&!live->instance)endRoot=EscapeEndpoint(f,i,FreshRunnerSample(row,now,transit,150),terminal.calibration[i].wire);
+            if(escape&&!live->instance)endRoot=EscapeEndpoint(f,i,FreshRunnerSample(row,now,transit),terminal.calibration[i].wire);
             if(endRoot)++escapeEndAnchors;
             if(!escape&&!live->instance&&f.released&&ValidTerminalMeasurement(f)&&terminal.calibration[i].wire&&
-               f.terminalRoles->wire>=terminal.calibration[i].wire&&FreshRunnerSample(row,now,transit,150))
+               f.terminalRoles->wire>=terminal.calibration[i].wire&&FreshRunnerSample(row,now,transit))
                 endRoot=f.terminalRoles->world[i];
             ReleaseTerminalRole(i,f.sequence,true,endRoot);continue;
         }
@@ -241,7 +241,7 @@ inline unsigned NativeTerminal(const clips::Script& game,const nr_enemy::Link& l
         auto& anchor=terminal.calibration[i];
         if(f.terminalRoles&&(f.terminalRoles->wire>anchor.wire||
            (f.released&&f.terminalRoles->wire==anchor.wire&&f.terminalRoles->render>terminal.shown.sourceRender[i]))&&
-           FreshRunnerSample(row,now,transit,150)){
+           FreshRunnerSample(row,now,transit)){
             ClipRoot ownerRoot{};Pose atOwnerPhase{};
             if(!ownerRoot.World(s.reference,f.terminalRoles->phase[i],sample,atOwnerPhase)){d.world[i].reset();continue;}
             anchor={f.terminalRoles->world[i],atOwnerPhase,f.terminalRoles->wire};

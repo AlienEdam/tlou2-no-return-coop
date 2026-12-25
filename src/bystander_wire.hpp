@@ -82,6 +82,11 @@ inline bool FreshRunnerSample(const Received& row,Id now,Id transitMs,Id lifetim
     return row.at&&now>=row.at&&transitMs<=lifetime&&row.queueMs<=lifetime-transitMs&&
            now-row.at<=lifetime-transitMs-row.queueMs;
 }
+// Total age allowed for an owner measurement, travel included. Up to 20 ms one way keeps the original 150 ms.
+// A slower link still gets 130 ms after arrival, so its proofs do not lapse between two packets.
+inline constexpr Id BaseSampleLife=150,TravelAllowance=130;
+inline Id SampleLife(Id transitMs){return BaseSampleLife+(transitMs>20?(std::min)(transitMs-20,TravelAllowance):0);}
+inline bool FreshRunnerSample(const Received& row,Id now,Id transitMs){return FreshRunnerSample(row,now,transitMs,SampleLife(transitMs));}
 inline bool Decode(Bytes b,const nr_enemy::Link& link,Received& incoming,bool allowProcessed=false){
     if(!Marker(b)||b.size()!=PayloadSize(b[3]))return false;
     nr_enemy::pose::In r{b};

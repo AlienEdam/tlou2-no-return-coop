@@ -82,7 +82,7 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     };
     if(f.released&&(!state.draw.scope||!SameTerminal(state.draw.stage,s))){current.reset();return;}
     const auto transit=static_cast<Id>(tw_state::frames.oneWayMs.load());
-    if(!FreshRunnerSample(row,now,transit,150)){fail("signed reference expired");return;}
+    if(!FreshRunnerSample(row,now,transit)){fail("signed reference expired");return;}
     if(const auto* why=SourceRefusal(s)){fail(why);return;}
     const auto v=enemies::book.TrialView(s.target.spawner,s.target.occurrence);
     if(!v.key||v.key.id!=(link.host?s.target.host:s.target.guest)||v.peerId!=(link.host?s.target.guest:s.target.host)||
@@ -91,7 +91,7 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     const Pair p{v.key,v.peerId,a.player,a.enemy,a.playerBody,a.enemyBody};
     const auto bound=[&]{
         const auto tick=GetTickCount64();
-        if(!FreshRunnerSample(row,tick,transit,150)||!pd::PlayerBound(p,1,link,scope,tick)||localConflict.load()==s.action)return false;
+        if(!FreshRunnerSample(row,tick,transit)||!pd::PlayerBound(p,1,link,scope,tick)||localConflict.load()==s.action)return false;
         const auto local=mem::Player(0);
         const auto physical=pd::StageController(guest_combat::Identify(local),local);
         const auto infected=pd::StageController(p.defender,p.defenderBody);
@@ -99,7 +99,7 @@ inline void ObserveReference(const clips::Script& api,const nr_enemy::Link& link
     };
     if(!bound()){fail("reference identity or physical fight");return;}
     const Id age=now-row.at+row.queueMs+transit;
-    const auto* why=DrawReference(api,scope,f.sequence,now+150-age,s,p,*f.referencePhases,
+    const auto* why=DrawReference(api,scope,f.sequence,now+SampleLife(transit)-age,s,p,*f.referencePhases,
                                   f.released?0.f:float(age)*.001f,false,bound);
     if(why){fail(why);return;}
     PlacedPhases placed{};

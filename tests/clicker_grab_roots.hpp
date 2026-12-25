@@ -80,6 +80,16 @@ inline void Controls(bool host){
         Check(moved&&std::abs(Distance(*moved,expected)-.1f)<.0001f,"local animation advances between packets");
     }
     Check(FreshRunnerSample(row,250,1,150)&&!FreshRunnerSample(row,251,1,150),"age includes signed queue and transit");
+    {
+        Received slow=row;slow.at=1000;slow.queueMs=0;
+        for(const Id transit:{Id(0),Id(6),Id(20),Id(21),Id(60),Id(100),Id(150)}){
+            const Id left=SampleLife(transit)-transit;
+            Check(left>=130&&left<=150&&(transit>20||SampleLife(transit)==150),"a slow link keeps 130 ms after arrival");
+            Check(FreshRunnerSample(slow,1000+left,transit)&&!FreshRunnerSample(slow,1001+left,transit),"the lease ends on time at every delay");
+        }
+        Check(SampleLife(400)==280&&!FreshRunnerSample(slow,1000,300),"the travel allowance is capped");
+        std::puts("PASS r822 owner measurements stay usable on slow links and still expire");
+    }
     auto invalid=f;invalid.move.victim=1;
     Check(!GrabPairSample(invalid),"a player attack cannot publish grab roots");
     invalid=f;invalid.grabbedPlayer->position[0]+=100;

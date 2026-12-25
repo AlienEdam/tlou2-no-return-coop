@@ -79,7 +79,7 @@ inline void Search(){
                 played+=sink.calls;++cases;
             }
             auto p=first;p.firstMiss=1001;
-            const Id budget=(std::max<Id>)(150-lag,34);
+            const Id budget=by::SampleLife(lag)-lag;
             auto delayed=row;delayed.queueMs=unsigned(budget+1);
             Check(!p.Match(delayed,host,1100,lag)&&!p.Match(row,host,1101+budget,lag)&&
                   p.Match(row,host,1100+budget,lag)&&!p.Match(row,host,1100,151),"bounded transit and service");
@@ -154,8 +154,9 @@ inline void Orders(){
             if(f.released)Check(p.Superseded(r->frame)&&p.End()&&!p.playing,"release before player END");
             else if(!p.playing)Check(sink.Start(p,*r,host,tick+155,150,S::Free,S::Free),"queued 150 ms start");
             else{
-                Check(tick+155>p.until&&p.PhaseAt(*r,host,tick+155,150),"fresh renewal after old deadline");
-                p.Renew(*r,150);
+                const auto held=p.until;
+                Check(tick+155<=held&&p.PhaseAt(*r,host,tick+155,150),"the lease reaches the next packet at 150 ms");
+                p.Renew(*r,150);Check(p.until>held,"a later packet extends the lease");
             }
         }
         Check(sink.calls==1&&p.closed,"no replay after paired release");

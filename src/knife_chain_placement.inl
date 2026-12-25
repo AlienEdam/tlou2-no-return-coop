@@ -23,7 +23,7 @@ inline void PlaceNativeChain(const clips::Script& game,const nr_enemy::Link& lin
     std::optional<Action> checkedEnemy;
     const auto bound=[&]{
         const auto at=GetTickCount64();
-        if(!FreshRunnerSample(row,at,static_cast<Id>(tw_state::frames.oneWayMs.load()),150)||
+        if(!FreshRunnerSample(row,at,static_cast<Id>(tw_state::frames.oneWayMs.load()))||
            !pd::PlayerBound(p,1,link,scope,at,&m,game.context)||localConflict.load()==s.action||
            Enemy(p.defenderBody)||Copy(p.attackerBody))return false;
         const auto physicalBody=mem::Player(0);
