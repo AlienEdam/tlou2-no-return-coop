@@ -806,11 +806,9 @@ inline bool WatchHealthWriters(std::uintptr_t base){
     }
     bool live=true;
     for(unsigned i=0;i<hw::MethodCount;++i)live=live&&MH_QueueEnableHook(at(i))==MH_OK;
-    if(!live||MH_ApplyQueued()!=MH_OK){
-        // A game thread may already be inside one. Switch off, never unload.
-        for(unsigned i=0;i<hw::MethodCount;++i){MH_QueueDisableHook(at(i));MH_DisableHook(at(i));}
-        return false;
-    }
+    // On a conflict, leave everything as it is. An observer that did start only
+    // passes calls through, and switching it off could undo a newer hook.
+    if(!live||MH_ApplyQueued()!=MH_OK)return false;
     hw::journal.hooked=true;return true;
 }
 inline bool HealthMethodsMatch(std::uintptr_t base){
