@@ -139,6 +139,7 @@ struct Command {
     Vector direction{},strength{};
     float time{};
     unsigned char merge{},flag{};
+    bool leftover{}; // Pressed right after the holder died: a rescue or nothing.
 };
 inline std::mutex inputLock;
 inline HelperChoice choice;
@@ -326,7 +327,7 @@ inline void __fastcall Queue(Id queue,Id sid,const Vector* direction,const Vecto
              reason="original melee command unreadable";
          if(!reason&&!ChangeRescue(now,{observed.grab},[&]{
              if(!choice.Reserve(c->grab,observed.press,mappedAt))return false;
-             saved={c->cast.actor[0],polling->body,queue,inputScope,d,s,time,merge,flag};
+             saved={c->cast.actor[0],polling->body,queue,inputScope,d,s,time,merge,flag,struggle_release::guard.Blocks(polling->body,now)};
              reservedCast=c->cast;reservedHold={};reservedWithReadiness=c->decision.has_value();
              return true;
          }))reason="another rescue owns the melee command";
@@ -376,7 +377,10 @@ inline void __fastcall PollInput(Id queue,Id body){
          replay=saved;attempt=choice.current;tracePress=attempt;traceHelper=saved.helper;traceUntil=GetTickCount64()+1500;
          searchBegins=searchEnds=0;
      }}
-    if(replay.queue){
+    if(replay.queue&&(replay.leftover||struggle_release::guard.Blocks(body,GetTickCount64()))){
+        ++struggle_release::guard.ignored;
+        journal.Note("leftover struggle press dropped after refused rescue",replay.scope,attempt);
+    }else if(replay.queue){
         journal.Note("original queue entry restored",replay.scope,attempt);
         stockEnqueue(queue,Symbol("melee-attack"),&replay.direction,&replay.strength,QueueTime(body,replay.time),replay.merge,replay.flag);
     }

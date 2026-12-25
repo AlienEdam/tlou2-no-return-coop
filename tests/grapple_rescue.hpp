@@ -324,7 +324,15 @@ inline void Physical(f::State& s){
         Check(!insertions&&sr::guard.ignored==before+1,"a press right after the holder died is not queued");
         tick(false);offer(true);sr::guard.Arm(s.host.address,GetTickCount64());tick(true);
         Check(g::choice.deferred&&!insertions&&sr::guard.ignored==before+1,"the same press still starts a partner's rescue");
-        sr::guard.Clear();tick(false);g::ResetInput(scope);g::inputEnabled=true;g::offered.store(nullptr);tick(false);tick(true);
+        tick(false);Check(g::choice.Reply(g::choice.current,Step::Ordinary),"the host refuses that rescue");
+        tick(false);tick(false);
+        Check(!insertions&&!g::choice.deferred&&sr::guard.ignored==before+2,"a refused rescue does not bring the swing back");
+        offer(true);sr::guard.Arm(s.host.address,GetTickCount64());tick(true);
+        Check(g::choice.deferred,"another guarded press starts a rescue");
+        sr::guard.Clear();tick(false);Check(g::choice.Reply(g::choice.current,Step::Ordinary),"the refusal comes after the quiet time");
+        tick(false);tick(false);
+        Check(!insertions&&sr::guard.ignored==before+3,"a late refusal does not bring the swing back either");
+        tick(false);g::ResetInput(scope);g::inputEnabled=true;g::offered.store(nullptr);tick(false);tick(true);
         Check(insertions==1,"the next press swings as usual");
         tick(false);g::ResetInput(scope);g::inputEnabled=true;offer(true);
     }
