@@ -208,6 +208,7 @@ inline void Link(const encounter_join::Session& session,std::uint64_t now,bool n
     }
     hostCensusScope=host&&link.enabled?scopeVersion.load():0;
     stage_priority::decisions.Route(link.Fresh(now)&&r97_melee::playerDodges.SupportsStagePriority(scopeVersion.load())?scopeVersion.load():0,host);
+    fight_owner::localHost=host;
     engaged::state.Route(link.Fresh(now)&&engaged::enabled&&r97_melee::playerDodges.SupportsEngagement(scopeVersion.load())?
         scopeVersion.load():0,host);
     const auto directionScope=scopeVersion.load();

@@ -2,6 +2,7 @@
 #include "finisher_victim_ticket.hpp"
 #include "hit_visual_channel.hpp"
 #include "engaged_interrupt.hpp"
+#include "fight_owner.hpp"
 #include "pair_direction.hpp"
 #include "stage_priority.hpp"
 #include "terminal_tracks.hpp"
@@ -440,13 +441,16 @@ struct OffensivePair {
             if(episode==m.episode&&target==t)*this={};
             return;
         }
-        if(!t||!m.episode||m.npcAttacks||m.partnerTarget||!m.witnessedPair||
+        if(!t||!m.episode||!Leads(m))return;
+        *this={t,m.episode,stamp};
+    }
+    static bool Leads(const Move& m){
+        if(m.npcAttacks||m.partnerTarget||!m.witnessedPair||
            EnemyDirectedDodge(m.name)||ValidPlayerDodge(m)||RecordedInfectedReaction(m.name)||
-           r28_grab::VictimOwned(r28_grab::Classify(m.name)))return;
+           r28_grab::VictimOwned(r28_grab::Classify(m.name)))return false;
         // The original signed catalogue can carry the pair without optional
         // role rows or contact frames. Explicit infected leadership wins.
-        if(!ValidPlayerMelee(m)||(m.performers&&m.performers->player.role!=0))return;
-        *this={t,m.episode,stamp};
+        return ValidPlayerMelee(m)&&(!m.performers||m.performers->player.role==0);
     }
     bool Holds(hits::Target t,Id now)const{
         return episode&&target==t&&now>=at&&now-at<500;
@@ -490,6 +494,13 @@ class Messages {
         if(playerDodges_||victimRoots_)rendered_stage::journal.Watch({scope_,m.serial,m.episode,m.name,m.spawner,m.hostId,
             m.guestId,m.phase.index,m.ordinal,playerDodges_,owner,m.ended,m.witnessedPair||bool(m.performers)||bool(m.runnerReaction),
             victimRoots_&&InfectedSwingStage(m)},now);
+    }
+    // Runs on both PCs for local and received stages.
+    void FightStage(Id scope,const Move& m,bool senderHost,Id at,Id now){
+        if(!playerDodges_||!scope||(!m.ended&&!OffensivePair::Leads(m)))return;
+        const bool finisher=guest_combat::TerminalMove(m.name)||(m.performers&&terminal_tracks::Matches(
+            {m.performers->player.clip,m.performers->infected.clip}));
+        fight_owner::book.Stage(scope,{m.spawner,m.ordinal,m.guestId,m.hostId},senderHost,m.episode,finisher,m.ended,at,now);
     }
     void Engagement(Id scope,const Move& m,bool senderHost,Id at,Id now){
         if(!scope||engaged::state.hostScope!=scope||!m.spawner||!m.episode||
@@ -1139,6 +1150,7 @@ public:
         m.serial=++next_;if(!m.episode)m.episode=m.serial;
         if(!Valid(m)||(playerDodges_&&!ValidPlayerAction(m))||(!Phased()&&m.phase!=AttackPhase{})||outgoing_.size()>=32)return 0;
         Engagement(scope,m,true,now,now);
+        FightStage(scope,m,fight_owner::localHost.load(),now,now);
         outgoing_.push_back({m,now,0});
         knee_reaction::OwnershipScan::Arrival({scope,m.spawner,m.ordinal,m.hostId,m.guestId});
         if(wireSerial)*wireSerial=m.serial;
@@ -1767,6 +1779,10 @@ public:
             stage_priority::decisions.Received(scope,{m.spawner,m.ordinal,m.guestId,m.hostId},m.episode,m.phase.index,m.name,now,*nativeAge,
                 stage_priority::measuredTransitMs.load(std::memory_order_relaxed));
         if(link.host)Engagement(scope,m,false,now-age,now);
+        if(age<=now){
+            const auto travel=static_cast<Id>((std::max)(0.,stage_priority::measuredTransitMs.load(std::memory_order_relaxed)));
+            FightStage(scope,m,!link.host,now-age-(std::min)(travel,now-age),now);
+        }
         incomingLink_=link;received_=ack_=m.serial;++wireAccepted;
         knee_reaction::OwnershipScan::Arrival({scope,m.spawner,m.ordinal,m.hostId,m.guestId});
         if(terminalStage.wire){

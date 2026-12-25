@@ -11,6 +11,45 @@ inline bool Swing(mem::Handle handle){
     Put(Address(args)+8,mem::Seat(0));Put(Address(args)+24,handle);
     return gate::Selection(Address(args));
 }
+// The partner opened the melee. Our own swing registers a pair here too.
+inline void Fight(impact_release_tests::Contact& c,bool host,Id pool,const nr_enemy::View& v){
+    namespace fo=standalone::fight_owner;
+    namespace ph=gc::paired_hit;
+    const auto actor=c.pair.defender;const auto body=c.pair.defenderBody;
+    const auto scope=en::scopeVersion.load();const auto now=GetTickCount64();
+    const h::Target target{v.key.spawner,v.key.occurrence,host?v.peerId:actor.id,host?actor.id:v.peerId};
+    const auto own=host?ph::Owner::Host:ph::Owner::Guest,partner=host?ph::Owner::Guest:ph::Owner::Host;
+    const auto stage=[&](bool sender,Id episode,bool finisher,bool ended,Id at){
+        fo::book.Stage(scope,target,sender,episode,finisher,ended,at,now);
+    };
+    const auto debit=std::exchange(gc::originalHealth,&Debit);
+    stock=Stock::Debit;
+    gc::WeaponAttack attack{};
+    attack.Put(0,mem::game+gc::HitEvent2);attack.Put(8,mem::Seat(0));attack.Put(0x18,1u);
+    attack.Put(0x20,h::SwitchbladeWeapon);attack.Put(0x40,50.f);
+    gc::PhysicalBlow hit{};hit.incomingTarget=body;hit.incomingEvent=Address(attack.data);
+    auto* prior=gc::physicalBlow.Set(&hit);
+    const auto strike=[&]{gc::HealthHookImplementation(reinterpret_cast<void*>(pool),50.f,0,0,0,0,nullptr);};
+    c.Play(0,0);
+    StartHealth(pool,10);
+    Require(!SelectPair(actor.handle,chest),"alone, our own finisher is allowed");
+    strike();Require(FullHealth(pool)<=0,"alone, our own swing still kills");
+    stage(!host,11,false,false,now-200);stage(host,21,false,false,now-100);
+    Require(ph::PairedFloor(body,own).outside&&!ph::PairedFloor(body,partner).outside,"the first player keeps the fight");
+    StartHealth(pool,10);strike();
+    Require(FullHealth(pool)==1,"our swing stops at one HP");
+    strike();Require(FullHealth(pool)==1,"a repeat takes nothing");
+    Require(SelectPair(actor.handle,chest)&&!Swing(actor.handle),"no finisher for us, a swing is still allowed");
+    stage(!host,11,true,false,now-50);
+    Require(Swing(actor.handle)&&SelectPair(actor.handle,chest),"nothing starts while the partner finishes");
+    stage(!host,11,true,true,now-20);
+    Require(!Swing(actor.handle)&&SelectPair(actor.handle,chest)&&ph::PairedFloor(body,own).outside,"a combo gap keeps the last point");
+    gc::physicalBlow.Set(prior);gc::originalHealth=debit;
+    fo::book.Stage(~Id{},target,host,1,false,false,now,now);
+    StartHealth(pool,1);
+    Require(!ph::PairedFloor(body,own).fight&&!SelectPair(actor.handle,chest),"a finished fight frees the enemy");
+    c.s.NpcAction({});
+}
 inline void Physical(impact_release_tests::Contact& c,bool host,Id pool,Id at){
     auto& book=en::book;
     const auto actor=c.pair.defender;
@@ -27,6 +66,7 @@ inline void Physical(impact_release_tests::Contact& c,bool host,Id pool,Id at){
     book.Receive(page,game.now);game.now+=201;book.AfterStandaloneFrame(game,ej::VmCallSite,1);
     const auto v=book.SelectionView(actor.id);
     Require(v.alive&&v.paired&&!gc::FinishedTarget(actor.id)&&!Swing(handle),"living target");
+    Fight(c,host,pool,v);
     ++page.serial;page.entries[0].flags=ej::EnemyDead;
     if(host){
         book.ObserveHostGeneration(v,handle.generation,game.now);

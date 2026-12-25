@@ -114,6 +114,8 @@
 #include "runner_trace.hpp"
 #include "melee_trace_client.hpp"
 #include "engaged_native.hpp"
+#include "fight_shove_native.hpp"
+#include "blocked_notice.hpp"
 #include "pair_direction_native.hpp"
 #include "paired_down_native.hpp"
 #include "grab_replay_native.hpp"
@@ -645,6 +647,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
         },boss_infected::current.load());
     });
     bystander::native::Script(context,GetTickCount64(),held,now);
+    fight_shove::Service(context,GetTickCount64(),held);
     host_frame::Measure(Part::VictimRoots,[&]{victim_roots::Script(context,now,held);});
     host_frame::Measure(Part::Melee,[&]{r97_melee::Script(context,now,held);});
     if(context&&r15_context::OwnsIdleFrame())solo_rescue::Frame(GetTickCount64());
@@ -1707,6 +1710,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
 // Evidence for a refused binding: the refusing line, the last pin range that
 // failed, its page protection, live bytes against the exe file, and the ASIs loaded.
 inline std::string RefusedState(std::uintptr_t base){
+    std::vector<std::wstring> loaded;
     std::ostringstream out;
     const auto& audit=pin_audit::worker;
     const auto rva=audit.failure.name?audit.failure.rva:start_report::pinRva.load();
@@ -1745,12 +1749,14 @@ inline std::string RefusedState(std::uintptr_t base){
             wchar_t name[MAX_PATH]{};
             const auto n=K32GetModuleBaseNameW(GetCurrentProcess(),modules[i],name,MAX_PATH);
             if(n<5||_wcsicmp(name+n-4,L".asi"))continue;
+            loaded.emplace_back(name,n);
             std::string ascii;
             for(DWORD c=0;c<n;++c)ascii.push_back(name[c]>=32&&name[c]<127&&name[c]!=L'"'&&name[c]!=0x5c?static_cast<char>(name[c]):'?');
             out<<(first?"":",")<<"\""<<ascii<<"\"";first=false;
         }
     }
     out<<"]}";
+    blocked_notice::Show(blocked_notice::Why::Refused,loaded);
     return out.str();
 }
 DWORD WINAPI RunWorker(void* module) {
@@ -1829,7 +1835,7 @@ DWORD WINAPI RunWorker(void* module) {
         // Hold the same disk image read-only while hashing it and resolving pin RVAs.
         const bool diskOk=pin_audit::worker.OpenDisk(exe.c_str());
         const auto imageHash=boundary_support::FileHash(exe);
-        if(imageHash!=retail::gameHash){State("unsupported_game");return 0;}
+        if(imageHash!=retail::gameHash){State("unsupported_game");blocked_notice::Show(blocked_notice::Why::OtherGame,{});return 0;}
         if(!snapshotOk||!diskOk){State("retail_pin_image_unavailable");return 0;}
         pin_audit::BeginChecks();
         const bool traceShield=recording::options(L"TraceHumanShield");
@@ -1842,10 +1848,11 @@ DWORD WINAPI RunWorker(void* module) {
                 melee_trace::Start(folder,gameBase,imageHash,pluginHash,iniPath);
         }catch(const std::exception&){melee_trace::initError=ERROR_NOT_ENOUGH_MEMORY;}
         // File presence also covers competing ASIs that the loader has not initialized yet.
-        for(const auto* conflict:{L"T2R.ModClient.asi",L"NoReturnOnline.asi",L"NoReturnEncounterJoin.asi",L"CoopControl.asi"}) {
-            if(GetModuleHandleW(conflict)){State("use_standalone_game_profile");return 0;}
+        for(const auto* conflict:{L"T2R.ModClient.asi",L"NoReturnOnline.asi",L"NoReturnEncounterJoin.asi",L"CoopControl.asi",L"T2R.OnlineCoop.asi"}) {
+            const auto blocked=[&]{State("use_standalone_game_profile");blocked_notice::Show(blocked_notice::Why::Conflict,{conflict});};
+            if(GetModuleHandleW(conflict)){blocked();return 0;}
             for(const auto* dir:{L"",L"scripts",L"plugins",L"update"})
-                if(std::filesystem::exists(gameDir/dir/conflict)){State("use_standalone_game_profile");return 0;}
+                if(std::filesystem::exists(gameDir/dir/conflict)){blocked();return 0;}
         }
         reports::MenuLifetime reportLifetime;
         const bool upload=reports::Configured(iniPath);

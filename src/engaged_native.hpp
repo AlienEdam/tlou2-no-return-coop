@@ -5,6 +5,7 @@
 #include "infected_melee_draw.hpp"
 #include "player_shot_wire.hpp"
 #include "captive_entry.hpp"
+#include "fight_shove.hpp"
 
 namespace standalone::engaged {
 namespace mem=native_join::native;
@@ -167,7 +168,7 @@ inline bool OwnSuccessor(const std::array<mem::Handle,2>& actors,Id body,Id name
     return opening==name&&ph::Participants(body).action==action&&
         ph::rows::Observe(mem::game,player,true).action==action;
 }
-inline bool RefuseLocal(const std::array<mem::Handle,2>& actors,Id body,Id name,bool terminal,Id now){
+inline bool RefuseLocal(const std::array<mem::Handle,2>& actors,Id body,Id name,bool terminal,bool finisher,Id now){
     namespace gc=guest_combat;
     const bool host=gc::activeHost.load();
     if(host==gc::activeGuest.load()||native_join::practiceProfile||
@@ -209,6 +210,13 @@ inline bool RefuseLocal(const std::array<mem::Handle,2>& actors,Id body,Id name,
         if(r97_melee::playerDodges.OtherPlayerPaired(scope,t,now)&&
            gc::paired_hit::Registered(body,host)!=(host?gc::paired_hit::Owner::Host:gc::paired_hit::Owner::Guest))
             reason="signed partner pair";
+    }
+    if(!reason&&bound){
+        bool finishing=false;
+        const auto fight=gc::paired_hit::FightOwner(body,&finishing);
+        if(gc::paired_hit::Paired(fight)&&fight!=(host?gc::paired_hit::Owner::Host:gc::paired_hit::Owner::Guest))
+            reason=finishing?"partner is finishing":finisher?"partner owns the fight":nullptr;
+        if(reason&&enemy.Matches(body))fight_shove::Ask(enemy.id,now);
     }
     if(!reason||!enemy.Matches(body))return false;
     if(traceGates)gateJournal.Note({scope,enemy.id,now,0,0,"native pair commit",reason,-1,int(host),name,1});
@@ -260,7 +268,7 @@ inline bool Selection(Id descriptor){
     if(!ExemptSelection(name)&&(finisher||r97_melee::PlayerMeleeName(name))&&
        victim_roots::SameHandle(actors[0],mem::Seat(0))&&guest_combat::paired_hit::OutsideGrab(body,guest_combat::activeHost.load()))return true;
     if(!finisher&&carry::RefuseOpening(actors,body,def,now))return true;
-    if((finisher||ShieldFinish(name)||r97_melee::PlayerMeleeName(name))&&RefuseLocal(actors,body,name,terminal,now))return true;
+    if((finisher||ShieldFinish(name)||r97_melee::PlayerMeleeName(name))&&RefuseLocal(actors,body,name,terminal,finisher,now))return true;
     if(!finisher)return false;
     const bool trace=traceGates.load(std::memory_order_relaxed);
     GateSample sample{state.activeScope.load(),0,now,0,0,"native finisher commit","scope or identity"};

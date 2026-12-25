@@ -138,11 +138,20 @@ inline Owner Registered(Id body,bool host,rows::Process* action=nullptr,bool* gr
 }
 struct Decision {
     Owner owner{},cause{};
-    bool outside{},grabbed{};
+    bool outside{},grabbed{},fight{};
     float Loss(float hp,float request)const{return outside?(std::min)(request,(std::max)(0.f,hp-1.f)):request;}
 };
 inline bool Enabled(){
     return engaged::enabled||finisher_presentation::ownsDeath||finisher_presentation::stageFirst;
+}
+// The player who opened the melee keeps it. A later swing also registers a pair
+// on the swinging player's own screen, so the live action alone cannot tell.
+inline Owner FightOwner(Id body,bool* finishing=nullptr){
+    const auto actor=Identify(body);
+    if(!actor.id||!actor.Matches(body))return {};
+    const auto fight=fight_owner::book.Find(enemies::scopeVersion.load(),activeHost.load(),actor.id,GetTickCount64());
+    if(finishing)*finishing=fight.finishing;
+    return fight.owner==fight_owner::Player::Host?Owner::Host:fight.owner==fight_owner::Player::Guest?Owner::Guest:Owner::Unknown;
 }
 inline Decision PairedFloor(Id body,Owner cause){
     const bool host=activeHost.load();
@@ -162,8 +171,15 @@ inline Decision PairedFloor(Id body,Owner cause){
             }
         }
     }
+    if(!grabbed)if(const auto fight=FightOwner(body);Paired(fight))return {fight,cause,fight!=cause,false,true};
     const bool outside=host&&Paired(owner)&&owner!=cause;
     return {owner,cause,outside,grabbed};
+}
+// The other player's grab or fight. Both PCs keep the last point for it.
+inline bool Protected(Id body,Owner cause){
+    if(!body)return false;
+    const auto d=PairedFloor(body,cause);
+    return (d.grabbed||d.fight)&&d.outside;
 }
 inline bool OutsideGrab(Id body,bool attackerHost){
     if(!body)return false;
@@ -182,6 +198,10 @@ inline bool OtherPlayer(Id body,native::Handle source,const char* path){
     const auto cause=host==(source==native::Seat(0))?Owner::Host:Owner::Guest;
     auto d=PairedFloor(body,cause);
     if(d.grabbed)return d.outside;
+    if(d.fight){
+        if(d.outside)Trace(Identify(body).id,d,path,"partner owns the fight");
+        return d.outside;
+    }
     if(!host&&activeGuest&&!native_join::practiceProfile){
         const auto actor=Identify(body);
         if(!actor.id||enemies::applyingHostHealth==actor.id)return false;

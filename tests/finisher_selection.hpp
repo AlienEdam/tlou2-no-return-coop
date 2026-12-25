@@ -91,7 +91,9 @@ inline void Physical(bool host){
     m::Move move{};move.spawner=spawn;move.hostId=move.guestId=id;move.name=parry;move.witnessedPair=true;
     for(bool end:{false,true}){
         move.ended=end;
+        standalone::fight_owner::localHost=!host; // tx is the partner's PC.
         move.episode=tx.Publish(c.scope,now-16,move);
+        standalone::fight_owner::localHost=host;
         Require(move.episode!=0,"publish signed parry or END");
         tx.Send(from,c.scope,now,sign,forward);rx.Send(to,c.scope,now,sign,ack);
         m::Move received{};
@@ -99,10 +101,15 @@ inline void Physical(bool host){
         rx.FinishPlayerStage(c.scope,received.serial);
         Require(SelectPair(handle,m::FreeSwingNeckSlice)!=end,"terminal checks consumed stage until END");
         if(!end){
-            c.Play(0,0);Require(!SelectPair(handle,kick),"live own pair survives crossed stage");
+            namespace fo=standalone::fight_owner;
+            c.Play(0,0);Require(SelectPair(handle,kick),"the partner opened first and keeps the finisher");
+            // The game records our own swing too. Ours began before the partner's.
+            fo::book.Stage(c.scope,t,host,1,false,false,now-200,now);
+            Require(!SelectPair(handle,kick),"live own pair survives crossed stage");
             c.s.NpcAction({});
         }
     }
+    standalone::fight_owner::book.Stage(~Id{},t,host,1,false,false,now,now);
     const auto humanTable=mem::game+0x2b9c020;
     const auto getter=humanTable+standalone::melee_getter::Slot;
     Require(VirtualAlloc(reinterpret_cast<void*>(getter&~Id{4095}),4096,MEM_COMMIT,PAGE_READWRITE)!=nullptr,"human melee getter");

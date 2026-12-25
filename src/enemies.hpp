@@ -24,6 +24,7 @@
 #include "fall_guard.hpp"
 #include "infected_motion_counts.hpp"
 #include "runner_trace.hpp"
+#include "fight_shove.hpp"
 #include "third_party/minhook/include/MinHook.h"
 #include <mutex>
 #include <iomanip>
@@ -2618,6 +2619,7 @@ inline std::string Status(){
         (prototype_decisions::tracePuppet.load()?",\"runnerPuppetRefusals\":"+prototype_decisions::runners.Json():"")+
         ",\"stagePriority\":"+stage_priority::decisions.Json()+
         ",\"engagedNoInterrupt\":"+engaged::counts.Json()+
+        ",\"fightShove\":{\"played\":"+number(fight_shove::played)+",\"refused\":"+number(fight_shove::refused)+"}"+
         (prototype_decisions::traceFlinch.load()?",\"flinchesByMode\":"+signed_stage::history.Flinches():"")+
         (search_capture::rescue?",\"rescueSearchTickets\":"+search_capture::Json():"");
     result+=

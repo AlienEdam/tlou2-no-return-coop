@@ -465,7 +465,7 @@ inline void HealthHookImplementation(void* component,float amount,std::uint8_t a
     if(activeGuest&&amount>0&&paired_hit::Enabled()){
         const auto saved=GetLastError();
         auto write=paired_hit::Contact(body,"guest struggle clamp");
-        if(write.body&&paired_hit::OutsideGrab(write.body,write.cause==paired_hit::Owner::Host))amount=write.Limit(amount);
+        if(write.body&&paired_hit::Protected(write.body,write.cause))amount=write.Limit(amount);
         SetLastError(saved);if(!amount)return HumanBlock(body,"guest struggle clamp");
     }
     if(amount>0.f&&ReplicaMarker::Owns(body)){
@@ -633,7 +633,7 @@ inline void SetHookImplementation(void* component,int amount,NativeZeroWriter* w
     if(!amount&&paired_hit::Enabled()&&!enemies::applyingHostHealth&&physicalBlow.Get()){
         melee_trace::ErrorState preserve;
         const auto contact=paired_hit::Contact(body,"paired grab setter");
-        if(contact.body&&paired_hit::OutsideGrab(contact.body,contact.cause==paired_hit::Owner::Host))
+        if(contact.body&&paired_hit::Protected(contact.body,contact.cause))
             return HumanBlock(body,"protected grab zero");
     }
     if(ReplicaMarker::Owns(body))return HumanBlock(body,"replica set");
