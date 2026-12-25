@@ -287,7 +287,7 @@ public:
             if(!release())return finish("release failed");
         }
         const float range=PartnerRange(human,seen2!=0);
-        if(d2>range){release();return finish("P2 distant");}
+        if(d2>range){if(DropDistant(human,now,s.preference.until))release();return finish("P2 distant");}
         const bool reach=nr_runner::FacingReach(nr_runner::Sub(players_[1],origin),yaw);
         const bool sighted=nr_runner::Runner(v.key.spawner)||family==2;
         const bool cone=sighted&&(reach||nr_runner::ViewCone(origin,players_[1],yaw));
@@ -311,8 +311,8 @@ public:
         if(human){
             std::int64_t tick{};
             const bool read=HeardPartner(binding.actor,npc,p1,p2,tick);
-            s.notice.Heard(read,tick,now,partner_fire::shotAt.load(std::memory_order_relaxed));
-            fire=s.notice.Now(now,partner_fire::hits.At(scope_,npc.id,npc.handle.generation),(independentlyAware&2)!=0);
+            s.notice.Heard(read,tick,now,partner_fire::shotAt.load(std::memory_order_relaxed),p2.handle.generation);
+            fire=s.notice.Now(now,partner_fire::hits.At(scope_,npc.id,npc.handle.generation,p2.handle.generation),(independentlyAware&2)!=0);
             reading.fire=partner_fire::Names[unsigned(fire)];
         }
         const bool sensed2=Perceived(seen2!=0,clear,loud_[1],(independentlyAware&2)!=0,d2);
@@ -330,7 +330,7 @@ public:
         if(!current())return finish("stale life");
         if(reach&&blocked){++closeOccluded;release();return finish("blocked");}
         if(close==CloseDecision::Release){release();return finish("leave close P2");}
-        if(close!=CloseDecision::PreferGuest&&nr_runner::ChooseOpponent(perceived1,perceived2,d1,d2,s.preference.component!=0,range)!=2){
+        if(close!=CloseDecision::PreferGuest&&nr_runner::ChooseOpponent(perceived1,perceived2,d1,d2,KeepsPartner(s.preference.component!=0,fired),range)!=2){
             if(now>=s.preference.until)release();
             return finish(perceived2?"distance margin":"P2 undetected");
         }

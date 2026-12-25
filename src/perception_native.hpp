@@ -111,6 +111,11 @@ inline bool Perceived(bool visible,bool clear,bool loud,bool aware,float distanc
 // such limit, so a human that sees P2 is judged at any range.
 inline constexpr float SenseRange=24.f;
 inline float PartnerRange(bool human,bool visible){return human&&visible?(std::numeric_limits<float>::max)():SenseRange;}
+// The allowance for a player already chosen keeps a human from switching back and
+// forth. Gunfire alone does not earn it, so a closer known P1 wins.
+inline bool KeepsPartner(bool preferred,bool gunfireOnly){return preferred&&!gunfireOnly;}
+// One missed look past 24 m must not drop P2 at once. The choice runs out by itself.
+inline bool DropDistant(bool human,Id now,Id until){return !human||now>=until;}
 inline unsigned IndependentAwareness(unsigned observed,unsigned relayedMask){return (observed&3u)&~relayedMask;}
 enum class CloseDecision : unsigned { Original, PreferGuest, Release };
 inline CloseDecision CloseTarget(bool owned,bool eligibleTarget,bool seen,bool clear,bool obstructed,bool facingReach,

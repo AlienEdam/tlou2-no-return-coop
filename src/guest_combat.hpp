@@ -1028,7 +1028,7 @@ inline void Script(void* context,std::uint64_t now,bool held) {
             if(result==hits::Result::Applied){
                 NoteDogShot(e,e.target.hostId,p.victim);
                 if(clicker_reaction::Bullet(e.cause))
-                    partner_fire::hits.Note(enemies::scopeVersion.load(),e.target.hostId,p.victim.generation,GetTickCount64());
+                    partner_fire::hits.Note(enemies::scopeVersion.load(),e.target.hostId,p.victim.generation,native::Seat(1).generation,GetTickCount64());
             }
             if(runner_trace::Runner(e.target.hostId)&&result!=hits::Result::Retry){
                 runner_trace::Push(runner_trace::Kind::NetworkHit,static_cast<unsigned>(result),

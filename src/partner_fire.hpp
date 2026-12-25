@@ -18,20 +18,21 @@ inline std::atomic<Id> hitsNoted{},heardNoted{};
 enum class Cause:unsigned {None,Hit,Heard};
 constexpr const char* Names[]{"none","hit","heard"};
 
-struct Hit {Id scope{},id{},at{};unsigned generation{};};
+struct Hit {Id scope{},id{},at{};unsigned generation{},shooter{};};
 // The script pass both writes and reads this list.
 class Hits {
     std::array<Hit,16> rows_{};
     unsigned next_{};
 public:
-    void Note(Id scope,Id id,unsigned generation,Id at){
-        if(!scope||!id||!generation||!at)return;
+    void Note(Id scope,Id id,unsigned generation,unsigned shooter,Id at){
+        if(!scope||!id||!generation||!shooter||!at)return;
         ++hitsNoted;
-        for(auto& r:rows_)if(r.scope==scope&&r.id==id&&r.generation==generation){r.at=at;return;}
-        rows_[next_++%rows_.size()]={scope,id,at,generation};
+        for(auto& r:rows_)if(r.scope==scope&&r.id==id&&r.generation==generation){r.at=at;r.shooter=shooter;return;}
+        rows_[next_++%rows_.size()]={scope,id,at,generation,shooter};
     }
-    Id At(Id scope,Id id,unsigned generation)const{
-        for(const auto& r:rows_)if(scope&&r.scope==scope&&r.id==id&&r.generation==generation)return r.at;
+    // A P2 that was replaced does not pass its hits on.
+    Id At(Id scope,Id id,unsigned generation,unsigned shooter)const{
+        for(const auto& r:rows_)if(scope&&r.scope==scope&&r.id==id&&r.generation==generation&&r.shooter==shooter)return r.at;
         return 0;
     }
 };
@@ -40,9 +41,11 @@ inline Hits hits;
 class Notice {
     std::int64_t tick_{};
     Id read_{},heard_{};
+    unsigned source_{};
 public:
     // A first read, or one after a gap, only sets the reference.
-    void Heard(bool valid,std::int64_t tick,Id now,Id shot){
+    void Heard(bool valid,std::int64_t tick,Id now,Id shot,unsigned source=1){
+        if(source!=source_){*this={};source_=source;}
         if(!valid)return;
         const bool fresh=read_&&now>=read_&&now-read_<=Stale;
         if(fresh&&tick>tick_&&shot&&shot<=now&&shot+Slack>=read_){heard_=now;++heardNoted;}
