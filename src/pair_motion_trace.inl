@@ -12,6 +12,8 @@ struct VisiblePose {
     std::optional<std::array<float,4>> rotation;
     const char* writer{};
     MotionPair pair{};
+    const char* owner{};
+    const char* signedBy{};
 };
 struct MotionLife {
     VisiblePose visible{};
@@ -47,6 +49,20 @@ struct MotionEvent {
         }else out<<"null";
         out<<",\"writer\":"<<std::quoted(p.writer?p.writer:"unobserved")<<",\"pair\":";Pair(out,p.pair);out<<'}';
     }
+    // One compact row for the whole-session file. New columns go at the end.
+    void WriteRow(std::ostream& out)const{
+        const auto name=[&](const char* s){out<<',';if(s)out<<std::quoted(s);else out<<"null";};
+        const auto point=[&](const Point* p){out<<',';if(p)WritePoint(out,*p);else out<<"null";};
+        out<<'['<<order<<','<<std::quoted(event)<<','<<frame<<','<<us<<','<<actor.segment<<','
+           <<actor.spawner<<','<<actor.occurrence<<','<<actor.hostId<<','<<actor.guestId<<','
+           <<actor.generation<<','<<action<<','<<move;
+        name(Kind(actor.kind));name(writer);name(site);out<<','<<caller;
+        point(from?&*from:nullptr);point(to?&*to:nullptr);
+        for(const auto* p:{&before,&after}){
+            point(p->frame?&p->position:nullptr);name(p->writer);name(p->owner);name(p->signedBy);
+        }
+        out<<','<<unsigned(prior.seat)<<','<<unsigned(next.seat)<<']';
+    }
     void Write(std::ostream& out)const{
         out<<"{\"order\":"<<order<<",\"event\":"<<std::quoted(event)<<",\"room\":[";
         WriteRoom(out,actor.room);
@@ -63,6 +79,11 @@ struct MotionEvent {
         out<<",\"visibleBefore\":";Pose(out,before);out<<",\"visibleAfter\":";Pose(out,after);out<<'}';
     }
 };
+inline void WriteMoves(std::ostream& out,Id batch,const std::vector<MotionEvent>& rows){
+    out<<"{\"batch\":"<<batch<<",\"pairMotion\":[";
+    for(std::size_t i=0;i<rows.size();++i){if(i)out<<',';rows[i].WriteRow(out);}
+    out<<"]}\n";
+}
 struct MotionTrace {
     using Queue=std::vector<MotionEvent>;
     static constexpr unsigned Limit=4096;
@@ -137,7 +158,7 @@ struct MotionTrace {
         const auto writer=matched?s.writer:"unobserved";
         Sample(rows,s,a,d.frame,d.us,d.motionPair,writer);
         if(!d.visible||!d.rig)return;
-        const VisiblePose shown{d.frame,d.us,*d.rig,d.rigRotation,writer,d.motionPair};
+        const VisiblePose shown{d.frame,d.us,*d.rig,d.rigRotation,writer,d.motionPair,d.hostRoot.owner,d.hostRoot.signedBy};
         if(s.visible.frame&&d.frame==s.visible.frame+1&&Distance(s.visible.position,*d.rig)>1.f){
             MotionEvent e{a,0,d.frame,d.us,"visible step over 1 m",writer};
             e.before=s.visible;e.after=shown;e.prior=s.visible.pair;e.next=d.motionPair;

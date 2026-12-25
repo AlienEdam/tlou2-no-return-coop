@@ -78,7 +78,7 @@ inline void Flush(const std::filesystem::path& folder){
     static std::filesystem::path path;
     auto& stats=result_trace::Stats(result_trace::Motion);
     static recent_file::Window window(recent_file::Motion,stats);
-    static recent_file::Events events;
+    static recent_file::Events events,moves;
     static File extension;
     static ContinuityFile history;
     static File playback;
@@ -109,7 +109,15 @@ inline void Flush(const std::filesystem::path& folder){
         for(const auto& r:data.commands.rows)
             if(r.stage==enemy_command_trace::Stage::SendFailed||r.stage==enemy_command_trace::Stage::Retired)
                 failures.rows.push_back(r);
-        if(data.boundaries.empty()&&data.pairMotion.empty()&&data.kills.Empty()&&failures.Empty()&&
+        // Paired kill rows can fill the events file within minutes. Movement
+        // rows have their own file and limit so they last the whole session.
+        if(!data.pairMotion.empty()){
+            std::ostringstream rows;rows.imbue(std::locale::classic());
+            WriteMoves(rows,batch,data.pairMotion);
+            auto extra=path;extra.replace_extension(L".moves.jsonl");
+            moves.Append(extra,rows.str(),recent_file::MotionMoves,stats,1);
+        }
+        if(data.boundaries.empty()&&data.kills.Empty()&&failures.Empty()&&
            data.humanTrace.losses.empty())return;
         std::ostringstream out;out.imbue(std::locale::classic());
         out<<"{\"batch\":"<<batch<<",\"rooms\":[";
@@ -118,13 +126,6 @@ inline void Flush(const std::filesystem::path& folder){
             if(comma)out<<',';comma=true;
             out<<'[';WriteRoom(out,e.room);
             out<<','<<e.opened<<','<<e.draws<<','<<e.drops<<','<<e.segment<<']';
-        }
-        out<<"],\"pairMotion\":[";comma=false;
-        for(const auto& e:data.pairMotion){
-            if(comma)out<<',';comma=true;
-            out<<'['<<e.order<<','<<std::quoted(e.event)<<','<<e.frame<<','<<e.us<<','<<e.actor.segment<<','
-               <<e.actor.spawner<<','<<e.actor.occurrence<<','<<e.actor.hostId<<','<<e.actor.guestId<<','
-               <<e.actor.generation<<','<<e.action<<','<<e.move<<']';
         }
         out<<']';failures.Write(out);
         if(!data.kills.Empty())data.kills.Write(out);

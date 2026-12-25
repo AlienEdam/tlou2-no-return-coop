@@ -10,7 +10,7 @@ namespace standalone::recent_file {
 using result_trace::Word;
 inline constexpr Word MiB=1024*1024;
 inline constexpr Word Motion=24*MiB,Combat=16*MiB,Camera=12*MiB,Traversal=32*MiB,Binding=16*MiB;
-inline constexpr Word CombatEvents=20*MiB,MotionEvents=4*MiB,BindingEvents=MiB,CameraEvents=8*MiB;
+inline constexpr Word CombatEvents=20*MiB,MotionEvents=4*MiB,MotionMoves=8*MiB,BindingEvents=MiB,CameraEvents=8*MiB;
 struct Handle {
     HANDLE file=INVALID_HANDLE_VALUE;
     void Close(){if(file!=INVALID_HANDLE_VALUE){CloseHandle(file);file=INVALID_HANDLE_VALUE;}}
@@ -135,7 +135,7 @@ struct Events {
         if(f.file==INVALID_HANDLE_VALUE||!f.Write(data)){
             stats.Error(GetLastError());sealed=true;stats.eventLoss+=units;return;
         }
-        size+=data.size();stats.eventBytes=size;
+        size+=data.size();stats.eventBytes+=data.size(); // files can share one counter
     }
 };
 }

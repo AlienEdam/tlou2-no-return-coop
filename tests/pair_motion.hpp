@@ -114,8 +114,35 @@ inline void Batches(bool emit=false){
         journal->SetRoom({});
     }
 }
+inline void Rows(){
+    m::MotionTrace trace;m::MotionLife s;m::MotionTrace::Queue rows;
+    const auto a=Actor(human_shared_tests::steps[1]);
+    auto first=Draw(a,100,1000,{1,2,3},freePair);first.hostRoot.owner="ordinary";
+    trace.Drawn(rows,s,a,first);
+    m::WriterCall w{a,1005,1006,101,101,44,"setter",false,{1,2,3},{4,2,3}};w.pairBefore=w.pairAfter=freePair;
+    trace.Written(rows,s,w,3);
+    auto second=Draw(a,101,1010,{4,2,3},freePair);second.hostRoot.owner="signed";second.hostRoot.signedBy="grab root";
+    trace.Drawn(rows,s,a,second);
+    const auto text=[](const m::MotionEvent& e){std::ostringstream out;e.WriteRow(out);return out.str();};
+    const m::MotionEvent *wrote{},*stepped{};
+    for(const auto& e:rows){
+        if(std::string_view(e.event)=="write over 1 m")wrote=&e;
+        if(std::string_view(e.event)=="visible step over 1 m")stepped=&e;
+    }
+    Check(wrote&&text(*wrote).find(",\"setter\",\"setter\",44,[1,2,3],[4,2,3],[1,2,3],")!=std::string::npos,
+          "a write row names its writer, site, caller and both positions");
+    Check(stepped&&text(*stepped).find("[1,2,3],\"unobserved\",\"ordinary\",null,[4,2,3],\"setter\",\"signed\",\"grab root\",")!=std::string::npos,
+          "a visible step row names the owner on both sides");
+    std::ostringstream file;m::WriteMoves(file,7,rows);
+    const auto line=file.str();
+    Check(line.starts_with("{\"batch\":7,\"pairMotion\":[[1,")&&line.find("],[2,")!=std::string::npos&&line.ends_with("]]}\n"),
+          "a movement batch is one complete line");
+    m::MotionEvent empty{};empty.event="hand-back";
+    Check(text(empty).find("null,null,0,null,null,null,null,null,null,null,null,null,null,0,0]")!=std::string::npos,
+          "missing names and positions stay empty");
+}
 inline void Run(){
-    Adjacent();Edges();Batches();
+    Adjacent();Edges();Batches();Rows();
     std::puts("PASS r798 both seats and both families, release and hand-back JSON across batch boundaries");
 }
 }
