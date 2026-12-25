@@ -713,6 +713,19 @@ inline void __fastcall SetHook(void* component,int amount){
 }
 inline std::uintptr_t __fastcall ThrowHook(std::uint64_t type,std::uintptr_t owner,const void* from,const void* to,const void* velocity,
         std::uint64_t ammo,std::uint64_t weapon,bool active,std::uint64_t options,std::uint64_t extra,bool a,bool b,bool c){
+    if(owner&&owner!=native::Player(0)&&owner!=native::Player(1)){
+        const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+        const auto projectile=originalThrow(type,owner,from,to,velocity,ammo,weapon,active,options,extra,a,b,c);
+        const auto left=GetLastError();
+        thrown_impact_trace::Event row{projectile?"thrown by another character":"thrown by another character, no projectile"};
+        row.item=weapon;row.clip=caller-native::game;row.serial=type;
+        native::Read(owner+0xc0,row.owner);
+        thrown_impact_trace::Projectile(row,projectile);
+        thrown_impact_trace::Note(row,true);
+        // A reused projectile must not keep a player's old claim.
+        if(projectile)copies.ForgetProjectile(Scope(enemies::CurrentLink()),projectile);
+        SetLastError(left);return projectile;
+    }
     if(type!=Throwable||(!player_shots::IsThrownItem(weapon)&&!ImpactItem(weapon)))
         return originalThrow(type,owner,from,to,velocity,ammo,weapon,active,options,extra,a,b,c);
     const auto incoming=GetLastError();

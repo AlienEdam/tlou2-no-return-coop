@@ -152,7 +152,18 @@ inline Ptr __fastcall HandHook(const Pose* pose,Ptr gun,float scale,bool flag){
         hand->evidenceBody=body;
         return body;
     }
-    if(!hand||!hand->capture||gun!=hand->gun||caller!=image+0xd21b59)return originalHand(pose,gun,scale,flag);
+    // Enemies release held items through other callers of this factory. Recorded
+    // only: it shows what a shared enemy throw has to carry.
+    if(caller!=image+0xd21b59){
+        const auto body=originalHand(pose,gun,scale,flag);
+        const auto left=GetLastError();
+        thrown_impact_trace::Event row{body?"other hand release":"other hand release without a projectile"};
+        mem::Read(gun+0x840,row.item);row.clip=caller-image;
+        thrown_impact_trace::Projectile(row,body);
+        thrown_impact_trace::Note(row,true);
+        SetLastError(left);return body;
+    }
+    if(!hand||!hand->capture||gun!=hand->gun)return originalHand(pose,gun,scale,flag);
     const auto saved=GetLastError();auto outgoing=saved;
     const auto result=AllocateHand(*hand,GetTickCount64(),[&]{
         SetLastError(saved);const auto body=originalHand(pose,gun,scale,flag);outgoing=GetLastError();return body;

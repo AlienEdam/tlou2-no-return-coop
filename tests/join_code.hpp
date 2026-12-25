@@ -224,6 +224,21 @@ inline void CopyDialog() {
                     clipboard.value == Wide(text), "Ctrl+C copies the selected fallback code");
         }
     }
+    {
+        r258_join_editor_tests::Field field;
+        const std::string first(34, 'A'), longer(44, 'B');
+        const auto select = [&](editor::Cursor range) { return field.Select(range); };
+        Require(SetWindowTextW(field.window, Wide(first).c_str()) != FALSE, "show the first code");
+        editor::CopyCodeField manual{first, false};
+        manual.Shown(select);
+        manual.FocusForManualCopy([] { return true; }, select);
+        Require(field.Cursor() == editor::Cursor::To(0, 34), "the first code is selected for manual copying");
+        Require(SetWindowTextW(field.window, Wide(longer).c_str()) != FALSE && field.Select(editor::Cursor::To(0, 34)),
+                "the longer code keeps the old range, as the game does");
+        editor::CopyCodeField{longer, true}.Shown(select);
+        const auto after = field.Cursor();
+        Require(after.first == after.last, "a copied longer code drops the old highlight");
+    }
     editor::CopyCodeField empty{{}, false};
     Require(empty.DisplayOnly(), "an empty copy dialog keeps OK focused");
     bool triedFocus = false;

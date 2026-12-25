@@ -44,7 +44,14 @@ inline void R15AudioUnits(){
     p.event={w::Kind::Spatial,2,0x7fffffffffffffffULL};Check(!w::Valid(p),"a nonexistent sound bank is refused");
     p.event={w::Kind::Effort,1,0x98ab893f97c01f0eULL};
     Check(w::Valid(p)&&w::Decode(w::Encode(p),decoded)&&decoded.event.mode==1,"r97's real ordinary-swing voice keeps its request mode");
-    p.event.cue=Cue("vox-eff-gen-fight-take-med");Check(!w::Valid(p),"a victim pain cue cannot pass as player exertion");
+    p.event.cue=Cue("vox-eff-gen-fight-take-med");
+    Check(w::Valid(p)&&w::Decode(w::Encode(p),decoded)&&decoded.event.cue==p.event.cue,"a hit player's hurt voice reaches the other PC");
+    p.event.cue=Cue("vox-eff-inf-hit-melee");Check(!w::Valid(p),"an infected voice cannot pass as a player's");
+    {
+        w::PainGate gate;unsigned sent{};
+        for(unsigned at=1000;at<1200;at+=16)sent+=gate.Pass(1,at);
+        Check(sent==1&&!gate.Pass(2,1050)&&gate.Pass(2,1300)&&gate.Pass(1,1500),"repeated frames of one hurt voice are sent once");
+    }
     p.event={w::Kind::Impact,0,nr_contact_audio::Blade,0,77,2,{1.f,2.f,3.f}};
     Check(w::Valid(p)&&w::Decode(w::Encode(p),decoded)&&decoded.event.point==p.event.point&&decoded.event.ordinal==2,
           "confirmed melee follows the matched occurrence and its measured contact position");

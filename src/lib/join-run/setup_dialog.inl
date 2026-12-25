@@ -117,6 +117,7 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
         clipboard.unchangedSince=prompt.hostClipboardSequence;
         const bool copied=copy&&directCopy.Show(code,clipboard);
         prompt.copyCode.emplace(code,copied);
+        prompt.copyCode->Shown([&](address_editor::Cursor c){native_address::NativeField{field}.Select(c);});
         join_observation::Context(dialogTicket,invite.tag);
         join_observation::Note(join_observation::Menu,copied?"copied":"displayed",0,0,unsigned(code.size()));
         join_observation::Endpoints(invite);

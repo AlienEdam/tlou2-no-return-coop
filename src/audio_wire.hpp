@@ -30,6 +30,14 @@ using Data=std::array<std::uint8_t,Payload>;
 inline bool Measured(float before,float after){
     return std::isfinite(before)&&std::isfinite(after)&&before>0&&after>=0&&after<before;
 }
+// Stock can submit one hurt voice on several frames.
+struct PainGate {
+    Id cue{},at{};
+    bool Pass(Id next,Id now){
+        if(at&&now>=at&&now-at<(next==cue?400u:120u))return false;
+        cue=next;at=now;return true;
+    }
+};
 inline bool Bounded(const std::array<float,3>& point){
     return std::all_of(point.begin(),point.end(),[](float value){return std::isfinite(value)&&std::fabs(value)<=100000.f;});
 }
@@ -47,7 +55,7 @@ inline bool Valid(const Packet& p){
     if(e.spawner||e.ordinal||e.point!=std::array<float,3>{})return false;
     if(e.kind==Kind::Spatial)return ((e.mode==2&&!e.joint)||(e.mode==3&&e.joint))&&Generic(e.cue);
     const auto* voice=nr_feedback::VoiceCue(e.cue);
-    return e.kind==Kind::Effort&&voice&&!voice->pain&&!e.joint&&e.mode<=2;
+    return e.kind==Kind::Effort&&voice&&!e.joint&&e.mode<=2; // The sender's own body: exertion or pain.
 }
 inline bool Marker(Span b){return b.size()>=4&&b[0]=='N'&&b[1]=='S'&&b[2]=='A'&&b[3]=='1';}
 inline Data Encode(const Packet& p){

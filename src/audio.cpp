@@ -167,6 +167,7 @@ std::array<Seen,128> heard{};
 std::array<Debit,24> debits{};
 Effort effort{};
 r20_melee_audio::PairedEffort pairedEffort{};
+wire::PainGate painGate{};
 Window window{};
 Id lastSerial{},incomingToken{};
 unsigned heardCursor{};
@@ -210,7 +211,7 @@ void ClearBodyEvents(){
     groundLog::journal.Unbind();
     for(const auto& q:incoming)if(q.version)if(auto* layer=LayerFor(q.e.kind))++layer->retired;
     voiceHistory.Clear();
-    outgoing={};incoming={};hubIncoming=0;peerGroundMaterial=false;lastMaterialOffer=0;peerGait={};gaitSentAt=gaitMovingAt=0;sentRest=false;heard={};debits={};effort={};pairedEffort={};++session.version;
+    outgoing={};incoming={};hubIncoming=0;peerGroundMaterial=false;lastMaterialOffer=0;peerGait={};gaitSentAt=gaitMovingAt=0;sentRest=false;heard={};debits={};effort={};pairedEffort={};painGate={};++session.version;
 }
 void ObserveAudio(const char* stage,const Event& e,Id serial,Id now,Id reason,Body who,Id token,Id extra);
 bool Queue(const Event& e,Id when){
@@ -330,12 +331,15 @@ bool __fastcall VoiceHook(void* component,const void* request){
     const auto* effortCue=nr_feedback::VoiceCue(cue);
     const bool exertion=effortCue&&!effortCue->pain;
     if(!exertion&&cue!=voice_rows::InfectedReaction&&!nr_feedback::EnemyPainCue(cue)){SetLastError(err);return voice(component,request);}
+    const bool pain=effortCue&&effortCue->pain;
     const auto who=Handle(c+0x50);
     const auto s=Snapshot();const auto now=GetTickCount64();
     if(!who||!s.Ready(now)){SetLastError(err);return voice(component,request);}
     const bool mine=who==s.mine,peer=who==s.peer;
-    Event e{exertion?Kind::Effort:Kind::EnemyVoice,(std::min)(mode,std::uint8_t{2}),cue};
-    const bool observe=(peer&&exertion)||(!mine&&!peer&&!exertion);
+    // A player's own hurt voice travels with exertion. Only enemies use EnemyVoice.
+    const bool hurt=pain&&(mine||peer);
+    Event e{exertion||hurt?Kind::Effort:Kind::EnemyVoice,(std::min)(mode,std::uint8_t{2}),cue};
+    const bool observe=(peer&&(exertion||hurt))||(!mine&&!peer&&!exertion);
     Id ticket{};
     if(observe){
         std::lock_guard guard(mutex);
@@ -354,6 +358,8 @@ bool __fastcall VoiceHook(void* component,const void* request){
         std::lock_guard guard(mutex);
         if(SameLive(s,now)){
             if(mine&&exertion)NativeEffort(cue,e.mode,accepted,now);
+            // Stock's ordinary return is false even when the voice is queued.
+            else if(mine&&hurt){if(painGate.Pass(cue,now)&&Queue({Kind::Effort,e.mode,cue},now)){Source(Kind::Effort,cue,true);++counts.efforts;}}
             else if(ticket){
                 // Stock normally uses -1. A depth increase may precede its start.
                 // An unconfirmed native request can still be covered by a later start.

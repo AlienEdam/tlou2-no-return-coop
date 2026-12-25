@@ -53,6 +53,11 @@ public:
     CopyCodeField(std::string_view code,bool copied)
         : manualLength(copied ? 0 : static_cast<int>(code.size())) {}
     bool DisplayOnly() const { return manualLength==0; }
+    // Manual copying selects the code shown then. That range must not stay
+    // highlighted once a longer code replaces it and copies itself.
+    template<class Select> void Shown(Select select)const{
+        if(DisplayOnly())select(Cursor{});
+    }
     template<class Focus,class Select> void FocusForManualCopy(Focus focus,Select select) {
         if(!DisplayOnly()&&!selected&&focus())selected=select(Cursor::To(0,manualLength));
     }

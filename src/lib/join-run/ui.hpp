@@ -354,6 +354,8 @@ inline void CopyHostCode(){
     if(!native_address::ReadText(prompt.field.Get(),text)||displayedCode!=text.data())return;
     const bool copied=directCopy.Press(text.data(),native_address::Clipboard{native_address::GameWindow()});
     prompt.copyCode.emplace(displayedCode,copied);
+    if(const auto field=prompt.field.Get())
+        prompt.copyCode->Shown([&](address_editor::Cursor c){native_address::NativeField{field}.Select(c);});
     nextDialogRefresh=0;
     join_observation::Context(dialogTicket,tag);
     join_observation::Note(join_observation::Menu,copied?"copied":"displayed",0,0,unsigned(displayedCode.size()));
@@ -509,6 +511,7 @@ inline void RefreshDirect(native_address::Prompt& prompt,std::uintptr_t field) {
             displayedCode=code;
             const bool copied=directCopy.Show(code,native_address::Clipboard{native_address::GameWindow()});
             prompt.copyCode.emplace(code,copied);
+            prompt.copyCode->Shown([&](address_editor::Cursor c){native_address::NativeField{field}.Select(c);});
         }
     }
     if(phase==lobby::Phase::Publishing)body+="Creating a short invite...";
