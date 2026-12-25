@@ -1888,7 +1888,6 @@ DWORD WINAPI RunWorker(void* module) {
         partner_input::Writer incidentWriter;
         nj::ui::reportLabel=&reports::Label;
         nj::ui::reportDispatch=&reports::Dispatch;
-        guest_combat::RecheckHealthWriters(gameBase);
         if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){
             MH_DisableHook(MH_ALL_HOOKS);
             if(pin_audit::worker.racedAt){
@@ -1899,6 +1898,7 @@ DWORD WINAPI RunWorker(void* module) {
         }
         pin_audit::EndChecks();
         pin_audit::worker.Enabled(GetTickCount64());
+        guest_combat::WatchHealthWriters(gameBase);
         PublishMeleeTraceEnabled();
         nj::shared.menuHooks=true;nj::shared.prepared=true;nj::shared.ready=true;callbacksReady=true;
         reportLifetime.Start(folder,launch.birth,failed_board::returnSupported);

@@ -205,18 +205,6 @@ struct Audit {
         return CheckSample(rec,early,block->code) &&
                (ReadLive(base+pin.rva,live.data(),live.size()) ? CheckSample(rec,live,block->code) : Refuse(pin,0));
     }
-    // Same samples as Match and Guard, without a verdict on startup.
-    bool Untouched(Pin pin) {
-        const auto block = Find(pin.rva,pin.size);
-        if (!block || !block->code || !pin.size) return false;
-        if (Hash(Bytes(block->bytes).subspan(pin.rva-block->rva,pin.size)) != pin.expected) return false;
-        Buffer live(pin.size);
-        if (!ReadLive(base+pin.rva,live.data(),live.size()) || Hash(live) != pin.expected) return false;
-        for (const auto& [at,size] : own) if (Overlap(at,size,pin.rva,pin.size)) return false;
-        for (const auto& [key,rec] : pins)
-            if (rec.foreign && Overlap(pin.rva,pin.size,rec.pin.rva,rec.pin.size)) return false;
-        return true;
-    }
     bool WriteFailure(std::uintptr_t rva, std::size_t size) {
         Pin pin{"hook write span", rva, size, 0};
         const auto disk = Disk(rva,size);
@@ -319,16 +307,12 @@ inline void BeginChecks() {
     pin_match::startup = [](std::uintptr_t base, Pin pin) {
         return base == worker.base && worker.Match(pin);
     };
-    pin_match::optional = [](std::uintptr_t base, Pin pin) {
-        return base == worker.base && worker.Untouched(pin);
-    };
     MH_SetPatchGuard([](LPVOID at,SIZE_T n)->BOOL {return worker.Guard(reinterpret_cast<std::uintptr_t>(at),n);},
         [](LPVOID at,const BYTE* bytes,SIZE_T n){worker.Observe(reinterpret_cast<std::uintptr_t>(at),bytes,n);});
 }
 inline void EndChecks() {
     if (pin_match::startup) MH_SetPatchGuard(nullptr,nullptr);
     pin_match::startup = nullptr;
-    pin_match::optional = nullptr;
 }
 struct StartupResources {
     ~StartupResources() { EndChecks(); worker.CloseDisk(); worker.blocks.clear(); }

@@ -777,39 +777,41 @@ template<unsigned M> inline std::uintptr_t __fastcall WriterHook(void* component
     }
     SetLastError(left);return result;
 }
+// Exactly the retail bytes and table slots, or nothing.
 inline bool HealthWritersUntouched(std::uintptr_t base){
     namespace hw=health_writes;
-    for(unsigned i=0;i<hw::MethodCount;++i){
-        const auto& e=hw::Entries[i];
-        if(!pin_match::Untouched(base,{hw::Names[i],e.rva,e.bytes,e.hash}))return false;
-    }
-    return true;
-}
-inline void DropHealthWriters(std::uintptr_t base,unsigned count){
-    health_writes::journal.hooked=false;
-    while(count){--count;MH_RemoveHook(reinterpret_cast<void*>(base+health_writes::Entries[count].rva));stockWriters[count]=nullptr;}
-}
-// A recorder never stops the mod from starting. A mismatch leaves it off.
-inline void WatchHealthWriters(std::uintptr_t base){
-    namespace hw=health_writes;
-    const bool slots=tw_player_locator::MatchImagePointers(base,[base](std::uintptr_t code){
+    for(const auto& e:hw::Entries)if(!pin_match::Strict(base+e.rva,e.bytes,e.hash))return false;
+    return tw_player_locator::MatchImagePointers(base,[base](std::uintptr_t code){
         for(const auto& e:hw::Entries){
             std::uintptr_t method{};
             if(!native::Read(base+HealthVtable+e.slot,method)||method!=code+e.rva)return false;
         }
         return true;
     });
-    if(!slots||!HealthWritersUntouched(base))return;
-    const std::array<HealthWriter,hw::MethodCount> hooks{&WriterHook<0>,&WriterHook<1>,&WriterHook<2>,&WriterHook<3>};
-    for(unsigned i=0;i<hw::MethodCount;++i)
-        if(MH_CreateHook(reinterpret_cast<void*>(base+hw::Entries[i].rva),reinterpret_cast<void*>(hooks[i]),
-                         reinterpret_cast<void**>(&stockWriters[i]))!=MH_OK){DropHealthWriters(base,i);return;}
-    hw::journal.hooked=true;
 }
-// Startup takes a while. Called right before the hooks go live, so another mod
-// that arrived since then costs only this recorder.
-inline void RecheckHealthWriters(std::uintptr_t base){
-    if(health_writes::journal.hooked&&!HealthWritersUntouched(base))DropHealthWriters(base,health_writes::MethodCount);
+// Called once, after co-op's own hooks are live and its startup checks are
+// closed, so nothing here can decide whether co-op starts. MinHook compares
+// each entry again with the other threads stopped before it writes.
+inline bool WatchHealthWriters(std::uintptr_t base){
+    namespace hw=health_writes;
+    if(hw::journal.hooked||!HealthWritersUntouched(base))return false;
+    const std::array<HealthWriter,hw::MethodCount> hooks{&WriterHook<0>,&WriterHook<1>,&WriterHook<2>,&WriterHook<3>};
+    const auto at=[base](unsigned i){return reinterpret_cast<void*>(base+hw::Entries[i].rva);};
+    unsigned made{};
+    while(made<hw::MethodCount&&MH_CreateHook(at(made),reinterpret_cast<void*>(hooks[made]),reinterpret_cast<void**>(&stockWriters[made]))==MH_OK)++made;
+    // The copies MinHook made must come from retail bytes too.
+    if(made<hw::MethodCount||!HealthWritersUntouched(base)){
+        while(made){--made;MH_RemoveHook(at(made));stockWriters[made]=nullptr;}
+        return false;
+    }
+    bool live=true;
+    for(unsigned i=0;i<hw::MethodCount;++i)live=live&&MH_QueueEnableHook(at(i))==MH_OK;
+    if(!live||MH_ApplyQueued()!=MH_OK){
+        // A game thread may already be inside one. Switch off, never unload.
+        for(unsigned i=0;i<hw::MethodCount;++i){MH_QueueDisableHook(at(i));MH_DisableHook(at(i));}
+        return false;
+    }
+    hw::journal.hooked=true;return true;
 }
 inline bool HealthMethodsMatch(std::uintptr_t base){
     return tw_player_locator::MatchImagePointers(base,[base](std::uintptr_t code){
@@ -858,7 +860,6 @@ inline bool Install(std::uintptr_t base) {
     if(!HealthMethodsMatch(base)||!player_throw_impact::Verify(base)||!player_throw_native::Install(base))return false;
     if(MH_CreateHook(reinterpret_cast<void*>(base+player_throw_impact::Target),reinterpret_cast<void*>(&player_throw_impact::Hook),
                      reinterpret_cast<void**>(&player_throw_impact::stock))!=MH_OK)return false;
-    WatchHealthWriters(base);
     return MH_CreateHook(reinterpret_cast<void*>(base+retail::enemyDamageDispatch),reinterpret_cast<void*>(&DispatchHook),
         reinterpret_cast<void**>(&original))==MH_OK&&
         MH_CreateHook(reinterpret_cast<void*>(base+retail::submitDamageEvent),reinterpret_cast<void*>(&FlameSubmitHook),reinterpret_cast<void**>(&originalEventSubmit))==MH_OK&&

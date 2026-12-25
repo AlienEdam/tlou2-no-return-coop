@@ -72,14 +72,6 @@ inline bool Controls(std::uintptr_t base,const wchar_t* file) {
         !Put(base,relative) || reverse.Match(pin) || !Put(base,original)) return false;
     // A byte altered between snapshot and staging must also veto the exact write.
     if (!Put(base,relative) || reverse.Guard(at,5) || !Put(base,original)) return false;
-    // An optional recorder steps aside for another mod and never blocks startup.
-    audit::Audit optional;
-    if (!optional.Snapshot(base) || !optional.OpenDisk(file) || !optional.Untouched(pin) ||
-        !Put(base,relative) || optional.Untouched(pin) || !Put(base,original) || !optional.Untouched(pin)) return false;
-    if (!Put(base,relative)) return false;
-    audit::Audit late;
-    if (!late.Snapshot(base) || !late.OpenDisk(file) || late.Untouched(pin) || !Put(base,original) || late.Untouched(pin)) return false;
-    if (optional.failure.name || late.failure.name || !optional.pins.empty() || !optional.Ready() || !late.Ready()) return false;
     std::puts("PASS r272 retail pin mismatches require stock disk bytes, a supported entry jump and an unowned range");
     return true;
 }
