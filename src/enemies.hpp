@@ -211,10 +211,11 @@ inline wave_roster::Proof RosterResidency(Game& game,std::size_t type,std::uint6
     return game.Faulted()?wave_roster::Proof::Unchecked:proof;
 }
 inline void PlaceNewWave(Game&,const encounter_join::EnemyBook::SpawnReservation&,std::uint64_t);
+inline void PlaceLateHuman(Game&,const encounter_join::EnemyBook::SpawnReservation&,std::uint64_t);
 inline void CancelReleasedMotion(std::uintptr_t body);
 inline void PlaceSignedBirth(Game&,wave_spawns::Scope,const wave_spawns::Birth&,wave_spawns::LocalBody,std::uint64_t);
 inline std::atomic<std::uint64_t> signedBirthReadbacks{},signedBirthCorrections{},ordinaryGapRecoveries{};
-inline std::atomic<std::uint64_t> initialRoots{},hostLocators{},commandRoots{},drawTimedRoots{},projectionReads{};
+inline std::atomic<std::uint64_t> lateHumanRoots{},initialRoots{},hostLocators{},commandRoots{},drawTimedRoots{},projectionReads{};
 inline std::atomic<std::uint64_t> hostRootSequence{};
 inline nr_enemy::View FindLocal(std::uint64_t id){return book.Local(id);}
 inline nr_enemy::View FindActor(const guest_combat::Actor& actor){
@@ -524,7 +525,7 @@ inline std::uint64_t* SpawnImpl(std::uint64_t* out,std::uint64_t count,const std
                bossCensus.Accepts(version,enemy_animation::Family(process)))
                 bossCensus.Offer(version,{id,identity.handle.slot,identity.handle.generation},true,game.Tick());
             if(ordered&&scope.host)hostSlot=PublishWaveBirth(request.key,WaveScope(scope),initial[1],id,process,placement);
-            if(wave&&!scope.host){r15_context::Scope nativeWork;if(nativeWork)PlaceNewWave(game,request.key,id);}
+            if(!scope.host){r15_context::Scope nativeWork;if(nativeWork){if(wave)PlaceNewWave(game,request.key,id);else PlaceLateHuman(game,request.key,id);}}
         }
         if(reserve&&!wave)boss_infected::reservations.Set(version,id,recordedId?
             boss_infected::Registration::Recorded:boss_infected::Registration::Refused);
@@ -871,6 +872,34 @@ inline void PlaceNewWave(Game& game,const encounter_join::EnemyBook::SpawnReserv
     }
 }
 inline bool IndependentRootSpace(std::uintptr_t actor);
+// The ordinary stream starts only after both PCs exchange IDs, several draws later.
+// The host's position is already here by name. Use it before the first draw, so the
+// copy does not appear at its old spawn point and then jump.
+inline void PlaceLateHuman(Game& game,const encounter_join::EnemyBook::SpawnReservation& key,std::uint64_t id){
+    if(!enemy_animation::nativeCommands||native_join::practiceProfile||!id||boss_infected::Known(id)||
+       boss_schedule::ScriptPlacement(id)||!worldActive||!native_join::shared.actorAllowed)return;
+    const auto now=game.Tick(),version=scopeVersion.load();
+    const auto link=channel.Context(now);
+    if(link.host||!link.Fresh(now)||key.run!=link.run||key.encounter!=link.encounter)return;
+    const auto actor=game.WaveActor(id);
+    const auto identity=guest_combat::Identify(actor);
+    const auto sample=channel.IncomingFor(key.spawner,key.occurrence);
+    RootPose actual{};
+    if(!sample||identity.id!=id||!identity.Matches(actor)||enemy_animation::Family(actor)!=2||
+       !enemy_animation::ReadRoot(actor,actual)||
+       !nr_enemy::LateSpawn(*sample,link,now,{actual.position[0],actual.position[1],actual.position[2]})||
+       !IndependentRootSpace(actor)||
+       enemy_death::retail::ReadBound(base,actor,id,identity.handle.generation)!=enemy_death::Life::Alive)return;
+    RootPose target=actual;const auto before=ordinary_transition::Position(actual.position);
+    target.position={sample->pose.position[0],sample->pose.position[1],sample->pose.position[2],1};
+    target.rotation=sample->pose.rotation;
+    if(!nr_enemy::pose::Finite(target)||version!=scopeVersion.load()||!book.SpawnRecorded(key,id)||
+       !SetRoot(actor,identity.handle,target)||!enemy_animation::ReadRoot(actor,actual)||!RootMatches(actual,target))return;
+    ++initialRoots;++lateHumanRoots;
+    enemy_motion::journal.Relocated({enemy_motion::GuestActor(key.spawner,key.occurrence,sample->sourceId,id,identity.handle.generation,enemy_motion::Human),
+        WaveFrame(),enemy_motion::Micros(tw_movement::NowMs()),"late spawn","birth placement",before,
+        ordinary_transition::Position(actual.position),ordinary_transition::Position(target.position)});
+}
 using HumanStance=nr_enemy::HumanStance;
 inline HumanStance HumanStanceAt(unsigned slot,std::uintptr_t actor,std::uint64_t scope,std::uint64_t id,
                                 unsigned generation,std::uint64_t now,bool leasedFollower=false);
@@ -2641,7 +2670,7 @@ inline std::string Status(){
         ",\"commandPendingHighWater\":"+number(command_delivery::highWater)+
         ",\"commandPacketsAccepted\":"+number(command_wire::received)+",\"commandPacketsStored\":"+std::to_string(r97_commands::StoredLists())+",\"commandPacketsRefused\":"+number(command_wire::refused)+
         ",\"signedBirthReadbacks\":"+number(signedBirthReadbacks)+",\"signedBirthCorrections\":"+number(signedBirthCorrections)+
-        ",\"ordinaryGapRecoveries\":"+number(ordinaryGapRecoveries)+",\"ordinaryRecoveries\":"+ordinary_transition::journal.RecoveriesJson()+",\"initialHostRootPlacements\":"+number(initialRoots)+",\"initialStockLocators\":"+number(hostLocators);
+        ",\"ordinaryGapRecoveries\":"+number(ordinaryGapRecoveries)+",\"ordinaryRecoveries\":"+ordinary_transition::journal.RecoveriesJson()+",\"lateHumanPlacements\":"+number(lateHumanRoots)+",\"initialHostRootPlacements\":"+number(initialRoots)+",\"initialStockLocators\":"+number(hostLocators);
     result+=
         ",\"rootsAtNativeDrawTime\":"+number(drawTimedRoots)+",\"r97TimelineRootDraws\":"+number(commandRoots)+",\"hostRenderRootCaptures\":"+number(projectionReads)+",\"parkedPendingHost\":"+number(parked)+",\"hostSamples\":"+number(channel.captures)+",\"motionPacketsSent\":"+number(channel.sent)+
         ",\"motionPacketsReceived\":"+number(channel.received)+",\"rootApplications\":"+number(rootsApplied)+",\"rootRefusals\":"+number(rootRefused)+

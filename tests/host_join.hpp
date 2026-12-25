@@ -316,7 +316,22 @@ inline void Messages(){
     pair.host.Stop(Failure::Disconnected);pair.guest.Stop(Failure::Disconnected);
     std::cout<<"PASS r674 signed setup, all 12 matching picks, replay, second guest, cancellation, disconnect and rules handoff\n";
 }
+inline void LateSpawns(){
+    // Numbers from a recorded session: the host's copy had moved 18 m before the guest made its own.
+    nr_enemy::Link link{};link.hostBoot=1;link.joinBoot=2;link.run=3;link.encounter=4;
+    nr_enemy::Sample s{};s.hostBoot=1;s.joinBoot=2;s.run=3;s.encounter=4;s.poseReady=true;s.received=1000;s.age=20;
+    s.pose.position={15.7562122f,4.91124105f,54.408699f};s.pose.rotation={0,0,0,1};
+    const std::array<float,3> spawn{32.5014191f,4.52456903f,61.6733894f};
+    Check(nr_enemy::LateSpawn(s,link,1010,spawn),"a late copy starts where its original stands");
+    Check(!nr_enemy::LateSpawn(s,link,1010,{15.8f,4.9f,54.5f}),"a copy already in place is left alone");
+    Check(!nr_enemy::LateSpawn(s,link,1000+nr_enemy::SampleFreshMs,spawn),"an old position is not used");
+    auto other=s;other.encounter=5;Check(!nr_enemy::LateSpawn(other,link,1010,spawn),"another encounter's position is not used");
+    other=s;other.humanStance=nr_enemy::HumanStance::Protected;Check(!nr_enemy::LateSpawn(other,link,1010,spawn),"a host body in an action keeps the ordinary start");
+    other=s;other.poseReady=false;Check(!nr_enemy::LateSpawn(other,link,1010,spawn),"no position, no change");
+    std::puts("PASS r821 late human copies start at the host position");
+}
 inline void Run(){
+    LateSpawns();
     const bool previous=v::enabled;v::enabled=true;
     Routes();Codes();State();Targets();OutsidePath();Refusals();Messages();
     namespace q=standalone::status_quit;

@@ -97,6 +97,12 @@ inline unsigned MotionFor(float speed,float gap){return speed>SprintSpeed||gap>S
 // Aim a quarter second ahead of a moving enemy, level, so the copy does not trail it.
 inline std::array<float,3> Lead(const Sample& s){auto p=s.pose.position;if(GroundSpeed(s)>1.f){p[0]+=s.velocity[0]*LeadSeconds;p[2]+=s.velocity[2]*LeadSeconds;}return p;}
 inline bool Fresh(const Sample& s,Clock now){return s.received&&now>=s.received&&s.age<=SampleFreshMs&&now-s.received<=SampleFreshMs-s.age;}
+// A copy created after its host original already moved. Its spawn point is out of date.
+inline constexpr float LateSpawnMetres=1.f;
+inline bool LateSpawn(const Sample& s,const Link& l,Clock now,const std::array<float,3>& at){
+    return Fits(s,l)&&s.poseReady&&!s.attack.episode&&s.humanStance!=HumanStance::Protected&&Fresh(s,now)&&Valid(s.pose)&&
+        Distance2(s.pose.position,at)>LateSpawnMetres*LateSpawnMetres;
+}
 inline float Distance2(const Pose& a,const Pose& b){float n{};for(unsigned i=0;i<3;++i){float d=a.position[i]-b.position[i];n+=d*d;}return n;}
 // P1 owns the enemy and signs a contact with P2's replica. P2 adjudicates the
 // proposed injury against its physical player, the local attacker and the contact time.
