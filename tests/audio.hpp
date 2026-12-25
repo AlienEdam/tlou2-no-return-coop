@@ -50,8 +50,8 @@ inline void R15AudioUnits(){
     p.event.cue=Cue("vox-eff-inf-hit-melee");Check(!w::Valid(p),"an infected voice cannot pass as a player's");
     {
         w::PainGate gate;unsigned sent{};
-        for(unsigned at=1000;at<1200;at+=16)sent+=gate.Pass(1,at);
-        Check(sent==1&&gate.Pass(2,1190)&&gate.Pass(1,1300)&&gate.Pass(1,1620),"repeated frames of one hurt voice are sent once and each later hit again");
+        for(unsigned at:{1000u,1000u,1008u,1020u})sent+=gate.Pass(1,at);
+        Check(sent==1&&gate.Pass(2,1020)&&gate.Pass(1,1064)&&gate.Pass(1,1288)&&gate.Pass(1,1620),"repeated frames of one hurt voice are sent once and each later hit again");
         {
             // Hits 320 ms apart. The first plays from its packet, stock starts the second itself.
             namespace cv=standalone::r15_audio::combat_voice;

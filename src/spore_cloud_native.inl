@@ -90,7 +90,11 @@ inline void __fastcall Start(void* cloud,void* source,const void* owner){
     const auto saved=GetLastError();
     const auto ptr=reinterpret_cast<Id>(cloud);
     Event e{};float decay{},tail{};
-    if(nr_enemy::Read(ptr+0x580,e.type)&&Known(e.type)){
+    const bool typed=nr_enemy::Read(ptr+0x580,e.type);
+    if(!Known(e.type)&&!replay){
+        // Recorded only. A cloud of another type stays on this PC.
+        Scope(e,link);nr_enemy::Read(ptr+0x540,e.xyz);Refuse(GetTickCount64(),typed?"cloud type not shared":"cloud type unreadable",e);
+    }else if(typed&&Known(e.type)){
         const auto now=GetTickCount64();Scope(e,link);
         // Lifetime is the configured decay start plus the stock retirement
         // tail. Stock may shorten exposure or interrupt the effect locally.

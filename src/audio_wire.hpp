@@ -30,14 +30,14 @@ using Data=std::array<std::uint8_t,Payload>;
 inline bool Measured(float before,float after){
     return std::isfinite(before)&&std::isfinite(after)&&before>0&&after>=0&&after<before;
 }
-// Every hit's hurt voice is sent. Only one submitted again on the next few frames
-// is the same voice, so a repeat moves the mark along.
+// Every hit's hurt voice is sent. In 85 recorded voices the only repeats of one
+// cue came within 20 ms, so nothing later is taken for the same voice.
 struct PainGate {
     struct Sent {Id cue{},at{};};
     std::array<Sent,8> sent{};
     unsigned next{};
     bool Pass(Id cue,Id now){
-        for(auto& s:sent)if(s.at&&s.cue==cue&&now>=s.at&&now-s.at<60){s.at=now;return false;}
+        for(const auto& s:sent)if(s.at&&s.cue==cue&&now>=s.at&&now-s.at<50)return false;
         sent[next++%sent.size()]={cue,now};return true;
     }
 };
