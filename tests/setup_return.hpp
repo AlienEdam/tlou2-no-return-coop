@@ -91,6 +91,36 @@ inline void Early(){
         Check(!f.Tick(100+Flow::LoadMs-1,true).unpair&&f.Tick(100+Flow::LoadMs,false).unpair&&f.State()==Stage::Failed&&
               !f.LoadingGuest(ticket)&&!f.Early(),"a host run that never comes ends the wait");
     }
+    for(unsigned end=0;end<5;++end){
+        // Every failure keeps the script from creating a run until the menu is back.
+        Shared s;s.entryReturnSupported=true;
+        open(s.flow);const auto ticket=s.flow.Attempt();
+        s.StartEarly(1,Hub::Aquarium,100);
+        Check(s.flow.State()==Stage::WaitingHost&&!s.StartedEarly()&&!s.earlyStarts,"practice keeps the ordinary start");
+        s.hostRunWait=true;s.entryReturnSupported=false;s.StartEarly(1,Hub::Aquarium,100);
+        Check(s.flow.State()==Stage::WaitingHost,"no early start without a way back to the menu");
+        s.entryReturnSupported=true;
+        s.preRun.Join(ticket,28771,*setup::Invite::Read(L"192.168.1.9:28771"),100);
+        s.StartEarly(1,Hub::Aquarium,100);
+        Check(s.StartedEarly()&&s.continuePending&&s.hostType==1&&s.admittedHostHub==Hub::Aquarium&&s.earlyStarts==1,"early start");
+        s.flow.StartRun();
+        Check(s.HoldRun(false,200)&&s.HoldRun(true,200),"wait before the run is imported");
+        if(end>1){
+            Check(s.flow.StartTogether(300)&&s.HoldRun(true,300),"paired without a board");
+            s.flow.RunArrived();Check(s.HoldRun(false,300)&&!s.HoldRun(true,300),"release once with matching rules and board");
+        }
+        if(end==0)s.Cancel();
+        else if(end==1)s.Apply(s.flow.Tick(100+Flow::LoadMs,false));
+        else if(end==2)s.Apply(s.flow.Tick(400,true));
+        else if(end==3)s.Fail(Failure::Incompatible);
+        else s.Apply(s.flow.RemoteLeave());
+        Check(s.flow.State()==Stage::Failed&&s.EntryReturnCurrent()&&!s.StartedEarly(),"return to the menu");
+        Check(s.HoldRun(false,1000)&&s.HoldRun(true,30999)&&!s.HoldRun(true,31000),"no local run while the menu return is pending");
+        s.entryReturnAttempt=0;Check(!s.HoldRun(true,1001),"a finished return ends the hold");
+    }
+    {
+        Shared s;Check(!s.HoldRun(false,1),"solo and host runs never wait");
+    }
     std::puts("PASS r821 guest leaves with the host, pairs while loading and gives up in time");
 }
 inline void Start(Shared& s,bool guest){
@@ -148,7 +178,7 @@ inline void ArrivalResponse(){
         Check(!ui::modal.page&&shared.BlockBoardStart(2)&&shared.BlockBoardStart(3),
               "no unsafe guest cancel or board input with an older host");
         shared.preRun.link.arrivalReturn=true;
-        shared.preRun.link.departure={Hub::Theater,0,{2,2,2,2,2,2}};shared.local.boardKnown=false;
+        shared.earlyTicket=ticket;shared.local.boardKnown=false;
         frame();
         Check(!ui::modal.page&&ui::setupPanel==ui::Panel::None,"no box before this guest's own run exists");
         shared.local.boardKnown=true;

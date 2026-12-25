@@ -163,7 +163,7 @@ inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),StackGetter
         if(scene==Scene::Hub&&shared.WaitingForArrival()&&(!shared.actorAllowed||s.blockedStart)&&
            s.guest&&shared.entryReturnSupported&&s.link.arrivalReturn&&
            // This guest started with the host. A box could stop the script that creates its run.
-           (!s.link.departure.Valid()||shared.local.boardKnown))wanted=Panel::WaitArrival;
+           (!shared.StartedEarly()||shared.local.boardKnown))wanted=Panel::WaitArrival;
         else s.blockedStart=false;
         unwind=shared.unwindSetup;ended=!s.Active();
         if(!ended&&s.ticket!=ticket){

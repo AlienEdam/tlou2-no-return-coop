@@ -1559,6 +1559,8 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         if(!Hook(assault_clock::retail::SchemaSite,&assault_director::script::ResolveManager,assault_director::script::originalResolve)||
            !Hook(assault_waves::SendEvent.rva,&HudEvent,originalHudEvent)||
            !Hook(assault_clock::retail::TickSite,&AssaultTimerTick,assault_clock::retail::original))return start_report::Refused(__LINE__);
+        // The first two hooks install and answer the script's question. Practice has neither.
+        {std::lock_guard lock(nj::shared.mutex);nj::shared.hostRunWait=true;}
         if(!enemy_shots::Verify(base)||!enemy_shots::replay.Prepare()||
            !human_fire::Prepare(base,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);})||
            !Hook(enemy_shots::AttemptSite.rva,&enemy_shots::Attempt,enemy_shots::stockAttempt))return start_report::Refused(__LINE__);

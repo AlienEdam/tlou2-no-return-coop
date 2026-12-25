@@ -692,7 +692,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
     endpoint_run::Game run(guest,savedPreset,ownCharacter,ownLook,ownTask);
     std::optional<ej::HostRules> offer,received;
     if(!guest&&!menuSetup){offer=run.CreateHost();session.OfferRules(ej::RulesId(*offer));}
-    shared.ready=true;
+    shared.ready=true;shared.hostRunWait=shared.entryReturnSupported=together;
     if(guest){
         shared.Apply(shared.flow.EnterAddress(true));
         if(menuSetup){
@@ -867,7 +867,8 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
         }
         if(together&&guest&&!run.created&&shared.flow.State()==Stage::LoadingRun&&!shared.flow.Early()){
             const auto pending=network.PendingBoard();
-            Check(received&&pending&&shared.rulesMatch&&now-earlyAt>1000&&HostTask(shared.admittedHostHub,HubNode,ownTask)==wanted,
+            Check(received&&pending&&shared.rulesMatch&&!shared.HoldRun(true,now)&&
+                  shared.preRun.link.departure.difficulty[0]==static_cast<std::int32_t>(received->preset)&&now-earlyAt>1000&&HostTask(shared.admittedHostHub,HubNode,ownTask)==wanted,
                   "the host's run arrives while the guest loads");
             run.StageGuest(shared.hostType,*received,*pending);run.CreateGuest(*received,*pending);
             run.memory->Put(0x4162d28,wanted);scene=Scene::Hub;earlyAt=0;

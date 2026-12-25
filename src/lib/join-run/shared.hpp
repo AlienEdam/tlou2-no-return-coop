@@ -153,6 +153,29 @@ struct Shared {
     bool EntryReturnCurrent() const {
         return entryReturnAttempt&&entryReturnAttempt==flow.Attempt()&&flow.State()==Stage::Failed;
     }
+    // Set once this game can hold its own run until the host's run arrives.
+    bool hostRunWait{};
+    std::uint64_t earlyTicket{},failedSince{};
+    bool StartedEarly()const{return earlyTicket&&earlyTicket==flow.Attempt();}
+    void StartEarly(int mode,Hub hub,std::uint64_t now){
+        if(!hostRunWait||!entryReturnSupported)return;
+        const auto effects=flow.StartEarly(now);
+        if(!effects.continueRun)return;
+        hostType=mode;admittedHostHub=hub;earlyTicket=flow.Attempt();failedSince=0;
+        ++earlyStarts;Apply(effects);
+    }
+    // Asked by the hideout script before it creates a run. A failed early start
+    // is already on its way back to the menu, so it must not create one either.
+    // The limit only matters if the game never completes that return.
+    bool HoldRun(bool imported,std::uint64_t now){
+        bool hold=flow.LoadingGuest(flow.Attempt())&&(flow.Early()||!imported);
+        if(!hold&&earlyTicket&&flow.Attempt()==earlyTicket+1&&EntryReturnCurrent()){
+            if(!failedSince)failedSince=now;
+            hold=now-failedSince<30000;
+        }
+        if(hold)++runWaits;
+        return hold;
+    }
     std::atomic<bool> signedStartRequired{};
     std::atomic<std::uint64_t> transitionSince{};
     std::atomic<Hub> admittedHostHub{Hub::Unknown};

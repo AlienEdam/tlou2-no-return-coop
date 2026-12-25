@@ -479,12 +479,8 @@ public:
         if(!link.punched&&session.directStarted){
             direct::service.Clear();directInbox_.clear();session.directStarted=false;
         }
-        if(link.guest&&!link.Handoff()&&link.departure.Valid()&&shared.flow.State()==Stage::WaitingHost){
-            shared.hostType=static_cast<int>(link.departure.mode);
-            shared.admittedHostHub=link.departure.hub;
-            shared.Apply(shared.flow.StartEarly(now));
-            ++shared.earlyStarts;
-        }
+        if(link.guest&&!link.Handoff()&&link.departure.Valid())
+            shared.StartEarly(static_cast<int>(link.departure.mode),link.departure.hub,now);
         if(!link.Handoff())return;
         if(!shared.flow.StartTogether(now)){shared.Fail(Failure::MenuTransition);return;}
         if(link.guest)target_=session.targets.target;
