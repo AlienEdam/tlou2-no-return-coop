@@ -38,11 +38,20 @@ Turn off other co-op mods. There is no installer and no settings file to edit.
 
 On the same network, the friend can type the local IP address and port shown on **HOST** instead of the code.
 
+You normally don't need to forward ports. The mod tries to open them on the host's router by itself.
+
 | Problem | What to do |
 |---|---|
 | **MOD VERSION MISMATCH**, or a correct code is rejected | Install the same version on both PCs, then host again. Older versions use different codes. |
 | The code is incorrect or has expired | Ask the host for a fresh code. |
-| No connection | Let the other player host, or use the same LAN or a private VPN. Some routers block direct connections, and there is no relay server. |
+| A friend on your network can't join you | Allow the game through Windows Firewall on your PC. |
+
+**If there's still no connection**, try these in order. Some routers block direct connections, and there is no relay server.
+
+1. Let the other player host.
+2. Turn on UPnP in the host's router settings.
+3. Forward UDP ports **28772** and **28773** to the host's PC. This won't help if the host's internet provider shares one public address between customers (CGNAT).
+4. Use the same LAN or a private VPN.
 
 ### Number of enemies
 
