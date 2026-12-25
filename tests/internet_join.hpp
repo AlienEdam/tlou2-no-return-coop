@@ -161,6 +161,41 @@ inline void Ingress() {
     nr_netsim::Queue delayed;unsigned reads{};sockaddr_in ignored{};
     Require(delayed.Receive(ignored,buffer,[&](auto&,auto){return reads++==0?0:-1;},1000)<0&&
             delayed.Size()==0,"rejected datagram never enters simulated delay queue");
+    {
+        // Both receive routes must wait for the simulated trip and report the delayed arrival.
+        struct Off {~Off(){nr_netsim::Configure(0,0,0);}} off;
+        listener.Ingress(&accepted);
+        for(const bool fast:{false,true}){
+            nr_netsim::Configure(80,0,0);
+            const auto sent=GetTickCount64();std::uint64_t at{};sockaddr_in from{};unsigned handled=0;
+            send(known,data);
+            while(!handled&&GetTickCount64()-sent<1000){
+                if(fast)handled=listener.DrainFast([](auto,const sockaddr_in&){return true;});
+                else handled=listener.Receive(from,buffer,&at)==4;
+                if(!handled)Sleep(1);
+            }
+            const auto took=GetTickCount64()-sent;
+            Require(handled==1&&took>=60&&took<400,"simulated trip on every receive route");
+            Require(fast||(at>=sent+60&&at<=GetTickCount64()),"simulated trip counts as travel");
+        }
+        nr_netsim::Configure(0,0,100);const auto lost=nr_netsim::dropped.load();sockaddr_in from{};
+        // Loss is capped at 90 percent, so send enough to see some of it.
+        for(unsigned i=0;i<100;++i)send(known,data);
+        for(unsigned i=0;i<200;++i){listener.Receive(from,buffer);if(i%20==0)Sleep(1);}
+        Require(nr_netsim::dropped.load()-lost>=60,"simulated loss");
+        nr_netsim::Configure(80,0,0);
+        join_flow::HandshakeUdp movement;Require(movement.Open(INADDR_LOOPBACK,0),"movement socket");
+        ej::Udp mover(loop);
+        std::uint16_t port{};for(std::uint16_t p=39120;p<39160&&!port;++p){movement.Close();if(movement.Open(INADDR_LOOPBACK,p))port=p;}
+        Require(port!=0,"movement port");
+        auto there=loop;there.value.sin_port=htons(port);
+        std::array<std::uint8_t,1400> large{};large[0]=7;
+        const auto sent=GetTickCount64();Require(mover.Send(there,large),"movement send");
+        join_flow::Endpoint who{};std::vector<std::uint8_t> got;std::uint64_t at{};bool came=false;
+        while(!came&&GetTickCount64()-sent<1000){came=movement.Receive(who,got,at,2048);if(!came)Sleep(1);}
+        Require(came&&got.size()==large.size()&&got[0]==7&&at>=sent+60&&GetTickCount64()-sent<400,"simulated trip on the movement socket");
+        std::cout<<"PASS r822 simulated delay and loss on both sockets and receive routes\n";
+    }
     listener.Ingress(&accepted);send(outsider,data);send(known,data);
     unsigned dispatched=0;listener.DrainFast([&](auto b,const sockaddr_in& from){
         Require(accepted.Same(from)&&b.size()==data.size(),"foreign fast-lane data");++dispatched;return true;});

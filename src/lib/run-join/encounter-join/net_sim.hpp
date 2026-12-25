@@ -1,11 +1,8 @@
 #pragma once
-// Diagnostics kit (2026-11-20): fake network conditions for two-PC tests on the home network. The Join module's UDP receive
-// (join_net.hpp Udp::Receive) holds each datagram for NetDelayMs plus 0..NetJitterMs (uniform, so datagrams can arrive out of
-// order) and drops NetLossPct percent, so a LAN test behaves like an internet link. Receive side only: each PC delays what it
-// receives, so set the same values on both PCs for both directions. Everything the Join module receives is delayed (session,
-// board, enemy book, enemy state stream, AnimCmdList replay, hub beats); the player movement of NoReturnOnline.asi has its
-// own socket and is not. Off (the socket is read directly) unless one of the three is set in [NoReturnEncounterJoin].
-// Network thread only (Pump): no locks; the queue is allocated once.
+// Simulated network conditions for tests. Every gameplay datagram waits NetDelayMs plus a random 0..NetJitterMs, and
+// NetLossPct percent are dropped. Receive side only: set the same values on both PCs to delay both directions.
+// All three default to 0, which reads the socket directly. Both gameplay sockets and the direct route pass through here.
+// Network worker only, one queue per socket. No locks.
 #include <winsock2.h>
 #include <windows.h>
 #include <algorithm>
@@ -33,9 +30,9 @@ inline std::uint64_t NowUs(){
 
 class Queue {
 public:
-    static constexpr std::size_t Capacity=1024,MaxBytes=1280;
+    static constexpr std::size_t Capacity=4096;
 private:
-    struct Item {std::uint64_t dueUs{},readAt{};sockaddr_in from{};int size{};std::uint16_t stored{};std::array<std::uint8_t,MaxBytes> data{};};
+    struct Item {std::uint64_t dueUs{},readAt{};sockaddr_in from{};int size{};std::vector<std::uint8_t> data;};
     std::vector<Item> items_;std::uint64_t rng_{0x9e3779b97f4a7c15ULL};
     std::uint32_t Next(){rng_^=rng_<<13;rng_^=rng_>>7;rng_^=rng_<<17;return static_cast<std::uint32_t>(rng_>>32);}
 public:
@@ -45,6 +42,22 @@ public:
         for(const auto& item:items_)if(item.readAt&&(!oldest||item.readAt<oldest))oldest=item.readAt;
         return oldest;
     }
+    void Clear(){items_.clear();}
+    // One socket read through the simulated link. Same result as recvfrom: -1 with WSAEWOULDBLOCK when nothing is due.
+    template<class Clock> int FromSocket(SOCKET socket,sockaddr_in& from,std::span<std::uint8_t> buffer,std::uint64_t& stamp,Clock clock){
+        std::uint64_t at{};
+        const int size=Receive(from,buffer,[&](sockaddr_in& f,std::span<std::uint8_t> b){
+            int length=sizeof(f);
+            const int n=recvfrom(socket,reinterpret_cast<char*>(b.data()),static_cast<int>(b.size()),0,reinterpret_cast<sockaddr*>(&f),&length);
+            at=n>=0?clock():0;
+            // An oversized datagram was consumed. Drop it and keep reading.
+            return n<0&&WSAGetLastError()==WSAEMSGSIZE?0:n;
+        },0,&at);
+        if(size<0){stamp=0;WSASetLastError(WSAEWOULDBLOCK);return -1;}
+        // The tick can lag the queue's finer clock.
+        stamp=(std::min)(at,static_cast<std::uint64_t>(clock()));
+        return size;
+    }
     void Seed(std::uint64_t seed){rng_=seed?seed:0x9e3779b97f4a7c15ULL;}
     // read(from, buffer) is the real socket read (-1: nothing waiting, else the size it reports). Everything waiting is taken
     // into the queue first; then the earliest datagram that is due is handed out (copied into `buffer`), or -1.
@@ -53,29 +66,30 @@ public:
         const auto now=nowUs?nowUs:NowUs();
         for(int k=0;k<512;++k){
             sockaddr_in f{};const int n=read(f,buffer);if(n<0)break;
-            if(n==0||static_cast<std::size_t>(n)>buffer.size()||static_cast<std::size_t>(n)>MaxBytes)continue;
+            if(n==0||static_cast<std::size_t>(n)>buffer.size())continue;
             const unsigned loss=lossPct.load(std::memory_order_relaxed);
             if(loss&&Next()%100u<loss){++dropped;continue;}
             if(items_.size()>=Capacity){++overflow;continue;}
-            Item it{};it.from=f;it.size=n;it.stored=static_cast<std::uint16_t>((std::min)({static_cast<std::size_t>(n),buffer.size(),MaxBytes}));
-            if(readAt)it.readAt=*readAt;
-            std::memcpy(it.data.data(),buffer.data(),it.stored);
+            Item it{};it.from=f;it.size=n;
+            it.data.assign(buffer.begin(),buffer.begin()+n);
             const std::uint64_t jitter=jitterMs.load(std::memory_order_relaxed)*1000ULL;
-            it.dueUs=now+delayMs.load(std::memory_order_relaxed)*1000ULL+(jitter?Next()%(jitter+1):0);
+            const std::uint64_t trip=delayMs.load(std::memory_order_relaxed)*1000ULL+(jitter?Next()%(jitter+1):0);
+            it.dueUs=now+trip;
+            // The receiver must see the delayed arrival, as on a real link.
+            if(readAt)it.readAt=*readAt+trip/1000;
             latestDueUs.store(it.dueUs,std::memory_order_relaxed);
-            items_.push_back(it);++held;
+            items_.push_back(std::move(it));++held;
             auto peak=maxQueued.load(std::memory_order_relaxed);
             while(items_.size()>peak&&!maxQueued.compare_exchange_weak(peak,items_.size(),std::memory_order_relaxed)){}
         }
         std::size_t best=items_.size();
         for(std::size_t i=0;i<items_.size();++i)if(items_[i].dueUs<=now&&(best==items_.size()||items_[i].dueUs<items_[best].dueUs))best=i;
         if(best==items_.size())return -1;
-        const auto& it=items_[best];from=it.from;std::memcpy(buffer.data(),it.data.data(),(std::min)(static_cast<std::size_t>(it.stored),buffer.size()));
+        const auto& it=items_[best];from=it.from;std::copy_n(it.data.begin(),(std::min)(it.data.size(),buffer.size()),buffer.begin());
         if(readAt)*readAt=it.readAt;
-        const int size=it.size;items_[best]=items_.back();items_.pop_back();++delivered;return size;
+        const int size=it.size;if(best+1<items_.size())items_[best]=std::move(items_.back());items_.pop_back();++delivered;return size;
     }
 };
-inline Queue queue;
 
 inline std::string Json(){
     const auto n=[](const std::atomic<std::uint64_t>& v){return std::to_string(v.load(std::memory_order_relaxed));};

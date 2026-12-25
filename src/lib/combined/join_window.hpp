@@ -11,6 +11,7 @@
 #include "join_handshake.hpp"
 #include "../join-run/join_observation.hpp"
 #include "pairing_export.hpp"
+#include "../run-join/encounter-join/net_sim.hpp"
 #include <ws2tcpip.h>
 #include <mswsock.h>
 #include "../../melee_trace.hpp"
@@ -168,6 +169,7 @@ class HandshakeUdp {
     SOCKET socket_=INVALID_SOCKET;
     WSAEVENT readable_=WSA_INVALID_EVENT;
     PeerScope scope_=PeerScope::PrivateNetwork;
+    mutable nr_netsim::Queue delayed_;
 public:
     ~HandshakeUdp() {Close();}
     bool Open(std::uint32_t ip,std::uint16_t port,PeerScope scope=PeerScope::PrivateNetwork) {
@@ -192,7 +194,7 @@ public:
     void Close() {
         if(socket_!=INVALID_SOCKET)closesocket(socket_);
         if(readable_!=WSA_INVALID_EVENT)WSACloseEvent(readable_);
-        socket_=INVALID_SOCKET;readable_=WSA_INVALID_EVENT;
+        socket_=INVALID_SOCKET;readable_=WSA_INVALID_EVENT;delayed_.Clear();
     }
     bool IsOpen() const {return socket_!=INVALID_SOCKET;}
     bool Send(const Endpoint& to,const Datagram& d) const {
@@ -215,8 +217,12 @@ public:
     bool Receive(Endpoint& from,std::vector<std::uint8_t>& buffer,std::uint64_t& readAt,std::size_t capacity=512) const {
         if(socket_==INVALID_SOCKET) return false;
         buffer.resize(capacity);sockaddr_in a{};int length=sizeof(a);
-        const int n=recvfrom(socket_,reinterpret_cast<char*>(buffer.data()),static_cast<int>(buffer.size()),0,reinterpret_cast<sockaddr*>(&a),&length);
-        readAt=n>=0?GetTickCount64():0;
+        int n;
+        if(nr_netsim::On())n=delayed_.FromSocket(socket_,a,buffer,readAt,&GetTickCount64);
+        else{
+            n=recvfrom(socket_,reinterpret_cast<char*>(buffer.data()),static_cast<int>(buffer.size()),0,reinterpret_cast<sockaddr*>(&a),&length);
+            readAt=n>=0?GetTickCount64():0;
+        }
         native_join::join_observation::Raw(native_join::join_observation::Control,a,n,readAt);
         if(n<0){
             if(standalone::melee_trace::memory.load()){

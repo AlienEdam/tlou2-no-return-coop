@@ -1875,6 +1875,9 @@ DWORD WINAPI RunWorker(void* module) {
         nj::practiceProfile=withPractice;
         boss_test::requested=withPractice?0:boss_test::Option(iniPath.c_str());
         nj::setup::enabled=nj::setup::Enabled(iniPath.c_str());
+        nr_netsim::Configure(GetPrivateProfileIntW(section,L"NetDelayMs",0,iniPath.c_str()),
+            GetPrivateProfileIntW(section,L"NetJitterMs",0,iniPath.c_str()),
+            GetPrivateProfileIntW(section,L"NetLossPct",0,iniPath.c_str()));
         nj::join_observation::enabled=nj::setup::enabled&&recording::options(L"TraceJoinTransport");
         if(nj::setup::enabled)nj::setup::internetAllowed=GetPrivateProfileIntW(section,L"InternetJoin",1,iniPath.c_str())!=0;
         std::error_code packError;

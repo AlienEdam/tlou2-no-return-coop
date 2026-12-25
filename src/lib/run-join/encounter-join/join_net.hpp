@@ -214,13 +214,14 @@ private:
     std::array<std::uint8_t,8192> directBuffer_{};
     WSAEVENT readable_{WSA_INVALID_EVENT};
     std::deque<Kept> kept_;
+    nr_netsim::Queue delayed_;
     native_join::ingress::SourceRate rates_;
     sockaddr_in admitted_{};
     bool gated_{};
     std::uint64_t OldestPendingRead()const{
         auto oldest=kept_.empty()?0ull:kept_.front().readAt;
         if(nr_netsim::On()){
-            const auto delayed=nr_netsim::queue.OldestRead();
+            const auto delayed=delayed_.OldestRead();
             if(delayed&&(!oldest||delayed<oldest))oldest=delayed;
         }
         return oldest;
@@ -315,14 +316,6 @@ public:
             if(readAt)*readAt=k.readAt;
             kept_.pop_front();return size;
         }
-        if(nr_netsim::On()){
-            std::uint64_t stamp{};
-            const int size=nr_netsim::queue.Receive(from,buffer,[&](sockaddr_in& f,std::span<std::uint8_t> b){
-                return ReceiveNow(f,b,&stamp);
-            },0,&stamp);
-            if(size>=0&&readAt)*readAt=stamp;
-            return size;
-        }
         return ReceiveNow(from,buffer,readAt);
     }
     // r66: the Join loop's idle wait reads datagrams as they arrive. The other player's animation lists (NPLR) go to
@@ -374,11 +367,14 @@ public:
         std::uint64_t stamp{};
         for(unsigned consumed=0;;++consumed){
             size=sizeof(from);
+            if(nr_netsim::On())n=delayed_.FromSocket(socket_,from,storage,stamp,readClock_);
+            else{
             n=recvfrom(socket_,reinterpret_cast<char*>(storage.data()),static_cast<int>(storage.size()),0,
                        reinterpret_cast<sockaddr*>(&from),&size);
             // One stamp per successful read, including every consumed envelope.
             // Logging, classification and the caller's output choice cannot move it.
             stamp=n>=0?readClock_():0;
+            }
             native_join::join_observation::Raw(native_join::join_observation::Punch,from,n,stamp);
             if(n<0)break;
             if(readAt)*readAt=stamp;
