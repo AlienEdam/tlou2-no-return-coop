@@ -73,6 +73,25 @@ inline void Timelines(){
         Check(pcs[0].Find(1,true,t.hostId,5500).owner==pcs[1].Find(1,false,t.guestId,5500).owner,"a repeated packet changes nothing");
         Check(pcs[1].Find(1,false,t.guestId,5400+fo::DecisionMs).owner==Player::Host,"a lost decision never gives the guest the last point");
     }
+    // Review 2: the guest wins, pauses and comes back while the host fights on.
+    for(bool packets:{false,true}){
+        fo::Book g;
+        g.Stage(1,t,false,1,false,false,1000,1000);g.Stage(1,t,true,1,false,false,1100,1140);
+        fo::Decisions rows{};rows[0]={t,false,1650};g.Receive(1,1,rows);
+        Check(g.Find(1,false,t.guestId,1200).owner==Player::Guest,"the guest opened first");
+        if(packets){
+            g.Receive(1,2,{});
+            Check(g.Find(1,false,t.guestId,1210).owner==Player::Host,"a decision the host dropped is over");
+        }
+        g.Stage(1,t,false,1,false,true,1050,1050);g.Stage(1,t,true,2,false,false,1500,1540);
+        g.Stage(1,t,false,2,false,false,1600,1600);
+        Check(g.Find(1,false,t.guestId,1610).owner==Player::Host,"a new swing cannot reuse the old decision");
+    }
+    for(bool finish:{false,true}){
+        fo::Book lost;lost.Stage(1,t,true,1,finish,false,1000,1000);
+        const auto limit=1000+(finish?fo::FinishMs:fo::SilenceMs);
+        Check(lost.Find(1,false,t.guestId,limit-1).owner==Player::Host&&lost.Find(1,false,t.guestId,limit).owner==Player::None,"a lost END lets go");
+    }
     fo::Book reused;
     reused.Stage(1,t,true,1,false,false,1000,1000,77);
     Check(reused.Find(1,false,t.guestId,1010,8)==fo::Fight{Player::Host,false,77},"the living body keeps its fight");

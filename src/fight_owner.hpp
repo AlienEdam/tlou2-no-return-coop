@@ -21,14 +21,14 @@ struct Fight {
 struct Decision {hits::Target target{};bool ownerHost{};Id through{};};
 using Decisions=std::array<Decision,8>;
 inline constexpr Id LinkMs=500;     // The gap between two moves of one combo.
-inline constexpr Id SilenceMs=5000; // Longer than a finisher. A lost END cannot protect forever.
+inline constexpr Id SilenceMs=3000,FinishMs=5000; // A lost END cannot protect forever.
 inline constexpr Id DecisionMs=500; // The host repeats a decision every 40 ms.
 class Book {
     struct Seat {
         Id episode{},started{},seen{},ended{},move{};
         bool finishing{};
         bool Live(Id now)const{
-            return episode&&(ended?now<ended||now-ended<LinkMs:now<seen||now-seen<SilenceMs);
+            return episode&&(ended?now<ended||now-ended<LinkMs:now<seen||now-seen<(finishing?FinishMs:SilenceMs));
         }
     };
     struct Row {hits::Target target{};std::array<Seat,2> seats{};Id generation{},decided{};bool decidedHost{};};
@@ -61,7 +61,7 @@ public:
         if(ended){
             if(s.episode==episode&&!s.ended)s.ended=(std::max)(at,s.started);
         }else if(episode>=s.episode||!s.Live(now)){
-            if(!s.Live(at))s={0,at};
+            if(!s.Live(at)){s={0,at};row->decided=0;}
             if(s.episode!=episode){s.episode=episode;s.finishing=false;}
             s.seen=(std::max)(s.seen,at);s.ended=0;s.finishing=s.finishing||finishing;s.move=move;
         }
@@ -100,7 +100,11 @@ public:
         const Guard guard(lock_);
         if(scope_!=scope||sequence<=wire_)return;
         wire_=sequence;
-        for(const auto& d:rows)if(d.target)for(auto& r:rows_)if(r.target==d.target){r.decided=d.through;r.decidedHost=d.ownerHost;}
+        // Each packet lists every open decision. A missing one is over.
+        for(auto& r:rows_){
+            r.decided=0;
+            for(const auto& d:rows)if(d.target&&d.target==r.target){r.decided=d.through;r.decidedHost=d.ownerHost;}
+        }
     }
 };
 inline Book book;
