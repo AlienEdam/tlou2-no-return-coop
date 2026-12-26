@@ -867,7 +867,7 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
         }
         if(together&&guest&&!run.created&&shared.flow.State()==Stage::LoadingRun&&!shared.flow.Early()){
             const auto pending=network.PendingBoard();
-            Check(received&&pending&&shared.rulesMatch&&!shared.HoldRun(true,now)&&
+            Check(received&&pending&&shared.rulesMatch&&!shared.HoldRun(true)&&
                   shared.preRun.link.departure.difficulty[0]==static_cast<std::int32_t>(received->preset)&&now-earlyAt>1000&&HostTask(shared.admittedHostHub,HubNode,ownTask)==wanted,
                   "the host's run arrives while the guest loads");
             run.StageGuest(shared.hostType,*received,*pending);run.CreateGuest(*received,*pending);

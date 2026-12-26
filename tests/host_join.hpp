@@ -172,6 +172,39 @@ struct Pair {
               "two signed setup peers before stock choice");
     }
 };
+// Real socket order: a small budget for strangers, a large one for the signed peer.
+// The host announces its start and then loads for longer than the peer timeout.
+inline void SlowHostLoad(){
+    for(const bool limited:{false,true}){
+        Pair pair;pair.Connect(true);
+        auto& h=pair.host.link;auto& g=pair.guest.link;
+        g.Choose(3,0x42);pair.Beat();
+        h.departure={Hub::Aquarium,1,{2,2,2,2,2,2}};h.started=true;
+        native_join::ingress::SourceRate rate;
+        unsigned dropped{},beats{};
+        for(;pair.guestResult==Failure::None&&beats<160;++beats){ // 20 s
+            pair.now+=125;
+            pair.hostResult=pair.host.Poll(pair.now,pair.local,false,pair.Sender(true),true);
+            std::erase_if(pair.queue,[&](const Pair::Packet& p){
+                if(!p.toGuest||rate.Allow(Host.ip,pair.now,!limited&&pair.guest.FromPeer(Host,g.punched)))return false;
+                ++dropped;return true;
+            });
+            pair.Deliver();
+            if(pair.guestResult!=Failure::None)break;
+            pair.guestResult=pair.guest.Poll(pair.now,{},false,pair.Sender(false));
+            const auto why=pair.guestResult;
+            pair.Deliver();
+            pair.guestResult=why;
+        }
+        Check(g.departure.Valid()||limited,"the start arrived");
+        if(limited)Check(dropped&&pair.guestResult==Failure::Disconnected,"the small budget reproduces the r824 loss");
+        else{
+            Check(!dropped&&pair.guestResult==Failure::None&&beats==160,"a loading host stays connected");
+            Check(!pair.guest.FromPeer(Guest,g.punched)&&!pair.guest.FromPeer(Host,!g.punched),"only the signed route");
+        }
+    }
+    std::puts("PASS r825 the guest keeps a host that loads for 20 seconds, the small budget reproduces the lost join");
+}
 inline void OutsidePath(){
     const auto run=[](unsigned loss){
         bool cancelled{};
@@ -318,7 +351,7 @@ inline void Messages(){
 }
 inline void Run(){
     const bool previous=v::enabled;v::enabled=true;
-    Routes();Codes();State();Targets();OutsidePath();Refusals();Messages();
+    Routes();Codes();State();Targets();SlowHostLoad();OutsidePath();Refusals();Messages();
     namespace q=standalone::status_quit;
     q::drained=CreateEventW(nullptr,TRUE,FALSE,nullptr);std::atomic<bool> hosted{true};q::waitGateway=&hosted;
     bool early=true;

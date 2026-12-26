@@ -232,7 +232,7 @@ void ServiceEntryReturn(std::uint64_t now){
         const auto task=lookup(gameBase+0x933c850,Sid("main-menu"),Sid("menu"));
         unsigned state{};
         return task&&nj::native::Read(task+0x60,state)&&state==3;
-    },quit);
+    },[&]{if(join.MayQuit(nj::native::CurrentScene()))quit();});
     if(confirmed){
         std::lock_guard lock(join.mutex);
         if(join.EntryReturnCurrent()&&join.entryReturnAttempt==attempt){

@@ -155,26 +155,29 @@ struct Shared {
     }
     // Set once this game can hold its own run until the host's run arrives.
     bool hostRunWait{};
-    std::uint64_t earlyTicket{},failedSince{};
+    std::uint64_t earlyTicket{};
     bool StartedEarly()const{return earlyTicket&&earlyTicket==flow.Attempt();}
     void StartEarly(int mode,Hub hub,std::uint64_t now){
         if(!hostRunWait||!entryReturnSupported)return;
         const auto effects=flow.StartEarly(now);
         if(!effects.continueRun)return;
-        hostType=mode;admittedHostHub=hub;earlyTicket=flow.Attempt();failedSince=0;
+        hostType=mode;admittedHostHub=hub;earlyTicket=flow.Attempt();
         ++earlyStarts;Apply(effects);
     }
-    // Asked by the hideout script before it creates a run. A failed early start
-    // is already on its way back to the menu, so it must not create one either.
-    // The limit only matters if the game never completes that return.
-    bool HoldRun(bool imported,std::uint64_t now){
-        bool hold=flow.LoadingGuest(flow.Attempt())&&(flow.Early()||!imported);
-        if(!hold&&earlyTicket&&flow.Attempt()==earlyTicket+1&&EntryReturnCurrent()){
-            if(!failedSince)failedSince=now;
-            hold=now-failedSince<30000;
-        }
+    // Asked by the hideout script before it creates a run. After a failure the
+    // load must be able to finish, so nothing is held then.
+    bool HoldRun(bool imported){
+        const bool hold=flow.LoadingGuest(flow.Attempt())&&(flow.Early()||!imported);
         if(hold)++runWaits;
         return hold;
+    }
+    // Quitting to the menu while the hideout loads crashed the game or left it
+    // loading forever. Such a return waits until the player stands in the hideout.
+    bool returnAfterLoad{};
+    bool MayQuit(Scene scene){
+        std::lock_guard guard(mutex);
+        if(scene==Scene::Hub||scene==Scene::Encounter)returnAfterLoad=false;
+        return !returnAfterLoad;
     }
     std::atomic<bool> signedStartRequired{};
     std::atomic<std::uint64_t> transitionSince{};
@@ -256,6 +259,7 @@ struct Shared {
             entryReturnAttempt=(entryReturnSupported&&flow.EndedStage()==Stage::Joined&&
                 (why==Failure::EncounterWait||why==Failure::HoldoutWait||why==Failure::EntryPeerLeft||why==Failure::EncounterClock||
                  (setup::enabled&&preRun.Active()&&why==Failure::SetupCancelled)))?flow.Attempt():0;
+            returnAfterLoad=false;
             if(preRun.Active()){
                 auto& row=setupHistory.Current();
                 row.stage=flow.EndedStage();row.failure=why;row.pops=modalPops.load()-row.initialPops;
@@ -263,6 +267,7 @@ struct Shared {
                 if(entering&&entryReturnSupported&&flow.State()==Stage::Failed&&
                    (preRun.link.started||flow.EndedStage()==Stage::LoadingRun))
                     entryReturnAttempt=flow.Attempt();
+                returnAfterLoad=entering&&entryReturnAttempt;
                 unwindSetup=entering&&(preRun.hostPage||preRun.guestPage)&&!entryReturnAttempt;
                 preRun.Stop(why);selectionValid=false;characterPopped=false;
             }

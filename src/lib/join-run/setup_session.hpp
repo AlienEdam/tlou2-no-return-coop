@@ -255,6 +255,11 @@ public:
         firstHub=Hub::Unknown;link.Forget();warning_=Failure::None;expires_=loadBy=ticket=0;
         guest=hostPage=guestPage=confirmPending=hostArrived=blockedStart=false;targets={};code={};tried_=Failure::NoResponse;
     }
+    // The signed peer of this setup must not share the small budget for strangers.
+    // Its start hint alone passes that limit, and losing its beats ends the join.
+    bool FromPeer(Endpoint from,bool punched)const{
+        return Active()&&link.verified&&!link.promoted&&link.peer==from&&link.punched==punched;
+    }
     template<class Send> Failure Receive(Endpoint from,Span wire,Tick now,Send transport,bool punched=false,
                                          record::SetupTraffic* traffic=nullptr){
         auto lane=punched?record::Punch:guest?Lane(Path()):record::Control;

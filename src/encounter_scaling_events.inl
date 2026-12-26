@@ -250,7 +250,7 @@ bool AwaitingHostRun(){
     std::lock_guard lock(nj::shared.mutex);
     const auto rules=activeRules.load();
     const bool ready=rules&&nj::network.PendingBoard()&&nj::shared.rulesMatch&&nj::shared.other.rules==RulesId(*rules);
-    return nj::shared.HoldRun(ready,GetTickCount64());
+    return nj::shared.HoldRun(ready);
 }
 // The command and its arguments come from a fingerprinted Standalone script action.
 bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* context){

@@ -595,7 +595,7 @@ public:
             now=(std::max)(now,readAt);
             const auto drop=[&](const char* why){obs::Drop(punched?obs::Punch:obs::Control,why,from.ip,from.port);};
             if(control_.Active()&&from==peer_&&punched!=directPair_){drop("drop_other_route");continue;}
-            const bool currentPeer=control_.Active()&&from==peer_;
+            const bool currentPeer=(control_.Active()&&from==peer_)||shared.preRun.FromPeer(from,punched);
             if(!from.Unicast()){drop("drop_unicast");continue;}
             if(!ingress_.Allow(from.ip,guestRetry?passStart:readAt,currentPeer)){drop("drop_rate");continue;}
             if(bytes.size()<4){drop("drop_short");continue;}

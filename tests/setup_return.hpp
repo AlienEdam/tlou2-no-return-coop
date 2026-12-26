@@ -104,10 +104,10 @@ inline void Early(){
         s.StartEarly(1,Hub::Aquarium,100);
         Check(s.StartedEarly()&&s.continuePending&&s.hostType==1&&s.admittedHostHub==Hub::Aquarium&&s.earlyStarts==1,"early start");
         s.flow.StartRun();
-        Check(s.HoldRun(false,200)&&s.HoldRun(true,200),"wait before the run is imported");
+        Check(s.HoldRun(false)&&s.HoldRun(true),"wait before the run is imported");
         if(end>1){
-            Check(s.flow.StartTogether(300)&&s.HoldRun(true,300),"paired without a board");
-            s.flow.RunArrived();Check(s.HoldRun(false,300)&&!s.HoldRun(true,300),"release once with matching rules and board");
+            Check(s.flow.StartTogether(300)&&s.HoldRun(true),"paired without a board");
+            s.flow.RunArrived();Check(s.HoldRun(false)&&!s.HoldRun(true),"release once with matching rules and board");
         }
         if(end==0)s.Cancel();
         else if(end==1)s.Apply(s.flow.Tick(100+Flow::LoadMs,false));
@@ -115,11 +115,18 @@ inline void Early(){
         else if(end==3)s.Fail(Failure::Incompatible);
         else s.Apply(s.flow.RemoteLeave());
         Check(s.flow.State()==Stage::Failed&&s.EntryReturnCurrent()&&!s.StartedEarly(),"return to the menu");
-        Check(s.HoldRun(false,1000)&&s.HoldRun(true,30999)&&!s.HoldRun(true,31000),"no local run while the menu return is pending");
-        s.entryReturnAttempt=0;Check(!s.HoldRun(true,1001),"a finished return ends the hold");
+        // Never quit into a load that is still running, and let that load finish.
+        Check(!s.HoldRun(false)&&!s.HoldRun(true)&&!s.MayQuit(Scene::Menu)&&!s.MayQuit(Scene::Loading)&&!s.MayQuit(Scene::Other),"the load finishes first");
+        Check(s.MayQuit(Scene::Hub)&&s.MayQuit(Scene::Loading),"return once the hideout is there");
     }
     {
-        Shared s;Check(!s.HoldRun(false,1),"solo and host runs never wait");
+        Shared s;Check(!s.HoldRun(false)&&s.MayQuit(Scene::Loading),"solo and host runs never wait");
+    }
+    for(const bool started:{false,true}){
+        // The host quits after its load too. One still choosing in the menu may leave at once.
+        Shared s;s.entryReturnSupported=true;Load(s,false);s.preRun.link.started=started;
+        s.Fail(Failure::Disconnected);
+        Check(s.EntryReturnCurrent()==started&&s.MayQuit(Scene::Loading)==!started&&s.MayQuit(Scene::Hub),"host return waits for its load");
     }
     std::puts("PASS r821 guest leaves with the host, pairs while loading and gives up in time");
 }
