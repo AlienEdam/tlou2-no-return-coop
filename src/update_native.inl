@@ -77,17 +77,18 @@ inline bool Dispatch(void* page,const void* message){
 }
 // True only while the No Return page itself is in front, never on the pages
 // for a new run, a character or the settings that open on top of it.
-inline bool PageInFront(){
+// The game's own foreground query is needed here: the first entry of the stack
+// can be a widget that is not a page. It also waits for a changing stack.
+inline std::uintptr_t Front(){
     __try {
-        auto* stack=nj::ui::Stack();
-        std::int32_t pending{};
-        if(!stack||!nj::native::Read(reinterpret_cast<std::uintptr_t>(stack)+0x1640,pending)||pending)return false;
-        using One=void*(__fastcall*)(void*);
-        auto* top=reinterpret_cast<One>(nj::native::game+nj::pin::TopPage.rva)(stack);
-        auto* page=top?reinterpret_cast<One>(nj::native::game+nj::pin::PageCast.rva)(top):nullptr;
-        std::uintptr_t table{};
-        return page&&nj::native::Read(reinterpret_cast<std::uintptr_t>(page),table)&&table==nj::native::game+0x2d5eb60;
-    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+        const auto front=nj::ui::Foreground(nj::ui::Stack());
+        return front.blocked?0:front.page;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+}
+inline bool PageInFront(){
+    const auto page=Front();
+    std::uintptr_t table{};
+    return page&&nj::native::Read(page,table)&&table==nj::native::game+0x2d5eb60;
 }
 inline void* Create(Panel panel,void*& stack){
     __try {
@@ -104,12 +105,17 @@ inline void* Create(Panel panel,void*& stack){
 }
 inline void Withdraw(){
     auto& modal=nj::ui::modal;
-    if(modal.closing)return;
+    // A pop goes by name, so it must wait until our own box is settled in front.
+    // Otherwise it could be lost, or close a stock box of the same kind.
+    if(modal.closing||menu.withdrawn||Front()!=reinterpret_cast<std::uintptr_t>(modal.page))return;
+    modal.closing=true;menu.withdrawn=true;
     __try {
         reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(nj::native::game+nj::pin::PopPage.rva)
             (modal.stack,nj::menu::Sid(BoxName(menu.visible)));
-    }__except(EXCEPTION_EXECUTE_HANDLER){}
-    modal.closing=true;menu.withdrawn=true;
+    }__except(EXCEPTION_EXECUTE_HANDLER){
+        // It may have taken effect. Never ask twice, but leave the button usable.
+        modal.closing=false;
+    }
 }
 inline void NativeFrame(){
     const auto stage=service.stage.load();

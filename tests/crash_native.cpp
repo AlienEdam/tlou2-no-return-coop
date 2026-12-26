@@ -74,6 +74,12 @@ inline native_address::Weak stockBox;
 struct Modal {void* stack{};void* page{};bool closing{};std::uint64_t created{},closeAt{};};
 inline Modal modal;
 inline void* Stack(){return stack;}
+struct SetupPage {std::uintptr_t page{};const char* blocked{};};
+inline SetupPage Foreground(void* from){
+    std::int32_t pending{};std::memcpy(&pending,static_cast<unsigned char*>(from)+0x1640,4);
+    if(pending)return {0,"stack_changing"};
+    return {reinterpret_cast<std::uintptr_t>(top),nullptr};
+}
 inline void ModalCallback(void*,const void*){}
 inline void* originalBox(void*,const char* name,std::uint64_t body,std::uint64_t context,
                          decltype(&ModalCallback),int flags){
@@ -125,7 +131,8 @@ template<class Check> void UpdateCases(Check check){
     // Only on the No Return page, and never over something else.
     restart(up::Stage::Current);s.stage=up::Stage::Offer;
     page(other);up::NativeFrame();check(!modal.page,"another page in front");
-    page(rogue);nj::shared.flow.stage=nj::Stage::Busy;up::NativeFrame();check(!modal.page,"joining");
+    page(rogue);nj::stack[0x1640]=1;up::NativeFrame();check(!modal.page,"stack changing");nj::stack[0x1640]=0;
+    nj::shared.flow.stage=nj::Stage::Busy;up::NativeFrame();check(!modal.page,"joining");
     nj::shared.flow.stage=nj::Stage::Solo;nj::scene=nj::Scene::Other;up::NativeFrame();check(!modal.page,"in a run");
     nj::scene=nj::Scene::Menu;nj::ui::stockBox={1,1};up::NativeFrame();check(!modal.page,"stock box");
     nj::ui::stockBox={};up::NativeFrame();
@@ -162,6 +169,15 @@ template<class Check> void UpdateCases(Check check){
     }
     restart(up::Stage::Offer);nj::shared.frames=40;up::Dispatch(nj::box,&ok);settle();
     s.stage=up::Stage::Failed;up::NativeFrame();check(open(up::Panel::Problem)&&body().find("still works")!=std::string::npos,"failure is explained");
+    // The result can arrive before the progress box has settled, or under another box.
+    restart(up::Stage::Offer);nj::shared.frames=40;up::Dispatch(nj::box,&ok);settle();
+    s.stage=up::Stage::Downloading;up::NativeFrame();
+    nj::stack[0x1640]=1;s.stage=up::Stage::Failed;up::NativeFrame();
+    check(!nj::popped&&!modal.closing,"never close a box that is still opening");
+    nj::stack[0x1640]=0;nj::top=nj::roguePage;up::NativeFrame();
+    check(!nj::popped&&!modal.closing,"never close a covered box by name");
+    nj::top=nj::box;up::NativeFrame();up::NativeFrame();check(nj::popped==1&&modal.closing,"close it once it is in front");
+    settle();up::NativeFrame();up::NativeFrame();check(open(up::Panel::Problem)&&!s.cancelled,"then explain the failure");
     std::puts("PASS r824 update boxes: only on the No Return page, no accidental start, progress, cancel, result and mismatch");
 }
 int main(){
