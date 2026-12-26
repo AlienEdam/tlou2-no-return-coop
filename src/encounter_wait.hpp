@@ -130,11 +130,12 @@ class MenuReturn {
     std::uint64_t attempt_{},next_{};
 public:
     template<class AtMenu,class Quit>
-    bool Step(std::uint64_t attempt,std::uint64_t now,AtMenu atMenu,Quit quit){
+    bool Step(std::uint64_t attempt,std::uint64_t now,AtMenu atMenu,Quit quit,bool allowed=true){
         if(!attempt)return false;
         if(attempt!=attempt_){attempt_=attempt;next_=0;}
         if(now<next_)return false;
         if(atMenu())return true;
+        if(!allowed)return false; // Ask again next frame, not after the retry time.
         next_=now+3000;
         quit();
         return false;

@@ -106,7 +106,8 @@ struct Shared {
             flow.LoadingGuest(preRun.ticket));
     }
     bool BlockBoardStart(std::uint64_t count){
-        if((count!=2&&count!=3)||!WaitingForArrival())return false;
+        // A failed join still on its way back to the menu must not start alone.
+        if((count!=2&&count!=3)||!(WaitingForArrival()||(setup::enabled&&EntryReturnCurrent())))return false;
         preRun.blockedStart=true;
         return true;
     }
@@ -153,7 +154,8 @@ struct Shared {
     bool EntryReturnCurrent() const {
         return entryReturnAttempt&&entryReturnAttempt==flow.Attempt()&&flow.State()==Stage::Failed;
     }
-    // Set once this game can hold its own run until the host's run arrives.
+    // Off in the game: in r825 play, holding the hideout script for one frame
+    // crashed the guest. Without it a guest leaves its menu once the run exists.
     bool hostRunWait{};
     std::uint64_t earlyTicket{};
     bool StartedEarly()const{return earlyTicket&&earlyTicket==flow.Attempt();}
@@ -167,7 +169,7 @@ struct Shared {
     // Asked by the hideout script before it creates a run. After a failure the
     // load must be able to finish, so nothing is held then.
     bool HoldRun(bool imported){
-        const bool hold=flow.LoadingGuest(flow.Attempt())&&(flow.Early()||!imported);
+        const bool hold=hostRunWait&&flow.LoadingGuest(flow.Attempt())&&(flow.Early()||!imported);
         if(hold)++runWaits;
         return hold;
     }

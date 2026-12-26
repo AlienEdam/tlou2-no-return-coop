@@ -117,10 +117,23 @@ inline void Early(){
         Check(s.flow.State()==Stage::Failed&&s.EntryReturnCurrent()&&!s.StartedEarly(),"return to the menu");
         // Never quit into a load that is still running, and let that load finish.
         Check(!s.HoldRun(false)&&!s.HoldRun(true)&&!s.MayQuit(Scene::Menu)&&!s.MayQuit(Scene::Loading)&&!s.MayQuit(Scene::Other),"the load finishes first");
-        Check(s.MayQuit(Scene::Hub)&&s.MayQuit(Scene::Loading),"return once the hideout is there");
+        const auto before=setup::enabled;setup::enabled=true;
+        Check(s.BlockBoardStart(2)&&s.BlockBoardStart(3)&&!s.BlockBoardStart(1),"no fight alone on the way back");
+        setup::enabled=before;
+        standalone::entry_wait::MenuReturn back;unsigned quits{};
+        const auto frame=[&](std::uint64_t now,Scene scene){back.Step(s.entryReturnAttempt,now,[]{return false;},[&]{++quits;},s.MayQuit(scene));};
+        for(unsigned t=1000;t<5000;t+=16)frame(t,Scene::Loading);
+        Check(!quits,"no quit during the load");
+        frame(5000,Scene::Hub);Check(quits==1,"quit in the first hideout frame");
+        frame(5016,Scene::Hub);frame(8000,Scene::Hub);Check(quits==2,"retry after three seconds");
+        s.entryReturnAttempt=0;Check(!s.BlockBoardStart(2),"the board is free again in the menu");
     }
     {
         Shared s;Check(!s.HoldRun(false)&&s.MayQuit(Scene::Loading),"solo and host runs never wait");
+        open(s.flow);s.entryReturnSupported=true;s.StartEarly(1,Hub::Aquarium,100);
+        Check(s.flow.State()==Stage::WaitingHost&&s.flow.StartTogether(200),"the game waits for the host's run in its menu");
+        s.flow.Rules(s.flow.Attempt(),true,true,300);
+        Check(s.flow.StartRun()&&!s.HoldRun(false)&&!s.HoldRun(true),"and its hideout script is never held");
     }
     for(const bool started:{false,true}){
         // The host quits after its load too. One still choosing in the menu may leave at once.
