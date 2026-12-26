@@ -324,7 +324,7 @@ struct Shared {
 inline Shared shared;
 inline const char* FailureText(Failure e) {
     switch(e) {
-    case Failure::UpdateNeeded:return "Your co-op mod versions differ. Install the same version on both PCs, then host again.";
+    case Failure::UpdateNeeded:return "Your co-op mod versions differ. Update the mod on both PCs, restart the game, then host again.";
     case Failure::JoinMode:return setup::OtherMode();
     case Failure::ProfileMismatch:return "Both players need the same practice settings.";
     case Failure::Full:return "This host already has a partner or is no longer accepting players.";

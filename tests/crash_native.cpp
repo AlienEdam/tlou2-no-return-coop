@@ -2,6 +2,7 @@
 // Compile the real menu adapter against a process-local two-button stack.
 // There is no desktop window, renderer, game image or controller dependency.
 #include "../src/crash_menu.hpp"
+#include "../src/update_service.hpp"
 #include "../src/lib/join-run/menu_document.hpp"
 #include <cstdio>
 #include <mutex>
@@ -9,13 +10,15 @@
 namespace standalone {
 namespace nj {
 namespace menu=native_join::menu;
-enum class Stage {Solo,Busy};
+enum class Stage {Solo,Busy,Failed};
+enum class Failure {None,UpdateNeeded};
 enum class Scene {Menu,Other};
 struct Shared {
     std::mutex mutex;
     struct Flow {Stage stage{};Stage State()const{return stage;}} flow;
     std::atomic<unsigned> frames{10};
     bool failurePending{},selectPending{},modalOpen{};
+    std::atomic<Failure> displayedError{};
 } shared;
 inline unsigned char stack[0x1700]{},box[0xa00]{};
 inline void* top{};
@@ -24,6 +27,8 @@ inline std::uintptr_t focus{};
 inline std::uint8_t active{};
 inline Scene scene{};
 inline unsigned popped{};
+inline const char* boxName="";
+alignas(8) inline unsigned char roguePage[0x100]{};
 inline bool foreground=true,identity=true,button=true,readback=true,take=true;
 inline std::uint64_t buttons[2]{};
 namespace native {
@@ -48,6 +53,8 @@ struct Weak {
 };
 inline struct Prompt {void* page{};} prompt;
 inline bool MessageFor(std::uintptr_t,const void*){return identity;}
+inline std::string shownText;
+inline bool SetText(std::uintptr_t,const char* text){shownText=text;return true;}
 inline HWND GameWindow(){return foreground?reinterpret_cast<HWND>(stack):nullptr;}
 inline std::uintptr_t Member(std::uintptr_t parent,std::size_t at){return button&&at==0x990?parent+1:0;}
 }
@@ -70,8 +77,9 @@ inline void* Stack(){return stack;}
 inline void ModalCallback(void*,const void*){}
 inline void* originalBox(void*,const char* name,std::uint64_t body,std::uint64_t context,
                          decltype(&ModalCallback),int flags){
-    if(std::strcmp(name,native_address::PageName)||body!=context||flags!=2)return nullptr;
-    box[0x9c0]=2;top=box;return box;
+    const bool two=std::strcmp(name,native_address::PageName)==0;
+    if((!two&&std::strcmp(name,"menu/message-box-ok"))||body!=context||flags!=2)return nullptr;
+    boxName=name;box[0x9c0]=two?2:1;top=box;return box;
 }
 }
 }
@@ -88,11 +96,74 @@ inline HWND FixtureOwner(HWND w,UINT){return w;}
 #define GetAncestor FixtureOwner
 #define IsIconic FixtureMinimized
 #include "../src/crash_native.inl"
+#include "../src/update_native.inl"
 #undef IsIconic
 #undef GetAncestor
 #undef IsWindowVisible
 }
 
+template<class Check> void UpdateCases(Check check){
+    using namespace standalone;
+    namespace up=standalone::update;
+    const auto ok=nj::menu::Sid("messageBoxOk"),back=nj::menu::Sid("messageBoxCancel");
+    const std::uintptr_t rogue=0x2d5eb60,other=0x1234;
+    auto& s=up::service;auto& modal=nj::ui::modal;
+    const auto page=[&](std::uintptr_t table){std::memcpy(nj::roguePage,&table,8);nj::top=nj::roguePage;};
+    const auto settle=[&]{modal={};page(rogue);}; // the join UI does this once stock has closed a box
+    const auto restart=[&](up::Stage stage){
+        s.stage=stage;s.accepted=s.cancelled=false;s.percent=0;up::menu={};nj::shared.frames=10;nj::popped=0;
+        nj::shared.flow.stage=nj::Stage::Solo;nj::shared.displayedError=nj::Failure::None;nj::ui::stockBox={};
+        nj::identity=true;nj::scene=nj::Scene::Menu;settle();up::NativeFrame();
+    };
+    const auto open=[&](up::Panel panel){return modal.page==nj::box&&up::menu.visible==panel;};
+    const auto body=[]{return std::string(up::Label(up::BodyId));};
+    reports::visible=reports::Panel::None;
+    s.release=std::make_shared<const up::Release>(up::Release{825,"v0.9.1",10,{}});
+    for(const auto stage:{up::Stage::Off,up::Stage::Checking,up::Stage::Unreachable,up::Stage::Current,up::Stage::Failed}){
+        restart(stage);check(!modal.page,"a failed or finished check says nothing");
+    }
+    // Only on the No Return page, and never over something else.
+    restart(up::Stage::Current);s.stage=up::Stage::Offer;
+    page(other);up::NativeFrame();check(!modal.page,"another page in front");
+    page(rogue);nj::shared.flow.stage=nj::Stage::Busy;up::NativeFrame();check(!modal.page,"joining");
+    nj::shared.flow.stage=nj::Stage::Solo;nj::scene=nj::Scene::Other;up::NativeFrame();check(!modal.page,"in a run");
+    nj::scene=nj::Scene::Menu;nj::ui::stockBox={1,1};up::NativeFrame();check(!modal.page,"stock box");
+    nj::ui::stockBox={};up::NativeFrame();
+    check(open(up::Panel::Offer)&&!std::strcmp(nj::boxName,nj::native_address::PageName)&&
+        std::string(up::Label(nj::buttons[0]))=="UPDATE"&&std::string(up::Label(nj::buttons[1]))=="LATER"&&
+        body().find("v0.9.1")!=std::string::npos,"offer");
+    check(up::Dispatch(nj::box,&ok)&&!s.accepted,"an early press is ignored");
+    nj::shared.frames=40;nj::identity=false;check(!up::Dispatch(nj::box,&ok)&&!s.accepted,"message for another box");
+    nj::identity=true;check(!up::Dispatch(nj::stack,&ok)&&!s.accepted,"message for another page");
+    check(!up::Dispatch(nj::box,&back)&&!s.accepted&&modal.closing,"LATER");
+    settle();up::NativeFrame();up::NativeFrame();check(!modal.page,"LATER lasts");
+    nj::shared.displayedError=nj::Failure::UpdateNeeded;up::NativeFrame();check(open(up::Panel::Offer),"offered again after a version mismatch");
+    settle();up::NativeFrame();up::NativeFrame();check(!modal.page&&!s.accepted,"a plain Back means LATER");
+    // Accept, watch, finish.
+    restart(up::Stage::Offer);nj::shared.frames=40;
+    check(!up::Dispatch(nj::box,&ok)&&s.accepted&&up::Dispatch(nj::box,&ok)==false,"UPDATE");
+    up::NativeFrame();check(modal.closing,"wait for the first box to close");
+    s.stage=up::Stage::Downloading;settle();up::NativeFrame();
+    check(open(up::Panel::Progress)&&!std::strcmp(nj::boxName,"menu/message-box-ok")&&
+        std::string(up::Label(nj::buttons[0]))=="CANCEL"&&body().find("0 percent")!=std::string::npos,"progress");
+    s.percent=47;up::NativeFrame();check(nj::native_address::shownText.find("47 percent")!=std::string::npos,"progress moves");
+    s.stage=up::Stage::Installing;up::NativeFrame();check(open(up::Panel::Progress),"still busy");
+    s.stage=up::Stage::Installed;up::NativeFrame();up::NativeFrame();check(nj::popped==1&&modal.closing,"progress closes once");
+    settle();up::NativeFrame();up::NativeFrame();
+    check(open(up::Panel::Done)&&!s.cancelled&&body().find("Restart")!=std::string::npos,"installed");
+    check(!up::Dispatch(nj::box,&ok),"OK");settle();up::NativeFrame();check(!modal.page,"told once");
+    // Cancel with the button, and with a plain Back.
+    for(const bool button:{true,false}){
+        restart(up::Stage::Offer);nj::shared.frames=40;up::Dispatch(nj::box,&ok);settle();
+        s.stage=up::Stage::Downloading;up::NativeFrame();up::NativeFrame();check(open(up::Panel::Progress),"progress again");
+        if(button)check(!up::Dispatch(nj::box,&ok)&&s.cancelled,"CANCEL");
+        settle();up::NativeFrame();up::NativeFrame();check(s.cancelled&&!modal.page,"cancelled");
+        s.stage=up::Stage::Cancelled;up::NativeFrame();check(!modal.page,"quiet after cancel");
+    }
+    restart(up::Stage::Offer);nj::shared.frames=40;up::Dispatch(nj::box,&ok);settle();
+    s.stage=up::Stage::Failed;up::NativeFrame();check(open(up::Panel::Problem)&&body().find("still works")!=std::string::npos,"failure is explained");
+    std::puts("PASS r824 update boxes: only on the No Return page, no accidental start, progress, cancel, result and mismatch");
+}
 int main(){
     using namespace standalone;
     using namespace standalone::reports;
@@ -148,6 +219,7 @@ int main(){
                   prompts.choice==Choice::None,"unarmed, hidden and covered Back always reaches stock");
         }
         std::puts("PASS missing button, failed focus transfer and readback, unarmed Back and notice preservation");
+        UpdateCases(check);
         return 0;
     }catch(const std::exception& e){std::puts(e.what());return 1;}
 }

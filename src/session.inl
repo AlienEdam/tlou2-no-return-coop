@@ -50,6 +50,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     };
     out<<"{\"build\":\"" NR_STANDALONE_BUILD "\",\"state\":\"running\",\"nativeGameplayValidated\":false,\"join\":"<<nj::Network::Status(sample.join)
        <<",\"role\":\""<<(role==Role::Host?"host":"guest")<<"\",\"runLive\":"<<(sample.runLive?"true":"false")
+       <<",\"update\":"<<update::Status()
        <<",\"encounterSequence\":"<<sample.sequence<<",\"startsSeen\":"<<hooks.posted.count
        <<",\"entryReturnSupported\":"<<(sample.join.entryReturnSupported?"true":"false")
        <<",\"entryReturnAttempt\":"<<nj::shared.entryReturnAttempt<<",\"entryReturnCalls\":"<<nj::shared.entryReturnCalls

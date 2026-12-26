@@ -28,6 +28,8 @@
 #include "action_group_observer.hpp"
 #include "freeze_client.hpp"
 #include "crash_menu.hpp"
+#include "update_service.hpp"
+#include "update_key.hpp"
 #include "launch_snapshots.hpp"
 #include "exit_watch.hpp"
 #include "lib/run-join/run-settings/settings_core.hpp"
@@ -239,6 +241,9 @@ void ServiceEntryReturn(std::uint64_t now){
     }
 }
 #include "crash_native.inl"
+#include "update_native.inl"
+inline const char* MenuLabel(std::uint64_t id){const auto* text=reports::Label(id);return text?text:update::Label(id);}
+inline bool MenuDispatch(void* page,const void* message){return reports::Dispatch(page,message)||update::Dispatch(page,message);}
 void __fastcall GameFrame(void* component) {
     static thread_local bool busy{};
     const bool watching=!busy&&reports::observing.load(std::memory_order_relaxed);
@@ -276,6 +281,7 @@ void __fastcall GameFrame(void* component) {
         world_resources::native::Frame(now);
         nj::ui::Frame(+[]{return !failed_board::returnSupported||failed_board::return_ui::MenuTaskState()==3;});
         if(watching)reports::NativeFrame();
+        update::NativeFrame();
     }
     catch(...) {reports::StopMenu();std::lock_guard lock(nj::shared.mutex);nj::shared.Fail(nj::Failure::NativeRefused);}
     busy=false;SetLastError(error);
@@ -1914,8 +1920,8 @@ DWORD WINAPI RunWorker(void* module) {
             }catch(...){shield_trace::ioError.store(ERROR_NOT_ENOUGH_MEMORY);}
         }
         partner_input::Writer incidentWriter;
-        nj::ui::reportLabel=&reports::Label;
-        nj::ui::reportDispatch=&reports::Dispatch;
+        nj::ui::reportLabel=&MenuLabel;
+        nj::ui::reportDispatch=&MenuDispatch;
         if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){
             MH_DisableHook(MH_ALL_HOOKS);
             if(pin_audit::worker.racedAt){
@@ -1930,6 +1936,9 @@ DWORD WINAPI RunWorker(void* module) {
         PublishMeleeTraceEnabled();
         nj::shared.menuHooks=true;nj::shared.prepared=true;nj::shared.ready=true;callbacksReady=true;
         reportLifetime.Start(folder,launch.birth,failed_board::returnSupported);
+        if(!withPractice&&GetPrivateProfileIntW(section,L"UpdateCheck",1,iniPath.c_str())!=0)
+            update::Start(update::Revision(NR_STANDALONE_BUILD),update::PublicKey,
+                {boundary_support::ModulePath(static_cast<HMODULE>(module)),gameDir/L"NoReturnCoop"/L"update"});
         const bool internetEnabled=nj::setup::enabled?nj::setup::internetAllowed:GetPrivateProfileIntW(section,L"InternetJoin",1,
             iniPath.c_str())!=0;
         std::jthread faceWorker([gameDir](std::stop_token stop){r97_players::ServeFaceStreams(gameDir,stop);});

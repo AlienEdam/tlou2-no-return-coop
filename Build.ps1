@@ -316,10 +316,15 @@ try {
     & "$out\standalone-tests.exe" network-idle
     if($LASTEXITCODE){throw 'Delayed listener startup fixture failed'}
     Compile "$root\tests\crash_native.cpp" 'crash-native'
-    & $link /nologo /INCREMENTAL:NO "/OUT:$out\crash-native.exe" "$out\crash-native.obj" kernel32.lib user32.lib
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\crash-native.exe" "$out\crash-native.obj" kernel32.lib user32.lib bcrypt.lib winhttp.lib
     if($LASTEXITCODE){throw 'Native reporting fixture link failed'}
     & "$out\crash-native.exe"
     if($LASTEXITCODE){throw 'Native reporting fixture failed'}
+    Compile "$root\tests\update.cpp" 'update-tests'
+    & $link /nologo /INCREMENTAL:NO "/OUT:$out\update-tests.exe" "$out\update-tests.obj" kernel32.lib user32.lib
+    if($LASTEXITCODE){throw 'Update fixture link failed'}
+    & "$out\update-tests.exe"
+    if($LASTEXITCODE){throw 'Update fixture failed'}
     Compile "$root\tests\exit_caller.cpp" 'exit-caller'
     & $link /nologo /DLL /INCREMENTAL:NO "/OUT:$out\exit-caller.dll" "$out\exit-caller.obj" kernel32.lib
     if($LASTEXITCODE){throw 'Exit caller fixture link failed'}

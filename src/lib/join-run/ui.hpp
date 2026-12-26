@@ -745,7 +745,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
     std::uint64_t id{};if(!native::Read(reinterpret_cast<std::uintptr_t>(message),id)){originalMessage(page,message);return;}
     if(id==menu::Sid("messageBoxOk")||id==menu::Sid("messageBoxCancel")){
         const auto context=FirstArgument(message);
-        if(context==menu::Sid("NR_REPORT_BODY"))return;
+        if(context==menu::Sid("NR_REPORT_BODY")||context==menu::Sid("NR_UPDATE_BODY"))return;
         if(context==AddressLabel||context==CopyBody||(setup::enabled&&context==SetupBody))return; // The native address box owns its response.
         if(context==ErrorLabel){
             modal.closing=true;modal.closeAt=GetTickCount64();return;
@@ -856,7 +856,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
     }
     if(id==menu::Sid("popped")) {
         const auto popped=FirstArgument(message),response=SecondArgument(message);
-        if(setup::enabled&&response==SetupBody)return;
+        if((setup::enabled&&response==SetupBody)||response==menu::Sid("NR_UPDATE_BODY"))return;
         if(popped==menu::Sid(native_address::PageName)&&(response==AddressLabel||response==CopyBody))return;
         // A pop's second argument is the page's context ID. Our modal's normal
         // Cancel/pop notifications must never cancel the following native run.

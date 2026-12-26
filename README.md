@@ -24,6 +24,10 @@ An r525 guest can paste an r521 host's full **DH1** invite. For an r521 guest or
 
 Anyone with the code can try joining. Both PCs use STUN to learn their public UDP address and port. While waiting for a guest or joining, the plugin uses HTTPS to exchange encrypted setup messages through ntfy.sh and ntfy.adminforge.de. Each service sees the source IP, request timing, a derived topic and encrypted message data that it can cache. The code, peer addresses and game ports stay out of the cleartext messages. The peers learn each other's address and port. Gameplay travels directly between PCs. Some routers block direct connections even after both PCs try.
 
+### Updates
+
+Once per launch the plugin asks GitHub whether a newer release exists. GitHub sees the IP address and the time. If there is one, the No Return page offers **UPDATE** or **LATER**; nothing is downloaded before **UPDATE**. Every update is signed, and the plugin refuses a file with a wrong signature or hash. The previous version is kept as `NoReturnCoop\update\NoReturnCoop.previous`. Set `UpdateCheck=0` in `NoReturnCoop.ini` to turn the check off.
+
 ## Contribute
 
 Read **[AGENTS.md](AGENTS.md)** first; it is written for people and for AI assistants. Build with:
