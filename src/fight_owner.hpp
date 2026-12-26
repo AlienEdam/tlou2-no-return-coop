@@ -61,7 +61,12 @@ public:
         if(ended){
             if(s.episode==episode&&!s.ended)s.ended=(std::max)(at,s.started);
         }else if(episode>=s.episode||!s.Live(now)){
-            if(!s.Live(at)){s={0,at};row->decided=0;}
+            if(!s.Live(at)){
+                s={0,at};
+                // The guest came back after a pause. The host's own move can
+                // still arrive after the decision that already counts it.
+                if(!host)row->decided=0;
+            }
             if(s.episode!=episode){s.episode=episode;s.finishing=false;}
             s.seen=(std::max)(s.seen,at);s.ended=0;s.finishing=s.finishing||finishing;s.move=move;
         }

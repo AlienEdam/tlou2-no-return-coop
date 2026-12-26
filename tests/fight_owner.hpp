@@ -87,6 +87,12 @@ inline void Timelines(){
         g.Stage(1,t,false,2,false,false,1600,1600);
         Check(g.Find(1,false,t.guestId,1610).owner==Player::Host,"a new swing cannot reuse the old decision");
     }
+    {
+        fo::Book g;fo::Decisions rows{};rows[0]={t,false,1508};
+        g.Stage(1,t,false,1,false,false,1000,1000);g.Receive(1,1,rows);
+        g.Stage(1,t,true,1,false,false,1008,1016);
+        Check(g.Find(1,false,t.guestId,1032).owner==Player::Guest,"the host's late move keeps the decision");
+    }
     for(bool finish:{false,true}){
         fo::Book lost;lost.Stage(1,t,true,1,finish,false,1000,1000);
         const auto limit=1000+(finish?fo::FinishMs:fo::SilenceMs);
