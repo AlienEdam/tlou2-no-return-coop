@@ -249,6 +249,29 @@ inline void Run(){
     Check(!e::state.Find(room,false,90,1300).target);
     Check(e::Receive(packet,link,room,1060,verify)&&e::Receive(start,link,room,1070,verify));
     Check(!e::state.Find(room,false,90,1071).target);
+    {
+        namespace fo=standalone::fight_owner;
+        const auto owner=[&](e::Id now){return fo::book.Find(room,false,enemy.guestId,now).owner;};
+        fo::book.Stage(room,enemy,false,1,false,false,1100,1100);
+        fo::book.Stage(room,enemy,true,1,false,false,1150,1150);
+        link.host=true;e::state.Route(room,true);
+        e::Send(link,room,1200,sign,send,[](e::Target){return false;});
+        const auto fights=packet;
+        link.host=false;e::state.Route(room,false);
+        Check(owner(1210)==fo::Player::Host);
+        auto bad=fights;bad.back()^=1;
+        Check(!e::Receive(bad,link,room,1210,verify)&&owner(1210)==fo::Player::Host);
+        for(std::size_t cut=1;cut<=fights.size();++cut){
+            // A correctly signed short packet must fail on its own length.
+            std::vector<std::uint8_t> part(fights.begin(),fights.begin()+(fights.size()-cut));
+            if(part.size()>e::Mac){
+                part.resize(part.size()-e::Mac);const auto mac=sign(part);part.insert(part.end(),mac.begin(),mac.end());
+            }
+            Check(!e::Receive(part,link,room,1210,verify));
+        }
+        Check(owner(1210)==fo::Player::Host&&e::Receive(fights,link,room,1210,verify)&&owner(1211)==fo::Player::Guest);
+        std::puts("PASS r823 the signed host decision names the fight owner on the guest");
+    }
     e::state.Route(0,false);
     const auto gates=e::gateJournal.Json();
     for(const auto* reason:{"suppressed","lethal","no published window"})

@@ -918,7 +918,7 @@ template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,
             result==R::Refused?"lookup refused":result==R::Retry?"lookup retry":"settled",e.serial,-1,-1,result!=R::Applied);
         return result;
     }
-    auto decision=PairedFloor(body,Owner::Guest);
+    auto decision=PairedFloor(body,Owner::Guest,Finishing(e));
     if(!decision.outside)return hostResolver.Step(e,p,game);
     const auto finish=[&](R result,const char* why,float before=-1,float after=-1){
         p.melee.protectedApplied=result==R::Applied;
@@ -934,7 +934,7 @@ template<class Game> inline hits::Result ResolveGuestMelee(const hits::Event& e,
     const auto pool=current.victim.component;
     p.victim=current.victim;p.before=current.health;
     Id storage{};float hp{};
-    decision=PairedFloor(body,Owner::Guest);
+    decision=PairedFloor(body,Owner::Guest,Finishing(e));
     if(!decision.outside||!game.Stable(e,current,0)||!ReadHealth(native::game,actor,body,pool,storage,hp))
         return finish(R::Refused,"precondition changed",current.health);
     if(hp!=current.health)return finish(R::Refused,"precondition changed",current.health,hp);

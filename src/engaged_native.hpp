@@ -211,13 +211,17 @@ inline bool RefuseLocal(const std::array<mem::Handle,2>& actors,Id body,Id name,
            gc::paired_hit::Registered(body,host)!=(host?gc::paired_hit::Owner::Host:gc::paired_hit::Owner::Guest))
             reason="signed partner pair";
     }
+    bool shove=reason&&std::string_view(reason)=="signed partner pair";
     if(!reason&&bound){
-        bool finishing=false;
-        const auto fight=gc::paired_hit::FightOwner(body,&finishing);
+        fight_owner::Fight row{};
+        const auto fight=gc::paired_hit::FightOwner(body,&row);
+        // The knife finishers open with a stage of their own before the kill.
         if(gc::paired_hit::Paired(fight)&&fight!=(host?gc::paired_hit::Owner::Host:gc::paired_hit::Owner::Guest))
-            reason=finishing?"partner is finishing":finisher?"partner owns the fight":nullptr;
-        if(reason&&enemy.Matches(body))fight_shove::Ask(enemy.id,now);
+            reason=row.finishing||(row.move&&player_dodge::SignedFinisher(row.move))?"partner is finishing":
+                finisher?"partner owns the fight":nullptr;
+        shove=reason!=nullptr;
     }
+    if(shove&&enemy.Matches(body))fight_shove::Ask(enemy.id,now);
     if(!reason||!enemy.Matches(body))return false;
     if(traceGates)gateJournal.Note({scope,enemy.id,now,0,0,"native pair commit",reason,-1,int(host),name,1});
     return true;

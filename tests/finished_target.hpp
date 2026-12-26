@@ -36,6 +36,7 @@ inline void Fight(impact_release_tests::Contact& c,bool host,Id pool,const nr_en
     strike();Require(FullHealth(pool)<=0,"alone, our own swing still kills");
     stage(!host,11,false,false,now-200);stage(host,21,false,false,now-100);
     Require(ph::PairedFloor(body,own).outside&&!ph::PairedFloor(body,partner).outside,"the first player keeps the fight");
+    Require(!ph::PairedFloor(body,own,true).outside,"a finisher the other PC already allowed counts on both");
     StartHealth(pool,10);strike();
     Require(FullHealth(pool)==1,"our swing stops at one HP");
     strike();Require(FullHealth(pool)==1,"a repeat takes nothing");

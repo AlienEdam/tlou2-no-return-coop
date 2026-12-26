@@ -197,7 +197,7 @@ encounter_join::DeathAttempt ServiceTerminalFinisher(Game& game,const nr_enemy::
     if(!row.AdmitsBody(a.id,a.handle.slot,a.handle.generation))return result;
     tf::Binding live{{row.key.book,a.handle.generation,a.handle.slot,target.component},target.body};
     const auto outside=[&]{return guest_combat::paired_hit::Melee(c.event)&&
-        guest_combat::paired_hit::PairedFloor(target.body,guest_combat::paired_hit::Owner::Guest).outside;};
+        guest_combat::paired_hit::PairedFloor(target.body,guest_combat::paired_hit::Owner::Guest,guest_combat::paired_hit::Finishing(c.event)).outside;};
     const auto currentBody=[&]{
         const auto connection=CurrentLink();
         return connection.host&&connection.Same(link)&&connection.Fresh(GetTickCount64())&&worldActive&&native_join::shared.actorAllowed&&

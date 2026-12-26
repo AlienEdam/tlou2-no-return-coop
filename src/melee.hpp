@@ -500,7 +500,7 @@ class Messages {
         if(!playerDodges_||!scope||(!m.ended&&!OffensivePair::Leads(m)))return;
         const bool finisher=guest_combat::TerminalMove(m.name)||(m.performers&&terminal_tracks::Matches(
             {m.performers->player.clip,m.performers->infected.clip}));
-        fight_owner::book.Stage(scope,{m.spawner,m.ordinal,m.guestId,m.hostId},senderHost,m.episode,finisher,m.ended,at,now);
+        fight_owner::book.Stage(scope,{m.spawner,m.ordinal,m.guestId,m.hostId},senderHost,m.episode,finisher,m.ended,at,now,m.name);
     }
     void Engagement(Id scope,const Move& m,bool senderHost,Id at,Id now){
         if(!scope||engaged::state.hostScope!=scope||!m.spawner||!m.episode||

@@ -9,7 +9,7 @@
 // Tell the player why the co-op buttons are missing. The mod stops before it
 // changes the game in these cases, so the game's own screens are not available.
 namespace standalone::blocked_notice {
-enum class Why { Conflict, Refused, OtherGame };
+enum class Why { Conflict, Changed, Unknown, OtherGame };
 inline bool Ours(std::wstring name){
     std::transform(name.begin(),name.end(),name.begin(),[](wchar_t c){return static_cast<wchar_t>(std::towlower(c));});
     return name==L"noreturncoop.asi";
@@ -22,9 +22,13 @@ inline std::wstring Text(Why why,const std::vector<std::wstring>& mods){
         return text+L"This version of the game is not supported. Check the supported version in the README.";
     if(why==Why::Conflict)
         return text+L"Another co-op mod is in the game folder:\n"+list+L"\n\nRemove it and start the game again.";
+    if(why==Why::Unknown){
+        text+=L"Restart the game. If this stays, send us the newest NoReturnCoop.status file from the NoReturnCoop folder.";
+        return list.empty()?text:text+L"\n\nOther mods that are loaded:\n"+list;
+    }
     text+=L"The game's code is different from what the mod expects.";
     if(list.empty())return text+L" Remove other mods or tools that change the game, then start it again.";
-    return text+L" One of these other mods may be the reason:\n"+list+L"\n\nRemove them and start the game again.";
+    return text+L" One of these other mods may be the reason:\n"+list+L"\n\nTry starting the game without them.";
 }
 // A separate thread, so an unread message never holds the game or the mod.
 inline void Show(Why why,const std::vector<std::wstring>& mods)noexcept{

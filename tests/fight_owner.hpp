@@ -19,10 +19,12 @@ inline void Timelines(){
                 pc.book.Stage(7,t,sender,episode,finisher,ended,local?start:fo::Id(int(start)+skew),local?start:start+travel);
             }
         };
+        fo::Id packet{};
         const auto owner=[&](fo::Id now,Player want,bool finishing,const char* what){
+            pcs[1].book.Receive(7,++packet,pcs[0].book.Contested(7,now));
             for(auto& pc:pcs){
                 const auto f=pc.book.Find(7,pc.host,pc.host?t.hostId:t.guestId,now);
-                Check(f==fo::Fight{want,finishing},what);
+                Check(f.owner==want&&f.finishing==finishing,what);
             }
         };
         // r815 play2: the guest is mid combo when the host swings, and the enemy died 453 ms later.
@@ -46,6 +48,8 @@ inline void Timelines(){
     fo::Book host,guest;
     host.Stage(1,t,true,5,false,false,1100,1100);host.Stage(1,t,false,9,false,false,1000,1150);
     guest.Stage(1,t,false,9,false,false,1000,1000);guest.Stage(1,t,true,5,false,false,1100,1180);
+    Check(guest.Find(1,false,t.guestId,1200).owner==Player::Host,"the guest waits for the host's decision");
+    guest.Receive(1,2,host.Contested(1,1200));
     Check(host.Find(1,true,t.hostId,1200).owner==Player::Guest&&guest.Find(1,false,t.guestId,1200).owner==Player::Guest,
           "first start wins whatever the arrival order");
     host.Stage(1,t,false,3,false,true,1210,1210);
@@ -53,6 +57,28 @@ inline void Timelines(){
     Check(host.Find(2,true,t.hostId,1300)==fo::Fight{}&&host.Find(1,true,t.guestId,1300)==fo::Fight{},"other rooms and enemies");
     host.Stage(2,t,true,1,false,false,1310,1310);
     Check(host.Find(1,true,t.hostId,1310)==fo::Fight{}&&host.Find(2,true,t.hostId,1310).owner==Player::Host,"a new room starts clean");
+    // Review 1: a wrong travel estimate gave each PC its own winner.
+    for(int start:{-200,-16,0,16,200})for(int error:{-120,-20,0,20,120}){
+        fo::Book pcs[2];
+        const fo::Id mine=5000,theirs=fo::Id(5000+start);
+        pcs[0].Stage(1,t,true,1,false,false,mine,mine);pcs[0].Stage(1,t,false,1,false,false,fo::Id(int(theirs)+error),5400);
+        pcs[1].Stage(1,t,false,1,false,false,theirs,theirs);pcs[1].Stage(1,t,true,1,false,false,fo::Id(int(mine)-error),5400);
+        Check(pcs[1].Find(1,false,t.guestId,5400).owner==Player::Host,"undecided");
+        const auto send=pcs[0].Contested(1,5400);
+        pcs[1].Receive(1,1,send);
+        for(fo::Id now=5400;now<5890;now+=70)
+            Check(pcs[0].Find(1,true,t.hostId,now).owner==pcs[1].Find(1,false,t.guestId,now).owner,"both PCs use the host's decision");
+        auto old=send;for(auto& d:old)d.ownerHost=!d.ownerHost;
+        pcs[1].Receive(1,1,old);
+        Check(pcs[0].Find(1,true,t.hostId,5500).owner==pcs[1].Find(1,false,t.guestId,5500).owner,"a repeated packet changes nothing");
+        Check(pcs[1].Find(1,false,t.guestId,5400+fo::DecisionMs).owner==Player::Host,"a lost decision never gives the guest the last point");
+    }
+    fo::Book reused;
+    reused.Stage(1,t,true,1,false,false,1000,1000,77);
+    Check(reused.Find(1,false,t.guestId,1010,8)==fo::Fight{Player::Host,false,77},"the living body keeps its fight");
+    Check(reused.Find(1,false,t.guestId,1020,9)==fo::Fight{}&&reused.Find(1,false,t.guestId,1030,9)==fo::Fight{},"a reused number starts clean");
+    reused.Stage(1,t,false,2,false,false,1100,1100);
+    Check(reused.Find(1,false,t.guestId,1110,9).owner==Player::Guest,"and can be fought again");
     fo::Book full;
     for(unsigned i=0;i<40;++i)full.Stage(1,{100+i,0,1000+i,2000+i},true,1,false,false,1000+i,1000+i);
     Check(full.Find(1,true,2031,1050).owner==Player::Host&&full.Find(1,true,2032,1050).owner==Player::None,"a full book keeps living fights");
@@ -81,6 +107,7 @@ inline void Shove(){
     Check(w.started==3&&w.faded==3&&!r.Active(),"a grab takes over at once");
     w.free=true;w.plays=false;fs::Ask(77,9000);r.Tick(w,9000);Check(!r.Active()&&w.faded==3,"a missing clip leaves the player alone");
     w.plays=true;fs::Ask(77,9100);r.Tick(w,9100);Check(w.started==4,"a failed clip starts no cooldown");
+    r.Stop(w);Check(w.faded==4&&!r.Active(),"a room change lets go");r.Stop(w);Check(w.faded==4,"once");
     for(int turn=0;turn<8;++turn){
         const float yaw=turn*.785398f,s=std::sin(yaw),c=std::cos(yaw);
         Check(fs::Pick({3,4},yaw,{3+s,4+c})==fs::FrontClip&&fs::Pick({3,4},yaw,{3-s,4-c})==fs::BackClip,"front and back at every heading");

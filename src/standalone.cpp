@@ -1756,7 +1756,9 @@ inline std::string RefusedState(std::uintptr_t base){
         }
     }
     out<<"]}";
-    blocked_notice::Show(blocked_notice::Why::Refused,loaded);
+    const bool changed=(audit.failure.name&&audit.observed!=audit.failure.expected)||
+        (liveOk&&fileOk&&!std::equal(live.begin(),live.begin()+count,file.begin()));
+    blocked_notice::Show(changed?blocked_notice::Why::Changed:blocked_notice::Why::Unknown,loaded);
     return out.str();
 }
 DWORD WINAPI RunWorker(void* module) {

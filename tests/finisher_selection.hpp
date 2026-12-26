@@ -105,6 +105,10 @@ inline void Physical(bool host){
             c.Play(0,0);Require(SelectPair(handle,kick),"the partner opened first and keeps the finisher");
             // The game records our own swing too. Ours began before the partner's.
             fo::book.Stage(c.scope,t,host,1,false,false,now-200,now);
+            if(!host){
+                Require(SelectPair(handle,kick),"the guest waits for the host's decision");
+                fo::Decisions rows{};rows[0]={t,false,now+fo::DecisionMs};fo::book.Receive(c.scope,1,rows);
+            }
             Require(!SelectPair(handle,kick),"live own pair survives crossed stage");
             c.s.NpcAction({});
         }

@@ -146,14 +146,19 @@ inline bool Enabled(){
 }
 // The player who opened the melee keeps it. A later swing also registers a pair
 // on the swinging player's own screen, so the live action alone cannot tell.
-inline Owner FightOwner(Id body,bool* finishing=nullptr){
+inline Owner FightOwner(Id body,fight_owner::Fight* row=nullptr){
     const auto actor=Identify(body);
     if(!actor.id||!actor.Matches(body))return {};
-    const auto fight=fight_owner::book.Find(enemies::scopeVersion.load(),activeHost.load(),actor.id,GetTickCount64());
-    if(finishing)*finishing=fight.finishing;
+    const auto fight=fight_owner::book.Find(enemies::scopeVersion.load(),activeHost.load(),actor.id,GetTickCount64(),actor.handle.generation);
+    if(row)*row=fight;
     return fight.owner==fight_owner::Player::Host?Owner::Host:fight.owner==fight_owner::Player::Guest?Owner::Guest:Owner::Unknown;
 }
-inline Decision PairedFloor(Id body,Owner cause){
+// The finisher check runs on the PC that starts one. A finisher that was already
+// allowed there must also count here, or the two PCs keep different health.
+inline bool Finishing(const hits::Event& e){
+    return e.cause==hits::Cause::Finisher||e.cause==hits::Cause::SwitchbladeFinishHealth;
+}
+inline Decision PairedFloor(Id body,Owner cause,bool finishing=false){
     const bool host=activeHost.load();
     if(!Enabled()||!body||!Paired(cause)||host==activeGuest.load()||native_join::practiceProfile)return {};
     bool grabbed{};
@@ -171,7 +176,7 @@ inline Decision PairedFloor(Id body,Owner cause){
             }
         }
     }
-    if(!grabbed)if(const auto fight=FightOwner(body);Paired(fight))return {fight,cause,fight!=cause,false,true};
+    if(!grabbed)if(const auto fight=FightOwner(body);Paired(fight))return {fight,cause,fight!=cause&&!finishing,false,true};
     const bool outside=host&&Paired(owner)&&owner!=cause;
     return {owner,cause,outside,grabbed};
 }

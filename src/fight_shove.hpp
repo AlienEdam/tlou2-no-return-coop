@@ -40,6 +40,10 @@ public:
         if(!clip||!world.Play(player,clip)){++refused;return;}
         clip_=clip;player_=player;last_=now;until_=now+HoldMs;++played;
     }
+    template<class World> void Stop(World&& world){
+        if(clip_)world.Fade(player_,clip_);
+        Reset();
+    }
     void Reset(){clip_=player_=until_=last_=0;seen_=askedAt.load();}
 };
 }

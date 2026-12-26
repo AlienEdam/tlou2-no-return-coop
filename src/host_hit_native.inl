@@ -114,7 +114,7 @@ struct NativeHost {
         return writes.component.load()==o.victim.component&&writes.other.load()==o.otherDebits&&writes.ours.load()==o.ownDebits+entered;
     }
     bool Outside(const hits::Event& e)const{
-        return paired_hit::Melee(e)&&paired_hit::PairedFloor(address,paired_hit::Owner::Guest).outside;
+        return paired_hit::Melee(e)&&paired_hit::PairedFloor(address,paired_hit::Owner::Guest,paired_hit::Finishing(e)).outside;
     }
     bool ProtectMelee(const hits::Event& e)const{
         if(!row.observedHostGeneration)enemies::book.ObserveHostGeneration(row,victim.handle.generation,GetTickCount64());
