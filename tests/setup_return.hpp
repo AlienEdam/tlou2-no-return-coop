@@ -168,7 +168,7 @@ inline void EarlyBoard(){
         if(cancel){
             s.Cancel();
             Check(s.EntryReturnCurrent()&&!s.flow.Paired()&&!s.preRun.blockedStart&&!s.WaitingForArrival()&&
-                  !s.BlockBoardStart(2)&&!s.BlockBoardStart(3)&&!s.flow.LoadingGuest(ticket),"cancel leaked a board lock");
+                  s.BlockBoardStart(2)&&s.BlockBoardStart(3)&&!s.flow.LoadingGuest(ticket),"no fight alone before the menu is back");
             s.resetPending=s.leavePending=false;
             Start(s,false);
             s.local.hub=s.other.hub=Hub::Theater;s.other.scene=Scene::Hub;
