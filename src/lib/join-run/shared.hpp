@@ -186,13 +186,13 @@ struct Shared {
         if(hold)++runWaits;
         return hold;
     }
-    // Quitting to the menu while the hideout loads crashed the game or left it
-    // loading forever. Such a return waits until the player stands in the hideout.
+    // Quitting to the menu while a level loads crashed the game or left it loading
+    // forever, in the hideout (r825) and in an encounter (r828). Such a return is
+    // only asked for while the player stands in a level, also when it is asked again.
     bool returnAfterLoad{};
     bool MayQuit(Scene scene){
         std::lock_guard guard(mutex);
-        if(scene==Scene::Hub||scene==Scene::Encounter)returnAfterLoad=false;
-        return !returnAfterLoad;
+        return !returnAfterLoad||scene==Scene::Hub||scene==Scene::Encounter;
     }
     std::atomic<bool> signedStartRequired{};
     std::atomic<std::uint64_t> transitionSince{};
@@ -262,6 +262,7 @@ struct Shared {
             guestExitPlace=local.place;
             guestExitAttempt=lost&&!e.sendLeave&&flow.Client()&&entryReturnSupported&&!entryInProgress&&
                 local.scene==Scene::Encounter&&SamePlace(local.scene,local.place,local.scene,local.place)?lost:0;
+            const bool arriving=entryInProgress;
             entryInProgress=false;
             const auto why=flow.Error();
             // Freeze the reason before Stop clears this setup. An ordinary
@@ -274,7 +275,6 @@ struct Shared {
             entryReturnAttempt=(entryReturnSupported&&flow.EndedStage()==Stage::Joined&&
                 (why==Failure::EncounterWait||why==Failure::HoldoutWait||why==Failure::EntryPeerLeft||why==Failure::EncounterClock||
                  (setup::enabled&&preRun.Active()&&why==Failure::SetupCancelled)))?flow.Attempt():0;
-            returnAfterLoad=false;
             if(preRun.Active()){
                 auto& row=setupHistory.Current();
                 row.stage=flow.EndedStage();row.failure=why;row.pops=modalPops.load()-row.initialPops;
@@ -282,10 +282,10 @@ struct Shared {
                 if(entering&&entryReturnSupported&&flow.State()==Stage::Failed&&
                    (preRun.link.started||flow.EndedStage()==Stage::LoadingRun))
                     entryReturnAttempt=flow.Attempt();
-                returnAfterLoad=entering&&entryReturnAttempt;
                 unwindSetup=entering&&(preRun.hostPage||preRun.guestPage)&&!entryReturnAttempt;
                 preRun.Stop(why);selectionValid=false;characterPopped=false;
             }
+            returnAfterLoad=entryReturnAttempt&&(arriving||flow.EndedStage()!=Stage::Joined);
             EndRecord record{flow.Attempt(),frames.load(),flow.EndedStage(),flow.Error(),local.scene,peerScene,
                 spawnCheck.load(),assetState.load(),assetLoaded.load(),assetTotal.load(),trampolineBytes.load(),
                 controllers.load(),controllerSlot.load(),trampolinePrefix.load(),boardsMatch,rulesMatch,

@@ -169,6 +169,84 @@ inline void WaitingAndCleanup(){
     x.clockFault=true;
     Check(ctrl.Step(x,{}).fail==nj::Failure::EncounterClock&&ctrl.State()==wait::Reason::ClockFailure,"a refused retail hold ends the wait without reporting both players ready");
 }
+// r828 play: both maps took longer than a minute. Both PCs gave up and asked to
+// quit during the load, and neither game ever left the loading screen.
+inline void SlowLoads(){
+    for(const unsigned slowMs:{70000u,200000u,590000u}){
+        wait::Controller gate;wait::Observation x;
+        x.now=1000;x.epoch=5;x.seq=1;x.authorized=x.fresh=x.following=true;
+        x.here=Ready(1,x.now);x.peer=x.here;x.here.readyStart=x.peer.readyStart=1;
+        x.peer.scene=nj::Scene::Loading;
+        const auto arrived=x.now;
+        for(;x.now<arrived+slowMs;x.now+=500){
+            // A busy loader may miss reports. Its last one can still name the hideout.
+            x.fresh=x.now%2000!=0;x.peer.scene=x.fresh?nj::Scene::Loading:nj::Scene::Hub;
+            Check(gate.Step(x,{}).fail==nj::Failure::None,"wait for a slow partner");
+        }
+        x.fresh=true;x.peer.scene=nj::Scene::Encounter;x.peer.spawned=false;
+        const auto both=x.now;
+        for(;x.now<both+wait::ArrivalMs-500;x.now+=500)
+            Check(gate.Step(x,{}).fail==nj::Failure::None&&gate.State()!=wait::Reason::Released,"a full minute for the bodies after the load");
+        // The clocks get their usual moment to line up, however long the load was.
+        bool aligned{};
+        for(const auto placed=x.now;x.now<placed+3000&&gate.State()!=wait::Reason::Released;x.now+=100){
+            x.peer=Ready(1,x.now);x.here=x.peer;x.peer.partnerSeenStart=1;
+            Check(gate.Step(x,{}).fail==nj::Failure::None,"line up the clocks");
+            aligned|=gate.State()==wait::Reason::Alignment;
+        }
+        Check(aligned&&gate.State()==wait::Reason::Released&&!gate.Entering(),"a slow load still ends in the encounter");
+    }
+    {
+        // Alive, but never leaving its hideout: a minute is enough.
+        wait::Controller gate;wait::Observation x;
+        x.now=1000;x.epoch=5;x.seq=1;x.authorized=x.fresh=x.following=true;
+        x.here=Ready(1,x.now);x.peer=x.here;x.peer.scene=nj::Scene::Hub;
+        gate.Step(x,{});x.now+=wait::ArrivalMs;
+        Check(gate.Step(x,{}).fail==nj::Failure::EncounterWait,"a partner that never departs ends the wait");
+    }
+    // Every end of an entry waits for the level before it asks for the menu.
+    using nj::Failure;using nj::Scene;
+    for(const auto why:{Failure::EncounterWait,Failure::EntryPeerLeft,Failure::EncounterClock})for(const bool arriving:{false,true}){
+        nj::Shared s;s.entryReturnSupported=true;
+        s.flow.AcceptHost(true,true,10);s.flow.Observe(Scene::Hub,true,true);
+        s.local.scene=arriving?Scene::Loading:Scene::Encounter;s.entryInProgress=arriving;
+        s.Fail(why);
+        Check(s.EntryReturnCurrent()&&!s.entryInProgress&&s.MayQuit(Scene::Loading)==!arriving&&s.MayQuit(Scene::Menu)==!arriving&&
+              s.MayQuit(Scene::Encounter)&&s.MayQuit(Scene::Hub),"no quit into a load");
+        if(!arriving)continue;
+        wait::MenuReturn back;unsigned quits{};bool menu{};
+        const auto frame=[&](std::uint64_t now,Scene scene){return back.Step(s.entryReturnAttempt,now,[&]{return menu;},[&]{++quits;},s.MayQuit(scene));};
+        for(unsigned t=1000;t<90000;t+=16)frame(t,Scene::Loading);
+        Check(!quits,"the load finishes first");
+        frame(90000,Scene::Encounter);Check(quits==1,"quit in the first encounter frame");
+        for(unsigned t=90016;t<120000;t+=16)frame(t,Scene::Loading);
+        Check(quits==1,"nothing is asked on the way to the menu");
+        menu=true;Check(frame(120000,Scene::Menu),"the menu is confirmed");
+        s.flow.AcceptHost(true,true,130000);
+        Check(s.MayQuit(Scene::Hub),"a new session starts clean");
+    }
+    {
+        // The service still names the entry when it reports the failure itself.
+        auto& s=nj::shared;s.entryReturnSupported=true;
+        Check(s.flow.AcceptHost(true,true,10),"host accepted");s.flow.Observe(Scene::Hub,true,true);s.actorAllowed=true;
+        ej::Session session(ej::Role::Host,11);ej::BoardState board;board.known=true;board.encounters=1;
+        session.BeginStart(0,false,board,10);
+        const auto seq=session.CurrentSeq();
+        s.local=Ready(seq,1000);s.other=s.local;s.other.scene=Scene::Hub;
+        s.sessionPresent=s.peerFresh=true;
+        wait::Controller gate;std::uint64_t now=1000;
+        for(;now<1000+wait::ArrivalMs;now+=100){
+            s.otherAt=now;wait::Service(gate,now,3,session,true);
+            Check(s.flow.State()==nj::Stage::Joined&&s.entryInProgress,"waiting");
+        }
+        s.otherAt=now;wait::Service(gate,now,3,session,true);
+        Check(s.flow.Error()==Failure::EncounterWait&&s.EntryReturnCurrent()&&!s.entryInProgress&&
+              s.MayQuit(Scene::Encounter)&&!s.MayQuit(Scene::Loading),"a failed wait asks only from the level");
+        s.NewRun();s.local=s.other={};s.otherAt=0;s.entryReturnAttempt=0;
+        s.entryReturnSupported=s.sessionPresent=s.peerFresh=s.resetPending=s.leavePending=s.failurePending=s.restoreTypePending=false;
+        wait::clock.Set(0,now,wait::Mode::Idle);
+    }
+}
 inline void MissingArrival(){
     // r312's second pairing sent body-ready on both PCs, with neither spawned bit set.
     for(bool localLoads:{false,true})for(bool bothLoad:{false,true}){
@@ -180,7 +258,18 @@ inline void MissingArrival(){
         else (localLoads?x.peer:x.here).scene=nj::Scene::Loading;
         const auto expected=bothLoad?wait::Reason::LocalReplica:localLoads?wait::Reason::PeerLoad:wait::Reason::LocalLoad;
         Check(gate.Step(x,{}).fail==nj::Failure::None&&gate.State()==expected,"record the missing entry condition");
-        x.now+=wait::ArrivalMs-1;
+        if(!bothLoad){
+            // A load may take any time here, and ten minutes at the partner's PC.
+            const auto begun=x.now;
+            for(;x.now<begun+wait::PartnerLoadMs;x.now+=5000)
+                Check(gate.Step(x,{}).fail==nj::Failure::None&&gate.State()==expected&&gate.Entering(),"a slow load is not a failure");
+            if(localLoads)x.now=begun+wait::PartnerLoadMs-1;
+            else{
+                x.now+=wait::PartnerLoadMs;
+                Check(gate.Step(x,{}).fail==nj::Failure::None,"the own load never ends the session");
+                continue;
+            }
+        }else x.now+=wait::ArrivalMs-1;
         Check(gate.Step(x,{}).fail==nj::Failure::None,"allow progress through the last millisecond");
         ++x.now;
         const auto expired=gate.Step(x,{});
@@ -189,6 +278,7 @@ inline void MissingArrival(){
               "record the cause once and withdraw clock ownership");
         Check(gate.Step(x,{}).fail==nj::Failure::None,"terminal entry cannot rearm");
     }
+    SlowLoads();
     nj::Shared host,guest;host.entryReturnSupported=guest.entryReturnSupported=true;
     Check(host.flow.AcceptHost(true,true,10),"host accepted");
     host.flow.Observe(nj::Scene::Hub,true,true);

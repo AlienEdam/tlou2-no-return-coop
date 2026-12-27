@@ -459,7 +459,7 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
     if(cmd==es::HoldoutScope&&a.size()==2&&a[1]==1&&!link.host&&!nj::practiceProfile)
         *out=defense.HoldoutScope(version);
     if(cmd==es::HoldoutWait&&a.size()==2&&a[1]&&a[1]==defense.HoldoutScope(version))
-        *out=defense.WaitHoldout(version,link.host,now,link.enabled?encounter_join::MaxHoldMs:0,active);
+        *out=defense.WaitHoldout(version,link.host,now,link.enabled?encounter_join::EntryWaitMs:0,active);
     if(cmd==es::HoldoutGoal&&a.size()==2&&a[1]&&a[1]==defense.HoldoutScope(version)&&!link.host&&!nj::practiceProfile)
         *out=defense.HoldoutGuestGoal(version);
     // This verified local action runs once. Its room owns the result even

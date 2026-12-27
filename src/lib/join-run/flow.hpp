@@ -32,7 +32,9 @@ class Flow {
         return {.unpair=true,.removeActor=true,.sendLeave=notify&&hadPeer,.showFailure=failed};
     }
 public:
-    static constexpr std::uint64_t ProbeMs=2500,ConnectMs=15000,RulesMs=15000,LoadMs=180000;
+    // LoadMs only ends a load whose partner is still alive: silence ends one much sooner.
+    // A first visit can compile shaders for longer than three minutes (r828 play).
+    static constexpr std::uint64_t ProbeMs=2500,ConnectMs=15000,RulesMs=15000,LoadMs=600000;
     Stage State() const {return stage_;}
     Stage EndedStage() const {return endedStage_;}
     Failure Error() const {return failure_;}

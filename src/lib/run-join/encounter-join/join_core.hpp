@@ -936,6 +936,7 @@ inline BridgeView ReadBridgeStatus(std::string_view json) {
 // runs out. They then start together.
 inline constexpr std::uint64_t SettleMs=1000,PickedSettleMs=200; // past the setup script's spawn pick and teleport
 inline constexpr std::uint64_t MaxHoldMs=180000;  // never wait for a PC that isn't coming
+inline constexpr std::uint64_t EntryWaitMs=660000; // an arrived PC's steps outlast the friend's load and the entry limit after it
 inline constexpr std::uint64_t EvenUpMaxMs=5000;  // the most a PC stays held after both are in
 inline constexpr std::uint64_t EvenGraceMs=1500;  // and the most it waits for the other's first clock reading
 inline constexpr std::uint64_t ReadyMaxMs=20000;  // the most both wait for the characters and weapons
@@ -1030,7 +1031,9 @@ public:
         // Only a PC still held when the wait ends evens up. Once it lets go, that's it.
         if(readyEnded_ && !holding_)evened_=true;
         const bool evening=readyEnded_ && !evened_ && !clockDeaf_ && now-readyEndedAt_<EvenUpMaxMs && (leadKnown_?leadMs_>EvenLeadMs:now-bothAt_<EvenGraceMs);
-        const bool want=in.following && settled && now-loadedAt_<MaxHoldMs && (waiting || readying || evening);
+        // The entry wait ends the session when the friend isn't coming. A limit here let go of
+        // a long wait first, and the clocks were never lined up. The other two have their own.
+        const bool want=in.following && settled && (waiting || readying || evening);
         if(want && !holding_) {
             holding_=true;holdClockKnown_=false;
             if(!heldAt_)heldAt_=now;

@@ -122,8 +122,13 @@ struct Decision {
     nj::Failure fail=nj::Failure::None;
     std::uint32_t seenStart{},elapsed=nj::UnknownElapsed;
 };
-// A signed departure has already been agreed before either map can load.
+// Both departures are agreed before either map loads. This limit runs only while
+// neither PC is loading: a slow load is no reason to end the session, and ending
+// it during the load left both games on the loading screen (r828 play).
 inline constexpr std::uint64_t ArrivalMs=60000;
+// The most an arrived player waits for a partner that is alive but still loading.
+inline constexpr std::uint64_t PartnerLoadMs=nj::Flow::LoadMs;
+static_assert(ej::EntryWaitMs>=PartnerLoadMs+ArrivalMs);
 // The frame callback survives a quiet script VM. Retry the stock request until
 // the selected task confirms menu arrival, or the player starts another attempt.
 class MenuReturn {
@@ -143,7 +148,7 @@ public:
 };
 class Controller {
     ej::Barrier barrier_;
-    std::uint64_t key_{},loaded_{},departed_{};
+    std::uint64_t key_{},loaded_{},departed_{},loadingAt_{};
     bool finished_{},left_{};
     Reason reason_=Reason::Idle,lastEnd_=Reason::Idle,lastTimeoutCause_=Reason::Idle;
     std::uint32_t lastEndSeq_{};
@@ -152,7 +157,7 @@ class Controller {
         lastEnd_=why;lastEndSeq_=static_cast<std::uint32_t>(key_);reason_=why;
     }
     void Reset(std::uint64_t key){
-        key_=key;loaded_=departed_=0;finished_=left_=false;barrier_={};reason_=Reason::Idle;
+        key_=key;loaded_=departed_=loadingAt_=0;finished_=left_=false;barrier_={};reason_=Reason::Idle;
     }
 public:
     Reason State() const{return reason_;}
@@ -171,8 +176,15 @@ public:
         }
         if(!key||left_)return decision;
         const bool committed=in.here.readyStart==in.seq&&in.peer.readyStart==in.seq;
-        if(!departed_&&(committed||in.here.scene==nj::Scene::Encounter))departed_=in.now;
-        const bool expired=!finished_&&departed_&&in.now>=departed_&&in.now-departed_>=ArrivalMs;
+        if(!departed_&&(committed||in.here.scene==nj::Scene::Encounter))departed_=loadingAt_=in.now;
+        const bool loadingHere=in.here.scene==nj::Scene::Loading;
+        // A stalled loader's last packet can still describe the hideout. Its silence
+        // has a limit of its own (DisconnectTimeout).
+        const bool loadingThere=in.peer.scene==nj::Scene::Loading||(!in.fresh&&in.peer.scene!=nj::Scene::Encounter);
+        if(departed_&&(loadingHere||loadingThere))loadingAt_=in.now;
+        const auto since=[&](std::uint64_t at){return in.now>=at?in.now-at:0;};
+        const bool expired=!finished_&&departed_&&!loadingHere&&
+            (loadingThere?since(loaded_?loaded_:departed_)>=PartnerLoadMs:since(loadingAt_)>=ArrivalMs);
         auto timeout=[&](Reason cause){
             lastTimeoutCause_=cause;End(Reason::TimedOut);left_=true;++timeouts_;
             decision.fail=nj::Failure::EncounterWait;return decision;
@@ -232,6 +244,7 @@ public:
         out<<"{\"reason\":\""<<Name(reason_)<<"\",\"start\":"<<static_cast<std::uint32_t>(key_)
            <<",\"waiting\":"<<(clock.Held(now)?"true":"false")<<",\"waitStartedAt\":"<<loaded_
            <<",\"departureObservedAt\":"<<departed_<<",\"deadlineMs\":"<<ArrivalMs
+           <<",\"lastLoadingAt\":"<<loadingAt_<<",\"partnerLoadMs\":"<<PartnerLoadMs
            <<",\"lastOutcome\":\""<<Name(lastEnd_)<<"\",\"lastOutcomeStart\":"<<lastEndSeq_
            <<",\"lastTimeoutCause\":\""<<Name(lastTimeoutCause_)<<"\",\"entries\":"<<entries_
            <<",\"releases\":"<<releases_<<",\"timeouts\":"<<timeouts_<<",\"nativeHoldFrames\":"<<clock.holdCalls
@@ -250,7 +263,8 @@ template<class Observe> void Service(Controller& state,std::uint64_t now,std::ui
     in.here=join.local;in.peer=join.other;in.failure=join.flow.Error();
     const auto decision=state.Step(in,clock.Sample(in.Key(),now));
     join.pendingEntryStart=state.Pending()?in.seq:0;
-    join.entryInProgress=state.Entering();
+    // A failing entry is still an entry: its way back to the menu must wait for the load.
+    join.entryInProgress=state.Entering()||decision.fail!=nj::Failure::None;
     join.local.partnerSeenStart=decision.seenStart;
     join.local.clockStart=decision.elapsed!=nj::UnknownElapsed?in.seq:0;
     join.local.entryElapsedMs=decision.elapsed;

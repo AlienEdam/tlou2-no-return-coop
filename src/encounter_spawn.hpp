@@ -99,7 +99,7 @@ struct State {
         const auto owner=game.Owner();
         if(!owner.slot||!owner.generation)return 0;
         request={};request.token=++serial+1;request.group=group;request.place=p;
-        request.ownerSlot=owner.slot;request.generation=owner.generation;request.deadline=now+encounter_join::MaxHoldMs;
+        request.ownerSlot=owner.slot;request.generation=owner.generation;request.deadline=now+encounter_join::EntryWaitMs;
         if(group==Boss&&!game.PlayerPoint(request.opening)){request={};return 0;}
         return request.token;
     }
