@@ -154,8 +154,9 @@ struct Shared {
     bool EntryReturnCurrent() const {
         return entryReturnAttempt&&entryReturnAttempt==flow.Attempt()&&flow.State()==Stage::Failed;
     }
-    // Off in the game: in r825 play, holding the hideout script for one frame
-    // crashed the guest. Without it a guest leaves its menu once the run exists.
+    // Holding the script before any run existed crashed the guest in r825 play:
+    // the map table reads the run without checking for one. The guest now makes a
+    // run of its own first, and makes it again once the host's has arrived.
     bool hostRunWait{};
     std::uint64_t earlyTicket{};
     bool StartedEarly()const{return earlyTicket&&earlyTicket==flow.Attempt();}
@@ -166,8 +167,20 @@ struct Shared {
         hostType=mode;admittedHostHub=hub;earlyTicket=flow.Attempt();
         ++earlyStarts;Apply(effects);
     }
-    // Asked by the hideout script before it creates a run. After a failure the
-    // load must be able to finish, so nothing is held then.
+    // Attempts whose run used the host's seed, and whose run was made again.
+    std::uint64_t seededTicket{},recreatedTicket{};
+    bool OwnRunFirst()const{return StartedEarly()&&seededTicket!=flow.Attempt();}
+    enum class RunStep:unsigned{Keep,Create,Wait};
+    // The creating script asks with entering=false and makes the run again once.
+    // The step into the hideout asks with entering=true and waits for that.
+    RunStep NextRunStep(bool imported,bool entering){
+        if(HoldRun(imported))return RunStep::Wait;
+        const auto ticket=flow.Attempt();
+        if(!hostRunWait||!flow.LoadingGuest(ticket)||!OwnRunFirst()||recreatedTicket==ticket)return RunStep::Keep;
+        if(!entering)recreatedTicket=ticket;
+        return RunStep::Create;
+    }
+    // After a failure the load must be able to finish, so nothing is held then.
     bool HoldRun(bool imported){
         const bool hold=hostRunWait&&flow.LoadingGuest(flow.Attempt())&&(flow.Early()||!imported);
         if(hold)++runWaits;

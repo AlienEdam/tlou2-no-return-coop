@@ -107,7 +107,14 @@ inline void Early(){
         Check(s.HoldRun(false)&&s.HoldRun(true),"wait before the run is imported");
         if(end>1){
             Check(s.flow.StartTogether(300)&&s.HoldRun(true),"paired without a board");
+            using Step=Shared::RunStep;
+            Check(s.NextRunStep(true,false)==Step::Wait&&s.NextRunStep(true,true)==Step::Wait,"both scripts wait");
             s.flow.RunArrived();Check(s.HoldRun(false)&&!s.HoldRun(true),"release once with matching rules and board");
+            Check(s.NextRunStep(true,true)==Step::Create&&s.NextRunStep(true,true)==Step::Create,"the hideout waits for the new run");
+            Check(s.NextRunStep(true,false)==Step::Create&&s.NextRunStep(true,false)==Step::Keep&&s.NextRunStep(true,true)==Step::Keep,"made again once");
+            s.recreatedTicket=0;s.seededTicket=ticket;
+            Check(!s.OwnRunFirst()&&s.NextRunStep(true,false)==Step::Keep,"a run already made with the host's seed is kept");
+            s.seededTicket=0;
         }
         if(end==0)s.Cancel();
         else if(end==1)s.Apply(s.flow.Tick(100+Flow::LoadMs,false));

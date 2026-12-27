@@ -79,6 +79,7 @@
 #include "player_hit_feedback_native.hpp"
 #include "assault_waves.hpp"
 #include "capture_events.hpp"
+#include "capture_count.hpp"
 #include "assault_clock_native.hpp"
 #include "assault_director_script.hpp"
 #include "encounter_buddy.hpp"
@@ -442,7 +443,9 @@ void __fastcall RunInfo(void* manager,std::uint64_t runTemplate,std::uint64_t st
                     };
                     std::uint64_t ticket{};
                     {std::lock_guard lock(nj::shared.mutex);
-                        const auto active=nj::shared.flow.Attempt();if(ownsLocked(active))ticket=active;}
+                        // The run made before the host's arrived is about to be replaced.
+                        const auto active=nj::shared.flow.Attempt();
+                        if(ownsLocked(active)&&!nj::shared.OwnRunFirst())ticket=active;}
                     if(ticket){
                         auto current=[&]{
                             {std::lock_guard lock(nj::shared.mutex);if(!ownsLocked(ticket))return false;}
@@ -899,7 +902,30 @@ void ObserveCaptureArgs(capture_events::Source source,std::uint64_t count,const 
         [](auto p,auto& box){return Read(p,box);});
     if(version==enemies::scopeVersion.load())capture_events::journal.Note(version,GetTickCount64(),signal,enemies::book);
 }
+// True once the Capture count was forwarded. Otherwise only corrects an older one.
+bool CaptureCount(std::uint64_t* out,std::uint64_t count,const std::uint64_t* argv,void* context){
+    if(nj::practiceProfile||actors::departing||!enemies::worldActive)return false;
+    const auto version=enemies::scopeVersion.load();const auto now=GetTickCount64();
+    std::array<std::uint64_t,4> args{};capture_count::Boxes boxes{};
+    const bool stock=count==4&&nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),sizeof(args))&&
+        capture_count::Decode(args,[](auto p,auto& box){return Read(p,box);},boxes);
+    if(!stock&&!capture_count::counter.Due(version,now))return false;
+    const auto link=enemies::channel.Raw();
+    if(!version||!link.connected||!link.run)return false;
+    const int living=capture_count::Living(enemies::book,link.run,link.encounter);
+    if(stock){
+        const int shown=capture_count::counter.Stock(version,link.run,link.host,static_cast<int>(boxes[0].payload),living,now);
+        capture_count::Send(originalHudEvent,out,context,shown,boxes[1].payload==1);
+        return true;
+    }
+    const int shown=capture_count::counter.Follow(version,link.run,link.host,living,now);
+    std::uint64_t scratch{};
+    if(shown>=0)capture_count::Send(originalHudEvent,&scratch,context,shown,false);
+    return false;
+}
 void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::uint64_t argument=0){
+    // The widget is removed soon after the encounter ends.
+    if(event==encounter_outcome::Event::CompleteBanner||event==encounter_outcome::Event::Complete)capture_count::counter.Stop();
     using Event=encounter_outcome::Event;
     // Stock can start results after disconnect has suspended the journal.
     if(encounter_outcome::LocalResult(event))nj::shared.guestExitAttempt=0;
@@ -1136,6 +1162,7 @@ std::uint64_t* __fastcall HudEvent(std::uint64_t* out,std::uint64_t count,const 
        reinterpret_cast<std::uintptr_t>(_ReturnAddress())-gameBase==VmCallSite){
         const auto error=GetLastError();
         ObserveCaptureArgs(capture_events::Source::Hud,count,argv);
+        if(CaptureCount(out,count,argv,context)){SetLastError(error);return out;}
         std::array<std::uint64_t,5> args{};
         if((count==4||count==5)&&nj::native::ReadBytes(reinterpret_cast<std::uintptr_t>(argv),args.data(),count*8)){
             assault_waves::Boxes boxes{};
@@ -1569,6 +1596,8 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         if(!Hook(assault_clock::retail::SchemaSite,&assault_director::script::ResolveManager,assault_director::script::originalResolve)||
            !Hook(assault_waves::SendEvent.rva,&HudEvent,originalHudEvent)||
            !Hook(assault_clock::retail::TickSite,&AssaultTimerTick,assault_clock::retail::original))return start_report::Refused(__LINE__);
+        // The first two hooks install and answer the script's question. Practice has neither.
+        {std::lock_guard lock(nj::shared.mutex);nj::shared.hostRunWait=true;}
         if(!enemy_shots::Verify(base)||!enemy_shots::replay.Prepare()||
            !human_fire::Prepare(base,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);})||
            !Hook(enemy_shots::AttemptSite.rva,&enemy_shots::Attempt,enemy_shots::stockAttempt))return start_report::Refused(__LINE__);

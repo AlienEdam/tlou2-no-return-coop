@@ -40,14 +40,17 @@ inline bool FirstDown(const coop_revive::View& v,Id previous){
 }
 enum class RiseResult { Waiting,Standing,Moving };
 struct PatientStance {
-    bool attempted{},dispatched{};
+    bool attempted{},dispatched{},flat{};
     float startX{},startZ{};
     template<class Posture,class MoveInput,class Stand>
-    RiseResult Advance(std::optional<Posture> posture,Posture upright,bool request,float x,float z,MoveInput moveInput,Stand stand){
+    RiseResult Advance(std::optional<Posture> posture,Posture upright,Posture prone,bool request,float x,float z,MoveInput moveInput,Stand stand){
+        if(posture)flat=*posture==prone;
         if(posture==upright)return RiseResult::Standing;
         // A fresh confirmed patient can receive one Stand even when the query
         // is unavailable. Later requests require a positive low-posture read.
-        if(attempted&&(std::hypot(x-startX,z-startZ)>.30f||moveInput()))return RiseResult::Moving;
+        // A key press is not movement while the body is still flat. In r826 play
+        // that ended the requests and left the patient stuck on the ground.
+        if(attempted&&(std::hypot(x-startX,z-startZ)>.30f||(!flat&&moveInput()))){flat=false;return RiseResult::Moving;}
         if(request&&(posture||!dispatched)){
             if(!attempted){attempted=true;startX=x;startZ=z;}
             if(stand())dispatched=true;
@@ -59,9 +62,12 @@ struct PatientStance {
 // change on the same confirmed rescue, before the upright overlay fades away.
 struct PatientRise {
     Body body{};
-    Id binding{},episode{},until{},retryAt{};
+    static constexpr Id RiseMs=1300,FlatMs=10000;
+    Id binding{},episode{},until{},retryAt{},began{};
     bool observedDown{},confirmed{};
     PatientStance stance{};
+    // The authored finish waits only for the ordinary rise.
+    bool Rising(Id now)const{return until&&now-began<RiseMs;}
     bool NeedsFrame(Id rescued)const{return until||(observedDown&&!confirmed&&episode==rescued);}
     template<class Stand> void Tick(const coop_revive::View& v,unsigned seat,const Body& current,Id now,Stand stand){
         const auto id=seat?v.remoteEpisode:v.localEpisode;
@@ -72,10 +78,10 @@ struct PatientRise {
         if(seat?v.remoteDown:v.localDown){observedDown=true;return;}
         const auto rescued=seat?v.remoteRescuedEpisode:v.localRescuedEpisode;
         if(rescued!=episode||!observedDown)return;
-        if(until&&now>=until)until=0;
+        if(until&&now>=until&&!(!seat&&stance.flat&&now-began<FlatMs))until=0;
         if(seat&&!v.negotiated)return;
         if(!confirmed){
-            confirmed=true;until=now+1300;
+            confirmed=true;began=now;until=now+RiseMs;
         }
         if(!until)return;
         const bool request=now>=retryAt;

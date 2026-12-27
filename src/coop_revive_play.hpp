@@ -258,7 +258,7 @@ inline void PoseFrame(void* vm,const Seats& s,const coop_revive::View& view,Id n
     const performers::Pair patients{view.binding,0,bodies};
     for(unsigned i=0;i<2;++i)
         p.rise[i].Tick(view,i,bodies[i],now,[&](bool request){return cast.StandPatient(patients,i,request,p.rise[i].stance);});
-    performers::show.Tick(view,bodies,now,cast,p.rise[performers::show.pair.patient].until!=0);
+    performers::show.Tick(view,bodies,now,cast,p.rise[performers::show.pair.patient].Rising(now));
     if(view.terminal||!view.binding){p={};return;}
     ClearArrow(vm,s,view.localDown,now);
     if(view.localDown){

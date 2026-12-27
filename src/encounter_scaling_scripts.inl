@@ -4,7 +4,7 @@ namespace scaling_vm {
 #include "theater_script.inl"
 enum class Edit { Clock,Spawn,Full,Health,Garage,PhaseMain,Attached,Listener,Thresholds,Released,Split,
                   Received,Entered,Restored,Detached,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals,ArcadeThreshold,ArcadeTrigger,ArcadeMembers,ArcadeTimer,Preparation,BagOpen,BagClose,PrepEnd,LiveMenu,
-    CourtOpening,CourtWait,CourtMembers,CourtPhase,CourtSet,Rifle,CombatPoll,SearchDeath,SearchTension,MolotovWait,Molotov,RevolverWait,Revolver,Handover,CourtRequest,MainBar,DetachedBar,RatResults,AwaitRun};
+    CourtOpening,CourtWait,CourtMembers,CourtPhase,CourtSet,Rifle,CombatPoll,SearchDeath,SearchTension,MolotovWait,Molotov,RevolverWait,Revolver,Handover,CourtRequest,MainBar,DetachedBar,RatResults,AwaitRun,EnterHub};
 struct Route {
     const char* manager;const char* state;const char* track;unsigned index,kind;Id event,hash;
     Edit edit;std::array<unsigned,2> strings{};
@@ -68,7 +68,8 @@ constexpr Route routes[]{
     {"ss-bloater-king","phase-one","main",0,0,0,0x4d4c71cc0df6f476,Edit::Released},
     {"ss-bloater-king","phase-two","main",0,0,0,0x86efbda662ddbb69,Edit::Entered},
     {"ss-bloater-king","phase-three","main",0,0,0,0x9a584d23eedcebc9,Edit::Entered},
-    {"ss-encounter-manager","generate-run","main",1,0,0,0xf20d4c491a48f181,Edit::AwaitRun}
+    {"ss-encounter-manager","generate-run","main",6,0,0,0xb1441279e602248b,Edit::AwaitRun},
+    {"ss-encounter-manager","generate-run","main",0,3,0,0xf1f2fbbddd82b878,Edit::EnterHub,{5}}
 };
 // A busy publication is neither a multiplier nor a setter refusal.
 // Re-enter at the observation, before any write or stock side effect.
@@ -247,9 +248,36 @@ inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Progr
         PhaseScript(c,route,fn.count);
     else if(route.edit==Edit::LiveMenu)PauseMenu(c);
     else if(route.edit==Edit::AwaitRun){
-        // Before stock creates anything: ask, wait one frame, ask again.
-        auto stock=c.Redirect(0);const auto again=c.Pc();
-        c.Event(es::AwaitRun,46);AwaitBoss(c,again,46);c.Resume(0,stock);
+        // Stock already waits here for the vendor script, with a run of its own that
+        // the other hideout scripts can read. Wait on for the host's run, then make
+        // the run again with the stock calls, before anyone is told about it.
+        const auto stock=c.Redirect(9);const auto again=c.Pc();
+        c.Op(U16,45,0);c.Event(es::AwaitRun,46,{45});AwaitBoss(c,again,46);
+        const auto keep=c.JumpTo(IfNot,46);
+        c.Call(Sid("run-gen--reset-run-svars"),46,{},false);
+        c.Call(Sid("run-gen--has-custom-run?"),40,{},false);
+        const auto rolled=c.JumpTo(IfNot,40);
+        c.Field("get-symbol","darray-run-structure",41);
+        c.Call(Sid("run-gen--generate-curated-run"),46,{41},false);
+        const auto made=c.JumpTo(Branch,0);
+        c.Here(rolled);
+        c.Call(Sid("run-gen--roll-template"),40,{},false);c.SetField("set-symbol","template",40);
+        c.Sym(40,Sid("collectible-rogue-test-note"));c.Call(Sid("remove-treasure"),46,{40});
+        c.Field("get-symbol","darray-run-structure",41);c.Field("get-symbol","template",42);
+        c.Call(Sid("run-gen--generate-run"),46,{41,42},false);
+        c.Field("get-symbol","template",42);c.Call(Sid("template--get-run-length"),40,{42},false);
+        c.SetField("set-int32","run-length",40);
+        c.Here(made);
+        c.Field("get-symbol","template",42);c.Field("get-symbol","darray-run-structure",41);
+        c.Call(Sid("rogue-set-run-info"),46,{42,41});
+        c.Here(keep);c.body.push_back(stock);
+    }
+    else if(route.edit==Edit::EnterHub){
+        // Checked every frame. The player may already stand in the hideout.
+        const auto stock=c.Redirect(7);
+        c.Op(U16,45,1);c.Event(es::AwaitRun,46,{45});
+        const auto ready=c.JumpTo(IfNot,46);c.JumpTo(Branch,0,33);
+        c.Here(ready);c.Resume(7,stock);
     }
     else if(route.edit>=Edit::CourtOpening)ScriptBoss(c,route.edit);
     else if(route.edit>=Edit::Preparation)Preparation(c,route.edit);

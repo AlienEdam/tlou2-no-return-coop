@@ -160,7 +160,7 @@ inline void NativeDecision(bool remote){
     const auto tick=[&](rv::Id ms){
         rise.Tick(view,i,body,ms,[&](bool request){
             ++reads;
-            return rise.stance.Advance(posture,1,request,x,4.f,[&]{return !remote&&movingInput;},[&]{
+            return rise.stance.Advance(posture,1,2,request,x,4.f,[&]{return !remote&&movingInput;},[&]{
                 ++dispatches;
                 if(failures){--failures;return false;}
                 ++commands;return true;
@@ -181,6 +181,20 @@ inline void NativeDecision(bool remote){
     tick(3350);
     posture.reset();tick(3600);
     Need(commands==3&&!rise.until,"the owner's movement input and observer's patient displacement each end retries before another stance override");
+    // r826 play: revived but flat on the ground, with a movement key held.
+    rise={};view=Held(remote);commands=0;movingInput=false;tick(20000);posture=2;Finished(view,remote);tick(20050);
+    movingInput=true;
+    for(rv::Id ms=20075;ms<=25000;ms+=25)tick(ms);
+    Need(remote?!rise.until:(rise.until&&commands>25),"a key held while flat does not end the stand requests");
+    Need(!rise.Rising(25000),"the authored finish does not wait for a stuck patient");
+    if(!remote){
+        for(rv::Id ms=25025;ms<=31000;ms+=25)tick(ms);
+        Need(!rise.until&&commands<70,"stand requests for a stuck patient are bounded");
+        rise={};view=Held(remote);tick(40000);posture=2;Finished(view,remote);tick(40050);tick(43000);
+        x+=.35f;tick(43200);Need(!rise.until,"crawling away ends the requests");
+        rise={};view=Held(remote);tick(50000);posture=2;Finished(view,remote);tick(50050);tick(53000);
+        posture=1;tick(53025);Need(!rise.until,"standing ends the requests");
+    }
 }
 
 inline void Run(){

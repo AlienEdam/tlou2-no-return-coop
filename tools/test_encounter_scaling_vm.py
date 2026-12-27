@@ -303,35 +303,61 @@ class HostRun(Vm):
     """A guest in the hideout before the host's run arrives."""
     def __init__(self, asks):
         super().__init__()
-        self.asks, self.frames, self.order = asks, 0, []
+        self.asks, self.order, self.vendor = asks, [], 2
+        self.create, self.custom, self.entering = False, False, 0
+        self.own = {sid("darray-run-structure"): 71, sid("template"): 5}
 
     def call(self, name, args):
         if name == sid("send-event"):
-            assert args == [sid("nr-await-host-run")]
+            assert args == [sid("nr-await-host-run"), self.entering]
             self.order.append("ask")
             self.asks -= 1
-            return sid("nr-theater-pending") if self.asks >= 0 else 0
+            return sid("nr-theater-pending") if self.asks >= 0 else int(self.create)
         if name == sid("wait-one-frame"):
             self.order.append("frame")
             return 0
-        self.order.append(name)
-        return 0
+        if name == sid("is-script-running?"):
+            self.vendor -= 1
+            return int(self.vendor < 0)
+        if name == sid("get-symbol"):
+            assert args[1] == sid("self")
+            return self.own[args[0]]
+        if name in (sid("set-symbol"), sid("set-int32")):
+            assert args[2] == sid("self")
+            self.own[args[0]] = args[1]
+            return 0
+        self.order.append((name, *args))
+        return {sid("run-gen--has-custom-run?"): int(self.custom), sid("run-gen--roll-template"): 9,
+                sid("template--get-run-length"): 6, sid("encounter--player-in-hub?"): 1,
+                sid("is-final-build?"): 1}.get(name, 0)
 
 
 def host_run(directory):
-    paths = [p for p in directory.glob("ss-encounter-manager-*.bin")]
-    code = program(max(paths, key=lambda p: int(p.stem.rsplit("-", 1)[1])))
-    stock = None
+    paths = sorted(directory.glob("ss-encounter-manager-*.bin"), key=lambda p: int(p.stem.rsplit("-", 1)[1]))
+    wait, enter = map(program, paths[-2:])
+    run = [(sid(n), *a) for n, *a in (
+        ("run-gen--reset-run-svars",), ("run-gen--has-custom-run?",), ("run-gen--roll-template",),
+        ("remove-treasure", sid("collectible-rogue-test-note")), ("run-gen--generate-run", 71, 9),
+        ("template--get-run-length", 9), ("rogue-set-run-info", 9, 71))]
+    custom = [(sid(n), *a) for n, *a in (
+        ("run-gen--reset-run-svars",), ("run-gen--has-custom-run?",), ("run-gen--generate-curated-run", 71),
+        ("rogue-set-run-info", 5, 71))]
     for asks in (0, 1, 300):
+        for create, made in ((False, None), (True, False), (True, True)):
+            v = HostRun(asks)
+            v.create, v.custom = create, bool(made)
+            v.run(wait, 0)
+            tail = [] if not create else custom if made else run
+            assert v.order == ["frame"]*2+["ask", "frame"]*asks+["ask"]+tail
+            assert v.own.get(sid("run-length")) == (6 if create and not made else None)
+    for asks, create, enters in ((1, False, False), (0, True, False), (0, False, True)):
         v = HostRun(asks)
-        assert v.run(code, 0) is None
-        waits, tail = v.order[:2*asks], v.order[2*asks:]
-        assert waits == ["ask", "frame"]*asks and tail[0] == "ask"
-        assert len(tail) == 2 and tail[1] not in ("ask", "frame")
-        assert stock in (None, tail[1])
-        stock = tail[1]
-    assert stock == sid("run-gen--reset-run-svars")
-    print("PASS r821 run creation waits a frame at a time, then runs the stock action once")
+        v.create, v.entering = create, 1
+        v.run(enter, 0)
+        assert v.order.count("ask") == 1 and "frame" not in v.order
+        assert ((sid("go"), sid("respite"), 1) in v.order) == enters
+        assert ((sid("rogue-set-run-active"), 1) in v.order) == enters
+    print("PASS r827 the guest waits with a run of its own, then makes the run once with stock calls and enters the hideout")
 
 
 def main(directory, roster_file):

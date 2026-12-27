@@ -1,10 +1,37 @@
 #pragma once
 #include "../src/capture_events.hpp"
+#include "../src/capture_count.hpp"
 #include "../src/lib/enemy/types.hpp"
 #include <fstream>
 
 namespace capture_event_tests {
 namespace ce=standalone::capture_events;
+inline void CaptureCount(){
+    namespace cc=standalone::capture_count;namespace start=encounter_start;
+    start::Box number{0,0,start::IntTag},first{0,0,start::BoolTag};
+    const auto read=[](std::uint64_t p,start::Box& b){b=*reinterpret_cast<const start::Box*>(p);return true;};
+    std::array<std::uint64_t,4> args{standalone::assault_waves::UpdateEnemies,cc::Widget,
+        reinterpret_cast<std::uint64_t>(&number),reinterpret_cast<std::uint64_t>(&first)};
+    cc::Boxes boxes{};
+    Check(cc::Decode(args,read,boxes)&&!boxes[0].payload,"Capture count decoded");
+    Check(!cc::Decode(std::span(args).first(3),read,boxes),"short message refused");
+    args[1]=standalone::assault_waves::Widget;Check(!cc::Decode(args,read,boxes),"Assault widget left alone");
+    cc::Counter c;
+    Check(c.Stock(7,3,false,10,10,1000)==10&&!c.Due(7,1050)&&c.Due(7,1100)&&!c.Due(8,1300),"opening and pacing");
+    Check(c.Stock(7,3,false,0,1,2000)==1,"zero while one enemy lives draws one");
+    Check(c.Follow(7,3,false,1,2100)==-1&&c.Follow(7,3,false,-1,2200)==-1,"steady or unreadable roster sends nothing");
+    Check(c.Follow(7,3,false,0,2300)==0&&c.Follow(7,3,false,0,2400)==-1,"the last death crosses it out once");
+    Check(c.Stock(7,3,true,4,-1,3000)==4&&c.Follow(7,3,true,2,3100)==-1,"never below the game's own count");
+    Check(c.Follow(8,4,true,5,3200)==-1,"another encounter sends nothing");
+    c.Stop();Check(!c.Due(7,9000)&&c.Follow(7,3,true,9,9000)==-1,"nothing after the encounter ended");
+    std::uint64_t out{},seen{};
+    static std::uint64_t got[3];
+    cc::Send(+[](std::uint64_t* o,std::uint64_t n,const std::uint64_t* a,void*)->std::uint64_t*{
+        got[0]=n;got[1]=reinterpret_cast<const start::Box*>(a[2])->payload;got[2]=reinterpret_cast<const start::Box*>(a[3])->payload;return o;
+    },&out,&seen,1,false);
+    Check(got[0]==4&&got[1]==1&&!got[2],"forwarded message");
+    std::cout<<"PASS r827 Capture never draws fewer enemies than are alive\n";
+}
 namespace aw=standalone::assault_waves;
 using ce::Id;
 using ce::Outcome;
@@ -28,7 +55,7 @@ struct Roster {
         return true;
     }
 };
-inline void Units(){
+inline void Units(){CaptureCount();
     const auto prev=standalone::trace_options::wave;
     standalone::trace_options::wave=true;
     auto log=std::make_unique<ce::Journal>();

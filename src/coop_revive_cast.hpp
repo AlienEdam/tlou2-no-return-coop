@@ -86,7 +86,7 @@ struct NativeCast {
     bool StandPatient(const Pair& p,unsigned i,bool request,PatientStance& stance)const{
         return On(p,i,[&]{
             const auto& root=seats.root[i].v;
-            const auto result=stance.Advance(Stance(vm),retail::Stand,request,root[0],root[2],
+            const auto result=stance.Advance(Stance(vm),retail::Stand,retail::Prone,request,root[0],root[2],
                 [&]{return PatientMoveInput(i);},[&]{
                     if(!Control(vm,retail::Stand))return false;
                     ++patientStandRequests[i];return true;

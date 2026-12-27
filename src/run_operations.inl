@@ -120,7 +120,7 @@ std::uint64_t* __fastcall SeedHook(std::uint64_t* out,std::uint64_t argc,const s
         hooks.rules.Note(outcome);
         hooks.rules.lastSeedAsked.store(asked);
         hooks.rules.lastSeedUsed.store(outcome.Applied()?rules->seed:asked);
-        if(outcome.Applied())hooks.rules.seedForced.fetch_add(1);
+        if(outcome.Applied()){hooks.rules.seedForced.fetch_add(1);nj::shared.seededTicket=ticket;}
         else nj::shared.Fail(nj::Failure::Incompatible);
         return true;
     };
