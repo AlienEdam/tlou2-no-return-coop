@@ -239,7 +239,20 @@ inline void ConfirmedHumanRelocation(){
         o.received.move.serial==147&&o.played.pair==o.pair;};
     next.nativeStartIssued=true;Check(refuse(),"issued successor cannot relocate");next.nativeStartIssued=false;
     ++r.pair.attacker.handle.generation;Check(refuse(),"recycled attacker refused");--r.pair.attacker.handle.generation;
-    ++r.pair.defenderBody;Check(refuse(),"simultaneous unverified defender change refused");--r.pair.defenderBody;
+    // Both bodies can move at once. Only the live proof of both may follow them.
+    ++r.pair.defenderBody;
+    Check(!pd::PrepareSignedStage(o.played,next,r,o.received,{},[](const auto&,Id){return false;})&&
+        o.received.move.serial==147&&o.played.pair==o.pair&&!next.copyRelocated,"simultaneous unverified defender change refused");
+    ++r.pair.defender.handle.generation;Check(refuse(),"recycled defender refused with a moved partner");--r.pair.defender.handle.generation;
+    {
+        auto played=o.played;auto received=o.received;pd::Waiting both{r.move,58340796};
+        Check(pd::PrepareSignedStage(played,both,r,received,{},verify)&&received.pair==r.pair&&played.pair==r.pair&&
+            both.copyRelocated&&both.arrival==58340796&&played.lastSignedPlayback==147,"proved move of both bodies keeps the fight and its clock");
+        ++r.pair.attackerBody;
+        Check(!pd::PrepareSignedStage(played,both,r,received,{},verify),"second partner move refused after both moved");
+        --r.pair.attackerBody;
+    }
+    --r.pair.defenderBody;
     Check(!pd::PrepareSignedStage(o.played,next,r,o.received,{},[](const auto&,Id){return false;}),
         "a failed roster, seat or deadline proof keeps the old binding");
     Check(pd::PrepareSignedStage(o.played,next,r,o.received,{},verify)&&o.received.move.serial==148&&
