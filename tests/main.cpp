@@ -1296,6 +1296,7 @@ namespace human_follow_tests {void Run();}
 #include "finished_target.hpp"
 #include "blocked_notice.hpp"
 #include "fight_owner.hpp"
+#include "explosion_start.hpp"
 #include "finisher_selection.hpp"
 #include "hostage.hpp"
 #include "captive_sync.hpp"
@@ -1699,7 +1700,7 @@ int main(int argc,char** argv){
         if(argc==2&&std::string_view(argv[1])=="paired-melee-hit-checks"){
             R17ContactUnits();
             std::puts("PASS r609 38 ms stomp requires direct owner evidence");
-            fight_owner_tests::Timelines();fight_owner_tests::Shove();blocked_notice_tests::Run();
+            fight_owner_tests::Timelines();fight_owner_tests::Shove();blocked_notice_tests::Run();explosion_start_tests::Run();
             paired_melee_hit_tests::Run();r30_health_fixture::Units();r39_combat_tests::Units();knife_finish_health_tests::Run();r34_weapon_tests::Units();return 0;
         }
         if(argc==2&&std::string_view(argv[1])=="failed-board-checks"){

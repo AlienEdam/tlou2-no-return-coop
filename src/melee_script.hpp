@@ -3,6 +3,7 @@
 #include "camera_history.hpp"
 #include "human_melee_hooks.hpp"
 #include "guest_dodge.hpp"
+#include "explosion_start.hpp"
 #include "grab.hpp"
 #include "melee.hpp"
 #include "commands.hpp"
@@ -274,6 +275,9 @@ inline void Receive(const nr_enemy::Link& link,Id scope,Id now,PendingMoves& wor
     Move next{};Id observed{};
     while(messages.Take(scope,now,next,&observed)){
         if(!next.npcAttacks)camera_history::Stage(camera_history::Kind::Poll,scope,link,next,now,observed);
+        // Kept for either target: the copy's own explosion follows the host's.
+        if(!link.host&&next.npcAttacks&&!next.ended&&Spore(next.name)&&LocalObservationAge(now,observed)<PhaseWindow::Life)
+            explosion_start::host.Note(scope,next.spawner,next.ordinal,next.name,observed);
         const auto path=PlaybackFor(link.host,next.npcAttacks,next.partnerTarget);
         if(path==Playback::Invalid||path==Playback::HostNpc||(!next.npcAttacks&&!next.witnessedPair&&!PairedAction(next.name)))continue;
         Pending* same{};Pending* target{};Pending* free{};
@@ -432,6 +436,11 @@ inline void Replay(void* context,const nr_enemy::Link& link,Id version,Id now,Pe
         defense.Observe(currentActors,now);Hold(seat,version,pair.enemy.id,now+120);return;
     }
     if(p.attempted||p.verified){trace(Stage::Awaiting);return;}
+    // A late explosion would run from its first frame after the host's cloud. The
+    // ordinary copy already shows the host's drawn animation.
+    if(Spore(m.name)&&!explosion_start::Ask(explosion_start::Path::Signed,version,m.spawner,m.ordinal,pair.enemy.id,m.name,now)){
+        trace(Stage::Awaiting);return;
+    }
     const bool occupiedNpc=npcMove.move&&((npcMove.defender&&npcMove.defender!=pair.player.id&&npcMove.attacker!=pair.player.id)||
         (ordinary&&PairedAction(npcMove.move)));
     if(!CanEnter(true,m.name,npcMove.move,playerBusy,occupiedNpc,true)){

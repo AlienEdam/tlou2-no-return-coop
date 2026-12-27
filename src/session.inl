@@ -69,6 +69,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
         out<<",\"bossTest\":";boss_test::Write(out,boss_test::journal.Last());
     }
     out<<",\"sporeClouds\":";spores::journal.Json(out);
+    out<<",\"explosionStarts\":";explosion_start::journal.Json(out);
     out<<",\"enemyPlacements\":";evidence::spawns.Json(out);
     out<<",\"physicalPositionWrites\":";evidence::physical.Json(out);
     out<<",\"physicalJumps\":";evidence::jumps.Json(out);

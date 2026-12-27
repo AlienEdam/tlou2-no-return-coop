@@ -758,9 +758,24 @@ inline std::uintptr_t Selected(void* args,bool continuation){
     SetLastError(stockError);return result;
 }
 inline bool PauseLocalStart(void* args,const char* path);
+// An explosion is not in the paired move lists below, so stock took every start as its own.
+inline bool HoldExplosion(void* args,explosion_start::Path path){
+    if(!spores::authority.suppress.load(std::memory_order_relaxed)||native_join::practiceProfile||
+       !enemies::worldActive.load(std::memory_order_relaxed)||(melee::incomingNpc.Any()&&melee::incomingNpc.Current()))return false;
+    melee_trace::ErrorState preserve;
+    const auto data=reinterpret_cast<std::uintptr_t>(args);
+    std::uintptr_t definition{};Id name{};mem::Handle attacker{};
+    if(!data||!mem::Read(data,definition)||!mem::Read(definition,name)||!melee::Spore(name)||!mem::Read(data+8,attacker))return false;
+    const auto actor=guest_combat::Identify(mem::Resolve(attacker));
+    const auto v=enemies::FindActor(actor);
+    const auto now=GetTickCount64();
+    const auto link=enemies::CurrentLink();
+    if(link.host||!link.Fresh(now)||!v.key||!v.paired||!v.alive||!v.peerAlive||v.friendly)return false;
+    return !explosion_start::Ask(path,enemies::scopeVersion.load(),v.key.spawner,v.key.occurrence,actor.id,name,now);
+}
 inline std::uintptr_t NaturalImplementation(void* args){return Selected(args,false);}
 inline std::uintptr_t __fastcall Natural(void* args){
-    if(PauseLocalStart(args,"AI"))return 0;
+    if(PauseLocalStart(args,"AI")||HoldExplosion(args,explosion_start::Path::Ai))return 0;
     human_melee_trace::Selection trace(human_melee_trace::Route::Ai,args);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::AiCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::AiCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
@@ -770,6 +785,7 @@ inline std::uintptr_t __fastcall Natural(void* args){
 }
 inline std::uintptr_t NaturalPhaseImplementation(void* args){return Selected(args,true);}
 inline std::uintptr_t __fastcall NaturalPhase(void* args){
+    if(HoldExplosion(args,explosion_start::Path::Continuation))return 0;
     human_melee_trace::Selection trace(human_melee_trace::Route::Continuation,args);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::AutoCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::AutoCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
@@ -1206,7 +1222,7 @@ inline std::uintptr_t FromScriptImplementation(void* args,grapple_rescue::Select
     SetLastError(stockError);return instance;
 }
 inline std::uintptr_t __fastcall FromScript(void* args){
-    if(PauseLocalStart(args,"script"))return 0;
+    if(PauseLocalStart(args,"script")||HoldExplosion(args,explosion_start::Path::Script))return 0;
     human_melee_trace::Selection trace(human_melee_trace::Route::Script,args);
     namespace mt=::standalone::melee_trace;
     mt::Call edge(mt::ScriptCommit,mt::Word(args),0,0,0,_ReturnAddress(),mt::Active(mt::ScriptCommit)?(mt::SelectedSubject(mt::Word(args))):-1);
