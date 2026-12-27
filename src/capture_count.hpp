@@ -9,6 +9,20 @@ using Id=std::uint64_t;
 using Box=encounter_start::Box;
 inline constexpr Id Widget=encounter_start::Sid("canvas.hudRoot.hud-siege1");
 inline constexpr Id CheckMs=100;
+// From the game's own Capture display: ten or more enemies are a number, fewer are
+// icons. It crosses out "most seen minus alive" from the start of its row. The row's
+// length is not in the script; nine is inferred, as icons are only used below ten.
+// Then 14 enemies with 5 alive cross out all nine. Start the row again when the
+// number turns into icons.
+inline constexpr int FirstNumber=10;
+struct Icons {
+    int most{};
+    bool Restart(int shown,bool opening){
+        const bool again=opening||(shown>0&&shown<FirstNumber&&most>=FirstNumber);
+        most=again?shown:(std::max)(most,shown);
+        return again;
+    }
+};
 using Boxes=std::array<Box,2>;
 template<class Read> bool Decode(std::span<const Id> args,Read read,Boxes& boxes){
     Boxes b{};
@@ -18,10 +32,10 @@ template<class Read> bool Decode(std::span<const Id> args,Read read,Boxes& boxes
     boxes=b;return true;
 }
 // Enemies this player can still see. A dead or departed one never counts.
-template<class Book> int Living(const Book& book,unsigned run,unsigned encounter){
+template<class Book,class Member> int Living(const Book& book,unsigned run,unsigned encounter,Member member){
     int n=0;
     const bool known=book.TryCaptureRoster(run,encounter,[&](const auto& v,unsigned,bool gone,Id died,Id,bool){
-        n+=v.key&&v.alive&&!v.killed&&!v.peerKilled&&!gone&&!died;
+        n+=v.key&&member(v)&&v.alive&&!v.killed&&!v.peerKilled&&!gone&&!died;
     });
     return known?n:-1;
 }
@@ -31,16 +45,19 @@ class Counter {
     std::atomic<Id> active_{};
     Id next_{};
     int raw_{},shown_{};
+    Icons icons_{};
     std::array<Row,128> rows_{};
     Id total_{};
     void Add(Id tick,Id version,unsigned run,bool host,bool stock,int living){
         rows_[total_++%rows_.size()]={tick,version,run,host,stock,raw_,living,shown_};
     }
 public:
-    // The game's own update. Returns the number to draw.
-    int Stock(Id version,unsigned run,bool host,int raw,int living,Id now){
+    // The game's own update. Returns the number to draw. Sets opening to restart the icons.
+    int Stock(Id version,unsigned run,bool host,int raw,int living,Id now,bool& opening){
         std::lock_guard guard(lock_);
+        if(active_!=version)icons_={};
         raw_=raw;shown_=(std::max)(raw,living);active_=version;next_=now+CheckMs;
+        opening=icons_.Restart(shown_,opening);
         Add(now,version,run,host,true,living);
         return shown_;
     }
@@ -51,12 +68,12 @@ public:
         next_=now+CheckMs;return true;
     }
     // Between the game's updates. Returns a new number to draw, or -1.
-    int Follow(Id version,unsigned run,bool host,int living,Id now){
+    int Follow(Id version,unsigned run,bool host,int living,Id now,bool& opening){
         std::lock_guard guard(lock_);
         if(active_!=version||living<0)return -1;
         const int wanted=(std::max)(raw_,living);
         if(wanted==shown_)return -1;
-        shown_=wanted;Add(now,version,run,host,false,living);
+        shown_=wanted;opening=icons_.Restart(wanted,false);Add(now,version,run,host,false,living);
         return wanted;
     }
     void Stop(){active_=0;}

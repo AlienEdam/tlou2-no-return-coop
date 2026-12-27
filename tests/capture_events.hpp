@@ -16,16 +16,46 @@ inline void CaptureCount(){
     Check(cc::Decode(args,read,boxes)&&!boxes[0].payload,"Capture count decoded");
     Check(!cc::Decode(std::span(args).first(3),read,boxes),"short message refused");
     args[1]=standalone::assault_waves::Widget;Check(!cc::Decode(args,read,boxes),"Assault widget left alone");
-    cc::Counter c;
-    Check(c.Stock(7,3,false,10,10,1000)==10&&!c.Due(7,1050)&&c.Due(7,1100)&&!c.Due(8,1300),"opening and pacing");
-    Check(c.Stock(7,3,false,0,1,2000)==1,"zero while one enemy lives draws one");
-    Check(c.Follow(7,3,false,1,2100)==-1&&c.Follow(7,3,false,-1,2200)==-1,"steady or unreadable roster sends nothing");
-    Check(c.Follow(7,3,false,0,2300)==0&&c.Follow(7,3,false,0,2400)==-1,"the last death crosses it out once");
-    Check(c.Stock(7,3,true,4,-1,3000)==4&&c.Follow(7,3,true,2,3100)==-1,"never below the game's own count");
-    Check(c.Follow(8,4,true,5,3200)==-1,"another encounter sends nothing");
-    c.Stop();Check(!c.Due(7,9000)&&c.Follow(7,3,true,9,9000)==-1,"nothing after the encounter ended");
+    cc::Counter c;bool opening{};
+    Check(c.Stock(7,3,false,10,10,1000,opening)==10&&!c.Due(7,1050)&&c.Due(7,1100)&&!c.Due(8,1300),"opening and pacing");
+    Check(c.Stock(7,3,false,0,1,2000,opening)==1,"zero while one enemy lives draws one");
+    Check(c.Follow(7,3,false,1,2100,opening)==-1&&c.Follow(7,3,false,-1,2200,opening)==-1,"steady or unreadable roster sends nothing");
+    Check(c.Follow(7,3,false,0,2300,opening)==0&&c.Follow(7,3,false,0,2400,opening)==-1,"the last death crosses it out once");
+    Check(c.Stock(7,3,true,4,-1,3000,opening)==4&&c.Follow(7,3,true,2,3100,opening)==-1,"never below the game's own count");
+    Check(c.Follow(8,4,true,5,3200,opening)==-1,"another encounter sends nothing");
+    c.Stop();Check(!c.Due(7,9000)&&c.Follow(7,3,true,9,9000,opening)==-1,"nothing after the encounter ended");
     std::uint64_t out{},seen{};
     static std::uint64_t got[3];
+    // The game's own drawing rules, with the nine icons its row is taken to hold.
+    struct Screen {
+        int most{},last{-1},icons{},crossed{},number{};
+        void Update(int count,bool open){
+            if(open)most=0;
+            most=(std::max)(most,count);
+            if(count==last)return;
+            last=count;icons=crossed=number=0;
+            if(count>=10){number=count;return;}
+            for(int i=0;i<9&&i<most;++i){++icons;crossed+=i<most-count;}
+        }
+        int Alive()const{return number?number:icons-crossed;}
+    };
+    Screen old;old.Update(14,true);for(int n=13;n>=5;--n)old.Update(n,false);
+    Check(old.icons==9&&old.crossed==9,"14 enemies: every icon crossed out with five alive");
+    for(int total=1;total<=30;++total)for(int late:{0,3}){
+        cc::Counter k;Screen screen;cc::Id now=1000;bool open=true;
+        {const int shown=k.Stock(5,1,false,total,total,now,open);screen.Update(shown,open);}
+        for(int alive=total-1;alive>=0;--alive){
+            // The roster can hold the icon a moment longer than the game's own count.
+            open=false;{const int shown=k.Stock(5,1,false,alive,alive+(late?1:0),now+=200,open);screen.Update(shown,open);}
+            if(late){open=false;const int next=k.Follow(5,1,false,alive,now+=200,open);if(next>=0)screen.Update(next,open);}
+            Check(screen.Alive()==alive,"the display matches the living enemies");
+            if(total<10)Check(screen.icons==total,"a normal Capture is drawn as before");
+        }
+        Check(!screen.number&&screen.icons==screen.crossed&&screen.icons==(total<10?total:9),"all crossed out only at the end");
+        if(late)for(int again:{12,9,4}){open=false;{const int shown=k.Stock(5,1,false,again,again,now+=200,open);screen.Update(shown,open);}
+            Check(screen.Alive()==again,"later enemies are counted too");}
+    }
+    std::puts("PASS r832 Capture shows every living enemy, also with ten or more");
     cc::Send(+[](std::uint64_t* o,std::uint64_t n,const std::uint64_t* a,void*)->std::uint64_t*{
         got[0]=n;got[1]=reinterpret_cast<const start::Box*>(a[2])->payload;got[2]=reinterpret_cast<const start::Box*>(a[3])->payload;return o;
     },&out,&seen,1,false);

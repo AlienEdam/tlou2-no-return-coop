@@ -742,7 +742,8 @@ inline bool SetOrdinaryRoot(std::uint64_t spawner,const nr_enemy::Binding& bindi
     const native_join::native::Handle handle{slot,binding.generation,0};
     if(!root_write::Current(root_write::Writer::EnemyWorld,binding.actor&&native_join::native::Resolve(handle)==binding.actor,binding.actor))return false;
     if(boss_schedule::ScriptPlacement(binding.id))return false;
-    if(boss_infected::RattlerKey(spawner,binding.id)&&!IndependentRootSpace(binding.actor))return false;
+    if(boss_infected::RattlerKey(spawner,binding.id)&&(!IndependentRootSpace(binding.actor)||
+       !boss_infected::Freed(scopeVersion.load(),{binding.id,slot,binding.generation})))return false;
     if(infected_recovery::Supported(spawner)){
         const auto life=enemy_death::retail::ReadBound(enemy_animation::game,binding.actor,binding.id,binding.generation);
         if(life!=enemy_death::Life::Alive){
@@ -1408,6 +1409,7 @@ inline HumanStance HumanStanceAt(unsigned slot,std::uintptr_t actor,std::uint64_
 inline bool PresentRoot(const enemy_animation::Map& map,const RootPose* visual,std::uint64_t now,const nr_enemy::pose::Frame* source,
                         const r97_commands::Actor* frameActor,const RootPose* setterProposal=nullptr){
     if(dog::Recipe(map.spawner)||boss_schedule::ScriptPlacement(map.id))return false;
+    if(!boss_infected::MayMove(map.spawner,map.scope,{map.id,map.handle,map.generation}))return false;
     if(host_root::Enabled()&&infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(map.spawner))){
         host_root::Body body{};enemy_animation::Map resolved{};
         return host_root::ForActor(map.actor,body,resolved)&&resolved.actor&&host_root::Present(body,resolved,now);
@@ -2031,7 +2033,8 @@ struct PoseAdapter : nr_enemy::Adapter {
         // An older peer, or a peer still waiting for stock release, has no
         // matching name. Do not park the guest's own AI in AwaitHost.
         if(view.enrolledHandle&&boss_infected::RattlerKey(view.key.spawner,view.key.id)&&
-           (!view.paired||view.peerId!=view.key.id||!view.peerAlive))return true;
+           (!view.paired||view.peerId!=view.key.id||!view.peerAlive||
+            !boss_infected::Freed(scopeVersion.load(),{view.key.id,view.enrolledHandle,view.enrolledGeneration})))return true;
         if(!physical.id||view.slot>=victim_roots::Slots)return false;
         const auto version=scopeVersion.load();
         const auto& offer=victim_roots::offers[view.slot];
@@ -2181,7 +2184,8 @@ inline void CaptureHost(Adapter& native,const nr_enemy::Link& link,std::uint64_t
         if(view.enrolledHandle&&boss_infected::RattlerKey(view.key.spawner,view.key.id)){
             const auto actor=native_join::native::Resolve({view.enrolledHandle,view.enrolledGeneration});
             if(!boss_infected::PublishRoot(scope,{view.key.id,view.enrolledHandle,view.enrolledGeneration},now,
-               view.paired&&view.peerAlive&&view.peerId==view.key.id&&actor&&IndependentRootSpace(actor)))continue;
+               view.paired&&view.peerAlive&&view.peerId==view.key.id&&actor&&IndependentRootSpace(actor)&&
+               boss_infected::Freed(scope,{view.key.id,view.enrolledHandle,view.enrolledGeneration})))continue;
         }
         const auto reading=native.Read(view.key.id);
         if(!reading.valid){

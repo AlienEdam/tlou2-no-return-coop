@@ -325,6 +325,8 @@ inline bool ForActor(std::uintptr_t actor,Body& body,Map& map){
         return false;
     }
     if(v.slot>=bodies.size())return false;
+    // Still on its chain: leave every write to the map.
+    if(!boss_infected::MayMove(v.key.spawner,scopeVersion.load(),{v.key.id,who.handle.slot,who.handle.generation}))return false;
     body=bodies[v.slot].load();
     if(!infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(v.key.spawner))&&
        !body.dog&&!(body.human&&body.key==v.key&&HumanCandidate(v)))return false;

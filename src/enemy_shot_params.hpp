@@ -32,6 +32,12 @@ inline bool ReadShot(const Parameters& local,Id weapon,std::uintptr_t source,std
     if(shot.Valid())return true;
     if(why)*why=Gate::ShotFields;return false;
 }
+// The host fires before it hears about the guest's strike. The late shot would
+// come from an enemy that is already in this player's melee move.
+template<class Handle> bool OwnMelee(const std::array<Handle,2>& roles,const Handle& self,const Handle& shooter){
+    const auto same=[](const Handle& a,const Handle& b){return a.slot&&a.slot==b.slot&&a.generation==b.generation;};
+    return (same(roles[0],self)&&same(roles[1],shooter))||(same(roles[1],self)&&same(roles[0],shooter));
+}
 inline std::optional<Launch> Restore(Parameters& params,const Shot& shot,const Vec& aim,mem::Handle shooter,mem::Handle target){
     params.Put(0x40,shooter);params.Put(0x50,target);params.Put(0x100,shot.trackTarget?target:mem::Handle{});
     params.Put(0x10,static_cast<std::uint8_t>(shot.hasAim));

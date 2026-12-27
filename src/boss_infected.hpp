@@ -34,11 +34,17 @@ constexpr unsigned Family(Id sub){
     return room?room->family:0;
 }
 constexpr unsigned NameIndex(Id id){
-    for(unsigned i=0;i<Names.size();++i)if(Names[i]==id)return i;
-    return static_cast<unsigned>(Names.size());
+    const auto at=std::lower_bound(Names.begin(),Names.end(),id);
+    return static_cast<unsigned>((at!=Names.end()&&*at==id?at:Names.end())-Names.begin());
 }
 constexpr bool Known(Id id){return NameIndex(id)<Names.size();}
 constexpr bool OrdinaryRoom(Id node,Id sub){const auto* room=boss_rooms::Find(sub);return room&&node==Assault&&room->node==node;}
+// Every encounter that is not a boss fight shares one set of rules for its chained
+// infected. The run, encounter, attempt and scope keep the rooms apart.
+constexpr bool ChainedRoom(Id node,Id sub){
+    const auto* room=boss_rooms::Find(sub);
+    return node&&sub&&node!=boss_rooms::Boss&&(!room||room->node==node);
+}
 struct Encounter {
     Id node{},sub{},attempt{};
     std::uint32_t start{};
@@ -47,8 +53,9 @@ struct Encounter {
 };
 inline std::atomic<Encounter> current{};
 constexpr Encounter Context(Id node,Id sub,std::uint32_t start,Id attempt,bool ready,bool samePlace){
-    if(!ready||!start||(!SupportedRoom(node,sub)&&!(OrdinaryRoom(node,sub)&&attempt&&samePlace)))return {};
-    return {node,sub,attempt,start};
+    if(!ready||!start)return {};
+    if(SupportedRoom(node,sub))return {node,sub,attempt,start};
+    return ChainedRoom(node,sub)&&attempt&&samePlace?Encounter{Assault,Rattler,attempt,start}:Encounter{};
 }
 constexpr Id ScriptId(Id spawner,std::uint16_t occurrence);
 // A named Super Stalker is distinct from an ordinary Stalker.
@@ -114,8 +121,13 @@ constexpr Id NamedKey(Id sub,Id id,Id archetype,unsigned npcClass=0,unsigned ske
     }
     if(infected){
         if(!SupportedBody(id,archetype))return 0;
-    }else if(sub!=Rattler||!Known(id)||infected_archetype::FromActor(archetype)!=infected_archetype::Kind::Clicker)return 0;
-    Id hash=infected?Sid("nr-boss-named-infected"):Sid("nr-encounter-named-infected");
+    }else{
+        if(sub!=Rattler||!Known(id)||!archetype||archetype==DogType)return 0;
+        Id hash=Sid("nr-encounter-chained-infected");
+        for(unsigned i=0;i<8;++i)hash=(hash^static_cast<std::uint8_t>(id>>(i*8)))*1099511628211ULL;
+        return hash;
+    }
+    Id hash=Sid("nr-boss-named-infected");
     for(const auto word:{sub,id,archetype})for(unsigned i=0;i<8;++i)
         hash=(hash^static_cast<std::uint8_t>(word>>(i*8)))*1099511628211ULL;
     return hash;
@@ -195,6 +207,20 @@ inline bool Released(Id scope,Candidate body,Id now){
     const auto r=releases[i].load();
     return r.scope==scope&&r.handle==body.handle&&r.generation==body.generation&&r.at&&now>=r.at&&now-r.at<=150;
 }
+// Set once this PC's own body is off its chain and under free AI. Until then the
+// body stays where the map holds it. Hits and deaths do not wait for this.
+inline std::array<std::atomic<Release>,Names.size()> freed{};
+inline void Free(Id scope,Candidate body,Id now){
+    const auto i=NameIndex(body.id);
+    if(i<Names.size())freed[i].store({scope,body.handle,now,body.generation});
+}
+inline bool Freed(Id scope,Candidate body){
+    const auto i=NameIndex(body.id);
+    if(i>=Names.size())return false;
+    const auto r=freed[i].load();
+    return scope&&r.scope==scope&&r.handle==body.handle&&r.generation==body.generation;
+}
+inline bool MayMove(Id spawner,Id scope,Candidate body){return !RattlerKey(spawner,body.id)||Freed(scope,body);}
 struct Motion {
     Id received{},age{},beforeAt{},afterAt{};
     wave_spawns::Point host{},before{},after{};

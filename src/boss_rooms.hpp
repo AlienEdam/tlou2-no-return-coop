@@ -1,5 +1,6 @@
 #pragma once
 #include "infected_archetype.hpp"
+#include <algorithm>
 #include <array>
 #include <span>
 
@@ -17,7 +18,28 @@ constexpr Id CourtWaves=Sid("ss-bloater-king-infected-waves"),SplitOwner=Sid("ss
 constexpr Id Special=Sid("npc-infected-super-stalker-3"),Captain=Sid("npc-super-slaver-1");
 constexpr Id Bloater=Sid("npc-rog-arcade-bloater-1");
 constexpr Id Reinforcements=Sid("ss-t2r-flo-arcade-bloater-fight-reinforcements");
-constexpr std::array<Id,3> Names{7832596307242700966ULL,7832598506265957388ULL,7832599605777585599ULL};
+// Rattler maps place chained infected by name: "chained-inf-npc-<n>", with a map
+// prefix in some. They are the same map actors on both PCs and never come from a wave.
+constexpr Id Numbered(Id name,unsigned n){
+    Id hash=(name^'-')*1099511628211ULL;
+    if(n>=10)hash=(hash^('0'+n/10))*1099511628211ULL;
+    return (hash^('0'+n%10))*1099511628211ULL;
+}
+constexpr auto ChainedNames(){
+    std::array<Id,99+2+4*9+20> out{};
+    unsigned i=0;
+    for(unsigned n=1;n<=99;++n)out[i++]=Numbered(Sid("chained-inf-npc"),n);
+    out[i++]=Sid("chained-inf-npc-01");out[i++]=Sid("chained-inf-npc-02");
+    for(const auto map:{Sid("hardware-chained-inf-npc"),Sid("capitol-hill-chained-inf-npc"),
+                        Sid("farm-fight-chained-inf-npc"),Sid("street-patrol-chained-inf-npc")})
+        for(unsigned n=1;n<=9;++n)out[i++]=Numbered(map,n);
+    for(unsigned n=1;n<=20;++n)out[i++]=Numbered(Sid("npc-chained-infected"),n);
+    std::sort(out.begin(),out.end());
+    return out;
+}
+inline constexpr auto Names=ChainedNames();
+static_assert(Numbered(Sid("chained-inf-npc"),4)==7832596307242700966ULL&&Numbered(Sid("chained-inf-npc"),13)==17365435427286474850ULL&&
+              Sid("hardware-chained-inf-npc-1")==17865662473773340954ULL);
 enum class Identity {InfectedName,HumanName,RestrainedName,Constructor,Returned};
 enum class Health {Stock,Setup};
 enum class Arrivals {None,Repeat,Original,Host};
@@ -60,9 +82,7 @@ inline constexpr Role resort[]{
     {"guard",0,Identity::HumanName,Health::Stock,Opening}
 };
 inline constexpr Role rattler[]{
-    {"clicker",Names[0],Identity::RestrainedName,Health::Stock,Opening,Kind::Clicker},
-    {"clicker",Names[1],Identity::RestrainedName,Health::Stock,Opening,Kind::Clicker},
-    {"clicker",Names[2],Identity::RestrainedName,Health::Stock,Opening,Kind::Clicker}
+    {"chained infected",0,Identity::RestrainedName,Health::Stock,Opening}
 };
 inline constexpr Role arcade[]{
     {"bloater",Bloater,Identity::Constructor,Health::Setup,Opening,Kind::Bloater},

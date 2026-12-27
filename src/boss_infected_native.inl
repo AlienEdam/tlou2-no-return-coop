@@ -16,6 +16,14 @@ inline bool BossDog(std::uintptr_t actor){
     return dog::pins&&BossFamily(actor)==boss_infected::DogFamily&&native_join::native::Read(actor+0x40,type)&&type&&
         enemy_ping_stock::retail::IsDog(base,type);
 }
+// A shared body can still hang on its chain. Watch for its release on this PC.
+inline void WatchChain(boss_infected::Room room,boss_infected::Row& row,std::uint64_t now){
+    if(row.released||room.sub!=boss_infected::Rattler)return;
+    const native_join::native::Handle handle{row.body.handle,row.body.generation};
+    const auto actor=native_join::native::Resolve(handle);
+    if(actor&&guest_combat::Identify(actor).id==row.body.id&&FreeOpening({row.body.id,actor,row.body.generation,row.body.handle},row,now))
+        boss_infected::Free(room.scope,row.body,now);
+}
 inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss_infected::Room room,
                                   boss_infected::Row& row,std::uint64_t now){
     const auto& candidate=row.body;
@@ -33,6 +41,7 @@ inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss
         row.peer=local.peerId;row.peerAlive=local.peerAlive;row.peerDead=local.peerKilled;
         if(local.killed){row.dead=now;return "local roster dead";}
         if(!life.valid)return "different or retired life";
+        WatchChain(room,row,now);
         row.paired=life.pairedAt;
         // Leave all ongoing live replication and already bound deaths to the roster.
         if(row.paired)return row.recovered?"late death bound":"bound";
@@ -94,7 +103,7 @@ inline const char* InspectBossBody(void* context,const nr_enemy::Link& link,boss
             if(wave_spawns::ValidPoint(row.initial))row.initialAt=now;
             else row.initial={};
         }
-        if(!FreeOpening(body,row,now))return "stock placement";
+        WatchChain(room,row,now);
     }
     const auto latest=channel.Raw();
     if(!latest.Same(link)||latest.host!=link.host||!latest.Fresh(query.Tick())||room.scope!=scopeVersion.load()||

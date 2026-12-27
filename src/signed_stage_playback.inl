@@ -49,6 +49,14 @@ inline bool CurrentHumanEnd(const ReceivedStage& receipt,Id scope,const Move& en
     return scope&&receipt.scope==scope&&receipt.pair==pair&&!m.ended&&end.ended&&end.serial>m.serial&&
         m.witnessedPair==end.witnessedPair&&m.name==end.name&&m.phase==end.phase&&melee::SameVictimEpisode(m,end);
 }
+// A target that moved after its last hit must still be able to end the fight.
+template<class Verify>
+inline bool FollowHumanEnd(ReceivedStage& receipt,Id scope,const Move& end,const Pair& pair,Verify verify){
+    if(!receipt.human||!receipt.pair.defenderBody||!pair.defenderBody||receipt.pair.defenderBody==pair.defenderBody)return false;
+    auto moved=receipt;moved.pair.defenderBody=pair.defenderBody;
+    if(!CurrentHumanEnd(moved,scope,end,pair)||!verify())return false;
+    receipt.pair=moved.pair;return true;
+}
 inline bool EndOfUnplayedEpisode(const ReceivedStage& receipt,const Mirror& play,Id scope,const Move& end,const Pair& pair){
     const auto& last=receipt.move;
     return scope&&receipt.scope==scope&&receipt.pair==pair&&!(play.scope==scope&&play.episode==end.episode)&&
@@ -250,11 +258,14 @@ inline bool PrepareSignedStage(Mirror& play,Waiting& h,const Replay& r,ReceivedS
             !h.trace.placement.issued&&!h.trace.placement.verified&&expected.defenderBody==r.pair.defenderBody;
         const bool humanEdge=r.humanTarget&&r.unified&&r.nativePlayerAttack&&!h.observeOnly&&
             (!action||(!action->start.Blocked()&&!action->placement.issued&&!action->placement.verified))&&
-            !h.trace.placement.issued&&!h.trace.placement.verified&&expected.defenderBody==r.pair.defenderBody&&
+            !h.trace.placement.issued&&!h.trace.placement.verified&&
             ((h.binding.scope==r.scope&&h.binding.first.serial&&(!first.phase.index||trace.receivedPredecessorSerial))||
              (!h.binding.scope&&(inherited||(receivedEpisode&&SignedSuccessor(received.move,first))||
                 (!receivedEpisode&&sameEpisode&&play.lastSignedPlayback==play.last.serial&&SignedSuccessor(play.last,first)))));
-        if(why==ChangedAttackerBody&&expected.attackerBody&&expected.defenderBody&&r.pair.attackerBody&&r.pair.defenderBody&&
+        // The human moves in memory as often as the partner does. The same live proof
+        // binds the new address, or every later hit of this fight would be refused.
+        if((why==ChangedAttackerBody||(why==ChangedDefenderBody&&r.humanTarget))&&
+           expected.attackerBody&&expected.defenderBody&&r.pair.attackerBody&&r.pair.defenderBody&&
            !h.nativeStartIssued&&!h.submitted.returned.instance&&!h.returnedDodge.action.instance&&
            (r.humanTarget?humanEdge:(playerEdge||chain||RelocatableTerminalSuccessor(play,r,first)))){
             relocation=why;return true;

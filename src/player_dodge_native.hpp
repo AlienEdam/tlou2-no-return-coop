@@ -3011,6 +3011,8 @@ inline void Script(void* context,Id now,bool held){
             HistoryFor(next).Note(next,"copy-ignored",link,0,"bound human stage lost target proof");
             consume(false);continue;
         }
+        if(next.ended&&humanStage&&fresh&&bound)FollowHumanEnd(receivedStage,scope,next,p,
+            [&]{return LiveSignedDefender(context,link,scope,next,p);});
         if(next.ended&&receivedStage.scope==scope&&receivedStage.human&&receivedStage.move.episode==next.episode&&
            (!humanStage||!CurrentHumanEnd(receivedStage,scope,next,p))){
             HistoryFor(next).Note(next,"copy-ignored",link,0,"END differs from latest bound human stage");
@@ -3094,7 +3096,7 @@ inline void Script(void* context,Id now,bool held){
             if(next.ended){
                 const bool signedTarget=humanStage||r20_off_guard::Infected(p.defenderBody);
                 const auto verifyEnd=[&]{
-                    return !humanStage&&LiveSignedDefender(context,link,scope,next,p)&&signed_stage::InWindow(arrival,GetTickCount64());
+                    return LiveSignedDefender(context,link,scope,next,p)&&signed_stage::InWindow(arrival,GetTickCount64());
                 };
                 if(signedTarget&&index&&PendingSignedEnd(waiting[index-1],scope,next,p,verifyEnd)){++index;continue;}
                 const auto reason=mirror.IgnoreReason(next,p);

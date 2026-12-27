@@ -914,15 +914,18 @@ bool CaptureCount(std::uint64_t* out,std::uint64_t count,const std::uint64_t* ar
     if(!stock&&!capture_count::counter.Due(version,now))return false;
     const auto link=enemies::channel.Raw();
     if(!version||!link.connected||!link.run)return false;
-    const int living=capture_count::Living(enemies::book,link.run,link.encounter);
+    const int living=capture_count::Living(enemies::book,link.run,link.encounter,
+        [](const auto& v){return !boss_infected::RattlerKey(v.key.spawner,v.key.id);});
     if(stock){
-        const int shown=capture_count::counter.Stock(version,link.run,link.host,static_cast<int>(boxes[0].payload),living,now);
-        capture_count::Send(originalHudEvent,out,context,shown,boxes[1].payload==1);
+        bool opening=boxes[1].payload==1;
+        const int shown=capture_count::counter.Stock(version,link.run,link.host,static_cast<int>(boxes[0].payload),living,now,opening);
+        capture_count::Send(originalHudEvent,out,context,shown,opening);
         return true;
     }
-    const int shown=capture_count::counter.Follow(version,link.run,link.host,living,now);
+    bool opening=false;
+    const int shown=capture_count::counter.Follow(version,link.run,link.host,living,now,opening);
     std::uint64_t scratch{};
-    if(shown>=0)capture_count::Send(originalHudEvent,&scratch,context,shown,false);
+    if(shown>=0)capture_count::Send(originalHudEvent,&scratch,context,shown,opening);
     return false;
 }
 void ObserveOutcome(encounter_outcome::Event event,std::uint64_t symbol=0,std::uint64_t argument=0){

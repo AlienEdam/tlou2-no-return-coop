@@ -126,6 +126,12 @@ inline void RunSet(std::span<const Name> cases,bool assault){
         const auto original=en::book.Local(name.id);
         Check(original.alive&&original.peerAlive&&original.paired&&original.enrolledHandle==scene.handle&&
               original.enrolledGeneration==gen,"motion test starts on the enrolled life");
+        const bi::Candidate chained{name.id,scene.handle,gen};
+        if(bi::RattlerKey(row.spawner,name.id)){
+            if(bi::Freed(Guest.scope,chained))bi::freed[bi::NameIndex(name.id)]=bi::Release{};
+            Check(!bi::MayMove(row.spawner,Guest.scope,chained),"nobody moves a body that is still chained");
+            bi::Free(Guest.scope,chained,tick);
+        }
         bool changed=false;
         for(unsigned elapsed=0;;elapsed+=step){
             if(!changed&&elapsed>=delay){

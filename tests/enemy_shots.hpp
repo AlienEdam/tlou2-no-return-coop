@@ -24,7 +24,18 @@ inline es::Shot Observed(bool guestVictim,unsigned ordinal){
     Check(!es::ReadShot(native,Pistol,0x1000,8,seats,resolve,[](auto)->std::optional<es::Vec>{return {};},shot),"refuse a stale shooter generation");
     return shot;
 }
+inline void OwnMeleeShots(){
+    const Handle self{10,4},shooter{20,7},other{30,1},reused{20,8},none{};
+    using Roles=std::array<Handle,2>;
+    Check(es::OwnMelee(Roles{self,shooter},self,shooter)&&es::OwnMelee(Roles{shooter,self},self,shooter),
+          "the enemy in this player's melee cannot shoot out of it");
+    Check(!es::OwnMelee(Roles{self,other},self,shooter)&&!es::OwnMelee(Roles{self,none},self,shooter)&&
+          !es::OwnMelee(Roles{self,shooter},self,reused)&&!es::OwnMelee(Roles{other,shooter},self,shooter)&&
+          !es::OwnMelee(Roles{none,none},self,none),"every other shot still lands");
+    std::puts("PASS r832 no late shot from the enemy in this player's own melee");
+}
 inline void Units(){
+    OwnMeleeShots();
     auto s=Observed(true,0);float moved{};
     const auto aim=es::Aim(s,es::Vec{11.08f,0,10},moved);
     Check(std::abs(moved-1.08f)<.0001f&&std::abs(aim[0]-14.08f)<.0001f&&aim[1]==2,

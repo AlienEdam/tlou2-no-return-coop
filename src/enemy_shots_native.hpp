@@ -225,6 +225,13 @@ inline bool MayDischarge(const Context& c,Ptr shooter,Id now,Gate* failure){
     return c.aiHandoff?enemy_weapons::HandoffClear(c.npc,shooter,view,c.scope,now,failure):
                        enemy_weapons::Eligible(c.npc,shooter,view,c.scope,now,failure);
 }
+inline bool InOwnMelee(const guest_combat::Actor& shooter){
+    const auto body=mem::Player(0);const auto self=guest_combat::Identify(body);
+    if(!self.id)return false;
+    const auto live=player_dodge::StageController(self,body);
+    std::array<mem::Handle,2> roles{};
+    return live&&live->instance&&mem::Read(live->instance+0x1108,roles)&&OwnMelee(roles,self.handle,shooter.handle);
+}
 struct Call {Replay frame{};const Parameters* args{};Player player{};mem::Handle victim{};Id claimedAt{};bool entered{};Gate failure{};};
 inline bool StockCopy(Ptr gun,const Parameters& params){
     const auto destination=gun+0xdb0;
@@ -359,6 +366,11 @@ inline void Pump(Id now){
             const auto seat=enemy_awareness::LocalSeat(false,static_cast<unsigned>(s.player));
             target=guest_combat::Identify(c->seats[seat]).handle;
             if(!target.slot||mem::Resolve(target)!=c->seats[seat]){channel.Failed(*e,Gate::SeatTarget);return;}
+        }
+        if(s.player==Player::Guest&&enemy_animation::Family(shooter)==2&&InOwnMelee(c->npc)){
+            if(!channel.Consume(l,scope,e->serial,now,"in-own-melee"))return;
+            journal.Add({l,b.target,e->serial,s.weapon,0,s.player,"in-own-melee"});
+            continue;
         }
         Call call;call.frame.context=*c;call.frame.origin=e->proof.origin;call.frame.serial=e->serial;
         call.player=s.player;call.victim=target;

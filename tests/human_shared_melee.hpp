@@ -182,7 +182,9 @@ inline void Cases(){
     }
     Waiting p31{d.Move(31),100};++d.pair.defenderBody;
     Replay guest(8,false);Waiting p42{guest.Move(42),100};guest.pair.defenderBody=0;
-    Check(!d.Bind(p31)&&!guest.Bind(p42)&&d.received.move.serial==30,"M008 P31 and P42 refuse changed or missing targets");
+    Check(!d.Bind(p31,100,false)&&!guest.Bind(p42)&&d.received.move.serial==30,"M008 P31 and P42 refuse unproved or missing targets");
+    ++d.pair.defender.handle.generation;
+    Check(!d.Bind(p31)&&d.received.move.serial==30,"M008 P31 refuses another life at the new address");
     Replay e(11);e.Seed(421);
     for(unsigned wire=422;wire<=441;++wire){
         Waiting h{e.Move(wire),100};
@@ -266,7 +268,8 @@ inline void Boundaries(){
         case 17:++h.move.phase.previous;break;
         case 18:++x.pair.enemy.occurrence;break;
         }
-        Check(!x.Bind(h)&&x.received.move==saved.move&&x.received.pair==saved.pair&&!h.copyRelocated,
+        // A moved human follows only with live proof. MovedTarget covers the proved move.
+        Check(!x.Bind(h,100,variant!=6)&&x.received.move==saved.move&&x.received.pair==saved.pair&&!h.copyRelocated,
               "changed identity, role, track, deadline or issued start cannot transfer");
     }
     Replay x(2);x.Seed(127);
@@ -440,6 +443,44 @@ inline void UncertainStarts(){
               x.played.lastSignedPlayback==(adopted?proof.move.serial:0),"creation or observation survives removal");
     }
     std::puts("PASS r798 B2 unknown or occupied controller, script fault, positive result and created then removed action never reissue");
+}
+// r826 play2, episode 16 on the watching PC: the human moved after the opening and all
+// ten later stages were refused. Real messages of M008 with a supplied move.
+inline void MovedTarget(){
+    for(bool host:{true,false})for(unsigned moves:{1u,3u})for(bool copyToo:{false,true}){
+        Replay x(8,host);
+        constexpr unsigned first=26;
+        x.Seed(first);
+        const auto original=x.pair;
+        for(unsigned wire=first+1;wire<=first+4;++wire){
+            if(wire-first<=moves)++x.pair.defenderBody;
+            if(copyToo&&wire==first+1)++x.pair.attackerBody;
+            Waiting h{x.Move(wire),100};
+            Check(x.Bind(h)&&x.received.pair==x.pair&&h.binding.pair==x.pair&&x.received.move.serial==wire&&
+                  h.trace.receivedPredecessorSerial==wire-1,"each later hit follows the moved human");
+        }
+        Check(!(x.received.pair==original)&&!x.calls,"a new address starts nothing by itself");
+    }
+    for(auto seen:{Relocation::Pair,Relocation::Copy,Relocation::Target,Relocation::UnknownCopy,Relocation::UnknownTarget,Relocation::Empty}){
+        Replay x(8);x.Seed(26);x.relocation=seen;const auto original=x.pair;++x.pair.defenderBody;
+        Waiting h{x.Move(27),100};
+        const bool known=seen!=Relocation::UnknownCopy&&seen!=Relocation::UnknownTarget;
+        const bool bound=x.Bind(h);
+        Check(bound?known:x.received.pair==original,"an unreadable controller keeps the old binding");
+        Check(seen!=Relocation::Empty||bound,"a free pair follows");
+    }
+    // The end of the fight, with and without proof, for this life only.
+    for(bool proof:{true,false}){
+        Replay x(8);x.Seed(26);
+        auto end=x.Move(26);end.ended=true;++end.serial;
+        const auto original=x.pair;++x.pair.defenderBody;
+        Check(!pd::CurrentHumanEnd(x.received,x.scope,end,x.pair),"the moved target used to lose its end");
+        Check(pd::FollowHumanEnd(x.received,x.scope,end,x.pair,[&]{return proof;})==proof&&
+              pd::CurrentHumanEnd(x.received,x.scope,end,x.pair)==proof&&(proof||x.received.pair==original),"only a proved move ends the fight");
+        auto other=x.pair;++other.defender.handle.generation;++other.defenderBody;
+        Check(!pd::FollowHumanEnd(x.received,x.scope,end,other,[]{return true;}),"another life cannot end it");
+    }
+    std::puts("PASS r832 a human that moves in memory keeps its fight and its end");
 }
 // The archived M026 messages and spacing are real. The binding, refusal,
 // inventory, controller changes and copy move are supplied by this replay.
@@ -778,7 +819,8 @@ inline void ProofIdentity(){
         case 9:x.host=false;break;
         }
         Waiting bad{proof,145};
-        Check(!x.Bind(bad,145)&&x.received.move==original.move&&x.received.pair==pair&&!x.calls,
+        // A moved human (0) follows only with live proof. MovedTarget covers the proved move.
+        Check(!x.Bind(bad,145,change!=0)&&x.received.move==original.move&&x.received.pair==pair&&!x.calls,
               "changed target, identity, owner, role, root or proof cannot take over an action");
         x.pair=pair;x.host=true;
         Waiting good{Proof(original.move),150};
@@ -825,5 +867,5 @@ inline void Priority(){
     }
     std::puts("PASS r798 exact human comparison, phase continuation, tie, unknown order, action and actor turnover");
 }
-inline void Run(){Cases();Boundaries();LateProof();DeclinedStarts();RetryMessages();UncertainStarts();FailedRelocation();IndependentStarts();RetainedVictim();PlayerTrack();StrikeIdentity();Predecessor();ActionHistory();ProofIdentity();Priority();}
+inline void Run(){Cases();MovedTarget();Boundaries();LateProof();DeclinedStarts();RetryMessages();UncertainStarts();FailedRelocation();IndependentStarts();RetainedVictim();PlayerTrack();StrikeIdentity();Predecessor();ActionHistory();ProofIdentity();Priority();}
 }

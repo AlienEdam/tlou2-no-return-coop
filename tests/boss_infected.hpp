@@ -257,9 +257,9 @@ constexpr bi::Room RattlerRoom(bool host=false){
 }
 struct OpeningLife {Id id,key;unsigned host,guest;};
 constexpr OpeningLife extras[]{
-    {7832596307242700966ULL,1964762068183491235ULL,209614,290060},
-    {7832598506265957388ULL,15461823580479729739ULL,209619,290065},
-    {7832599605777585599ULL,1021680477407310268ULL,209623,290069}
+    {7832596307242700966ULL,bi::NamedKey(bi::Rattler,7832596307242700966ULL,Clicker),209614,290060},
+    {7832598506265957388ULL,bi::NamedKey(bi::Rattler,7832598506265957388ULL,Clicker),209619,290065},
+    {7832599605777585599ULL,bi::NamedKey(bi::Rattler,7832599605777585599ULL,Clicker),209623,290069}
 };
 inline void Enroll(bi::Book& book,bi::Room room,bi::Row& row,Id tick){
     if(room.sub==bi::Rattler){
@@ -315,6 +315,12 @@ inline void Boundaries(){
     action=R::AI;
     Check(en::FreeOpening(sample,row,500)&&row.held==200&&row.released==500,"unparented AI after stock release");
     en::readRootController=reader;
+    const auto chained=bi::NamedKey(bi::Rattler,a.id,Clicker);
+    Check(!bi::MayMove(chained,room.scope,body)&&bi::MayMove(chained+1,room.scope,body),"a chained body stays put, others are not affected");
+    bi::Free(room.scope,body,500);
+    Check(bi::MayMove(chained,room.scope,body)&&!bi::MayMove(chained,room.scope+1,body)&&!bi::MayMove(chained,room.scope,newer),
+          "free for this life in this encounter only");
+    bi::freed[bi::NameIndex(a.id)]=bi::Release{};
     Check(bi::PublishRoot(room.scope,body,500,true)&&bi::Released(room.scope,body,650)&&
           !bi::Released(room.scope,newer,501)&&!bi::Released(room.scope,body,651)&&
           !bi::PublishRoot(room.scope,body,660,false)&&!bi::Released(room.scope,body,660),"no stale publisher or second life");
@@ -330,15 +336,26 @@ inline void Rattler(){
     const auto practice=native_join::practiceProfile.exchange(false);
     const auto place=bi::Context(bi::Assault,bi::Rattler,Guest.run,41,true,true);
     bi::current=place;
-    for(auto node:{Sid("t2r-bosses"),Sid("t2r-survival"),Sid("t2r-siege"),Sid("t2r-holdout"),Id{0}})
+    for(auto node:{Sid("t2r-bosses"),Sid("t2r-survival"),Id{0}})
         Check(!bi::Context(node,bi::Rattler,Guest.run,41,true,true).start,"wrong encounter node");
-    Check(!bi::Context(bi::Assault,bi::Rattler+1,Guest.run,41,true,true).start&&
+    for(auto node:{Sid("t2r-assault"),Sid("t2r-survival"),Sid("t2r-siege"),Sid("t2r-defense")})
+        Check(bi::Context(node,Sid("t2r-shipyard-assault"),Guest.run,41,true,true)==place,"every ordinary encounter shares the chained rule");
+    Check(!bi::Context(Sid("t2r-bosses"),Sid("t2r-shipyard-assault"),Guest.run,41,true,true).start&&
+          !bi::Context(bi::Assault,bi::Theater,Guest.run,41,true,true).start,"a boss fight keeps its own rule");
+    // r831 play1: the seven chained bodies of four encounters, same IDs on both PCs, unknown to the mod.
+    for(Id id:{17365436526798103061ULL,17365435427286474850ULL,17359657493681361395ULL,17359664090751130661ULL,
+               17865662473773340954ULL,17865660274750084532ULL,17865658075726828110ULL})
+        Check(bi::Known(id)&&bi::EligibleId(bi::Rattler,id)&&bi::RattlerKey(bi::NamedKey(bi::Rattler,id,Runner),id)&&
+              !bi::RattlerKey(bi::NamedKey(bi::Rattler,id,Runner),id+1),"recorded chained infected");
+    Check(!bi::Known(Sid("npc-infected-runner-1"))&&!bi::Known(Sid("chained-inf-block-12"))&&!bi::Known(Sid("chained-inf-npc-0"))&&
+          bi::Known(Sid("chained-inf-npc-87"))&&bi::Known(Sid("capitol-hill-chained-inf-npc-5")),"names only");
+    Check(!bi::Context(bi::Assault,bi::Resort,Guest.run,41,true,true).start&&
           !bi::Context(bi::Assault,bi::Rattler,Guest.run,41,false,true).start&&
           !bi::Context(bi::Assault,bi::Rattler,Guest.run,41,true,false).start,"map, solo or peer room mismatch");
     for(auto a:extras){
-        Check(bi::NamedKey(place.sub,a.id,Clicker)==a.key&&!bi::NamedKey(place.sub,a.id,Runner)&&
-              !bi::NamedKey(place.sub,a.id,Stalker)&&!bi::NamedKey(place.sub,a.id,Sid("infected-clicker-armored"))&&
-              !bi::NamedKey(place.sub,a.id,Sid("dog"))&&!bi::NamedKey(place.sub,a.id+1,Clicker),"only recorded Clickers");
+        Check(bi::NamedKey(place.sub,a.id,Clicker)==a.key&&bi::NamedKey(place.sub,a.id,Runner)==a.key&&
+              !bi::NamedKey(place.sub,a.id,0)&&!bi::NamedKey(place.sub,a.id,bi::DogType)&&
+              !bi::NamedKey(place.sub,a.id+1,Clicker),"one name per chained body, whatever its type");
         for(auto reg:{Registration::Pending,Registration::Refused,Registration::Recorded,Registration::Wave}){
             auto roster=std::make_unique<bi::Book>();Start(*roster);
             auto row=Draw(a.id,a.guest,Clicker,false);
@@ -409,6 +426,8 @@ inline void Rattler(){
                   local.enrolledHandle==row.body.handle&&local.enrolledGeneration==row.body.generation,
                   "real service retains only verified present bodies");
             Check(en::PoseAdapter(0,nullptr).GuestVictim(link,local,1111),"no parked AI for absent peer");
+            auto joined=local;joined.paired=joined.peerAlive=true;joined.peerId=joined.key.id;
+            Check(en::PoseAdapter(0,nullptr).GuestVictim(link,joined,1111),"a chained body keeps its own AI after pairing");
         }
         step(1200,false);
         Check(!census.Enabled(),"pause or stale authority suspends the census");
