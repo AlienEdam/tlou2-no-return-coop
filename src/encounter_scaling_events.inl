@@ -259,6 +259,17 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
     if(std::find(es::Commands.begin(),es::Commands.end(),cmd)==es::Commands.end())return false;
     *out=0;
     const auto now=GetTickCount64();
+    if(cmd==es::Progress){
+        namespace rp=run_progress;
+        rp::Row row{};
+        if(!rp::Parse(a,row)){rp::journal.Refuse();return true;}
+        const auto run=NowContext();
+        row.tick=now;row.look=run.look;row.seed=run.seed;row.mode=run.mode;row.character=run.character;
+        {std::lock_guard lock(nj::shared.mutex);
+         row.role=unsigned(joinRole.load());row.scene=unsigned(nj::shared.local.scene);
+         row.attempt=nj::shared.flow.Attempt();row.paired=nj::shared.flow.Paired();}
+        rp::journal.Add(row);return true;
+    }
     if(cmd==es::AwaitRun){
         if(a.size()!=2||a[1]>1)return true;
         const auto step=HostRunStep(a[1]==1);

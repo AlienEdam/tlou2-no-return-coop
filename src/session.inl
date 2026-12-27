@@ -76,6 +76,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     out<<",\"runSocket\":";sample.runSocket.Write(out);
     out<<",\"encounterScaling\":";const auto scope=enemies::scopeVersion.load();
     encounter_scaling::Json(out,now,role==Role::Host&&sample.runLive&&enemies::worldActive&&scope==enemies::hostCensusScope?scope:0);
+    out<<",\"runProgress\":";run_progress::journal.Json(out);
     out<<",\"encounterBuddy\":";encounter_buddy::WriteStatus(out);
     out<<",\"actorScriptFrames\":"<<actors::scripts<<",\"posesApplied\":"<<actors::posesApplied<<",\"actorRefusals\":"<<actors::refused
        <<",\"cleanupRequests\":"<<actors::cleanupRequests<<",\"startWaits\":"<<startWaits<<",\"readyLocal\":"<<readySequence

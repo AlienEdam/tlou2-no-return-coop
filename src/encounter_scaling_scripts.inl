@@ -4,7 +4,7 @@ namespace scaling_vm {
 #include "theater_script.inl"
 enum class Edit { Clock,Spawn,Full,Health,Garage,PhaseMain,Attached,Listener,Thresholds,Released,Split,
                   Received,Entered,Restored,Detached,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals,ArcadeThreshold,ArcadeTrigger,ArcadeMembers,ArcadeTimer,Preparation,BagOpen,BagClose,PrepEnd,LiveMenu,
-    CourtOpening,CourtWait,CourtMembers,CourtPhase,CourtSet,Rifle,CombatPoll,SearchDeath,SearchTension,MolotovWait,Molotov,RevolverWait,Revolver,Handover,CourtRequest,MainBar,DetachedBar,RatResults,AwaitRun,EnterHub};
+    CourtOpening,CourtWait,CourtMembers,CourtPhase,CourtSet,Rifle,CombatPoll,SearchDeath,SearchTension,MolotovWait,Molotov,RevolverWait,Revolver,Handover,CourtRequest,MainBar,DetachedBar,RatResults,AwaitRun,EnterHub,Progress};
 struct Route {
     const char* manager;const char* state;const char* track;unsigned index,kind;Id event,hash;
     Edit edit;std::array<unsigned,2> strings{};
@@ -68,6 +68,9 @@ constexpr Route routes[]{
     {"ss-bloater-king","phase-one","main",0,0,0,0x4d4c71cc0df6f476,Edit::Released},
     {"ss-bloater-king","phase-two","main",0,0,0,0x86efbda662ddbb69,Edit::Entered},
     {"ss-bloater-king","phase-three","main",0,0,0,0x9a584d23eedcebc9,Edit::Entered},
+    {"ss-encounter-manager","load-run","main",5,0,0,0x33ccb82c27bca70c,Edit::Progress},
+    {"ss-encounter-manager","respite","main",1,0,0,0x5953435828dcd835,Edit::Progress},
+    {"ss-encounter-manager","encounter-success","main",8,0,0,0x1cb99a60d15fbeab,Edit::Progress},
     {"ss-encounter-manager","generate-run","main",6,0,0,0xb1441279e602248b,Edit::AwaitRun},
     {"ss-encounter-manager","generate-run","main",0,3,0,0xf1f2fbbddd82b878,Edit::EnterHub,{5}}
 };
@@ -278,6 +281,17 @@ inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Progr
         c.Op(U16,45,1);c.Event(es::AwaitRun,46,{45});
         const auto ready=c.JumpTo(IfNot,46);c.JumpTo(Branch,0,33);
         c.Here(ready);c.Resume(7,stock);
+    }
+    else if(route.edit==Edit::Progress){
+        // Read only, before the first stock instruction. No register is live yet.
+        const auto stock=c.Redirect(0);
+        c.Op(U16,40,route.index==5?0:route.index==1?1:2);
+        unsigned to=41;
+        for(const auto name:{"encounter-depth","completed-encounters","encounter-index"}){
+            c.Sym(46,Sid(name));c.Call(Sid("get-svar"),to++,{46},false);
+        }
+        c.Call(Sid("rogue-get-is-resumed-run"),44,{});
+        c.Event(es::Progress,46,{40,41,42,43,44});c.Resume(0,stock);
     }
     else if(route.edit>=Edit::CourtOpening)ScriptBoss(c,route.edit);
     else if(route.edit>=Edit::Preparation)Preparation(c,route.edit);

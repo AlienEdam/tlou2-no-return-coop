@@ -360,8 +360,34 @@ def host_run(directory):
     print("PASS r827 the guest waits with a run of its own, then makes the run once with stock calls and enters the hideout")
 
 
+class Progress(Vm):
+    saved = {sid("encounter-depth"): 3, sid("completed-encounters"): 21, sid("encounter-index"): 4}
+
+    def __init__(self):
+        super().__init__()
+        self.order = []
+
+    def call(self, name, args):
+        if name == sid("get-svar"): return self.saved[args[0]]
+        if name == sid("rogue-get-is-resumed-run"): return 1
+        self.order.append((name, *args))
+        return 0
+
+
+def run_progress(directory):
+    paths = sorted(directory.glob("ss-encounter-manager-*.bin"), key=lambda p: int(p.stem.rsplit("-", 1)[1]))
+    stock = ([(sid("broadcast-event"), sid("rogue-run-loaded"))], None, [(sid("rogue-force-remember-checkpoint"),)])
+    for place, (path, tail) in enumerate(zip(paths[-5:-2], stock)):
+        v = Progress()
+        # The second action goes on to read an engine structure, so stop at its next stock step.
+        v.run(program(path), 0, *(() if tail else (1,)))
+        assert v.order == [(sid("send-event"), sid("nr-run-progress"), place, 3, 21, 4, 1)] + (tail or []), v.order
+    print("PASS r829 the run script reports its saved progress and keeps its stock steps")
+
+
 def main(directory, roster_file):
     theater(directory)
+    run_progress(directory)
     host_run(directory)
     wave = program(roster_file)
     for mode in (0, 2, 3):
