@@ -88,6 +88,10 @@ inline unsigned RowWidth(Settings settings,Id mode,bool active){
     }
 }
 struct RosterSize {unsigned total{};bool capped{};};
+// 0 keeps the stock limit.
+inline Id HoldoutAlive(Id stock,unsigned factor){
+    return factor>1?(std::min)(stock*factor,Id{wave_spawns::Capacity}):0;
+}
 inline RosterSize Size(unsigned originals,unsigned factor,unsigned used){
     const auto remaining=wave_spawns::Capacity-(std::min)(used,wave_spawns::Capacity);
     const Id requested=Id{originals}*factor;
@@ -127,7 +131,8 @@ inline constexpr Id HoldoutScope=Sid("nr-holdout-scope"),HoldoutGoal=Sid("nr-hol
     HoldoutProgress=Sid("nr-holdout-progress"),HoldoutSuccess=Sid("nr-holdout-success");
 inline constexpr Id AwaitRun=Sid("nr-await-host-run");
 inline constexpr Id Progress=Sid("nr-run-progress");
-inline constexpr std::array Commands{Progress,AwaitRun,boss_schedule::Command,arcade::Select,arcade::Gate,arcade::Begin,arcade::Before,arcade::Append,theater::Open,theater::Before,theater::Append,boss_phase::Command,boss_setup::Setup,boss_setup::Readback,HoldoutScope,HoldoutGoal,HoldoutProgress,HoldoutSuccess,HoldoutWait,HoldoutTarget,HoldoutGroup,Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
+inline constexpr Id HoldoutCap=Sid("nr-holdout-alive-cap");
+inline constexpr std::array Commands{HoldoutCap,Progress,AwaitRun,boss_schedule::Command,arcade::Select,arcade::Gate,arcade::Begin,arcade::Before,arcade::Append,theater::Open,theater::Before,theater::Append,boss_phase::Command,boss_setup::Setup,boss_setup::Readback,HoldoutScope,HoldoutGoal,HoldoutProgress,HoldoutSuccess,HoldoutWait,HoldoutTarget,HoldoutGroup,Width,Limit,Token,Continue,Near,Rate,Cap,Tick,Boss,ResetBoss,Secondary,Marker,BeginGroup,EndGroup,RecheckCap,CapFactor,Admit};
 inline float Float(Id bits){return std::bit_cast<float>(static_cast<std::uint32_t>(bits));}
 inline HuntedClock clock;
 inline std::mutex clockLock;

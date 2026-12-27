@@ -107,6 +107,8 @@ inline void Units(){
         const auto s=Parse("[Encounters]\nHoldoutEnemiesPerWave="+std::to_string(n));
         Check(s.holdout==n&&es::Unpack(es::Pack(s))==s,"Holdout INI and signed tuple round trip");
         Check(es::RowWidth(s,2,true)==(n==1?0:n)&&!es::RowWidth(s,2,false),"Holdout row width and solo");
+        Check(es::HoldoutAlive(4,es::RowWidth(s,2,true))==(n==1?0u:4u*n)&&!es::HoldoutAlive(4,es::RowWidth(s,2,false))&&
+              es::HoldoutAlive(1000,2)==standalone::wave_spawns::Capacity,"Holdout alive limit follows its setting, stock alone");
         Check(es::RowWidth(s,0,true)==2&&es::RowWidth(s,3,true)==2,"independent roster factors");
     }
     for(const char* bad:{"","0","9","1.5","2x","-1"})

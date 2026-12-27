@@ -11,8 +11,8 @@ struct ExchangeEvidence {
     std::array<PhaseSample,3> phases{};
     Settings hostValues{};bool hostKnown{};
 };
-enum class Consumer : unsigned {Capture,Assault,Rate,Cap,Clock,Boss,Holdout,Count};
-inline constexpr std::array consumerNames{"captureGroup","assaultWave","huntedRate","huntedActiveCap","reinforcementTick","bossHealth","holdoutWave"};
+enum class Consumer : unsigned {Capture,Assault,Rate,Cap,Clock,Boss,Holdout,HoldoutAlive,Count};
+inline constexpr std::array consumerNames{"captureGroup","assaultWave","huntedRate","huntedActiveCap","reinforcementTick","bossHealth","holdoutWave","holdoutAliveCap"};
 struct Consumption {
     Id first{},last{},lastScaled{},reads{};
     double firstFactor{},factor{},input{},result{},scaledFactor{},scaledInput{},scaledResult{};

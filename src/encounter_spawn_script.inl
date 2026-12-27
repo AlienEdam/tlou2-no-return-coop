@@ -35,6 +35,7 @@ inline bool NormalizeTrack(std::span<Id> words,bool& suppressed){
     }
     return Fingerprint(words)==defenseTrack.route.hash;
 }
+inline constexpr unsigned HoldoutAlive=357; // alive < limit
 inline void Track(Code c,bool suppressed){
     namespace es=encounter_scaling;
     if(suppressed)for(auto e:buddyTrack)c.body[e.pc]=e.replacement;
@@ -70,6 +71,13 @@ inline void Track(Code c,bool suppressed){
         c.JumpTo(Branch,0,returning);
         c.Here(pending);c.Here(unpaired);c.Resume(pc,stock);
     }
+    // Stock asks for the next group only while fewer than r1 enemies are alive.
+    // r1 is 4, or 7 while they are sent at the buddy. Zero keeps the stock limit.
+    const auto limit=c.Redirect(HoldoutAlive);
+    c.Event(es::HoldoutCap,36,{1});
+    const auto keep=c.JumpTo(IfNot,36);
+    c.Op(Move,1,36);
+    c.Here(keep);c.Resume(HoldoutAlive,limit);
 }
 inline void Poll(Code& c,Id command,unsigned result){
     const auto retry=c.Pc();

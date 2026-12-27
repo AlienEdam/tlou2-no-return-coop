@@ -442,6 +442,11 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
             a[1]==0?es::Consumer::Assault:a[1]==2?es::Consumer::Holdout:es::Consumer::Capture,
             *out?double(*out):1,1,*out?double(*out):1,now);
     }
+    // Both PCs run this script, so both get the same limit while they are paired.
+    if(cmd==es::HoldoutCap&&a.size()==2&&a[1]&&a[1]<=INT_MAX){
+        *out=es::HoldoutAlive(a[1],width(2));
+        es::history.Consume(es::Consumer::HoldoutAlive,*out?double(width(2)):1,double(a[1]),double(*out?*out:a[1]),now);
+    }
     if(cmd==es::Token&&a.size()==1)*out=active?version:0;
     if(cmd==es::BeginGroup&&a.size()==2&&a[1]==0&&width(0)>1)*out=assault_director::director.BeginScaled(scope);
     if(cmd==es::EndGroup&&a.size()==3&&a[1]==version&&a[2]<=assault_director::Limit)
