@@ -145,13 +145,25 @@ inline void Shove(){
     r.Tick(w,23655);Check(r.Active()&&w.last==fs::FrontShove,"the shove holds");r.Tick(w,23656);Check(!r.Active(),"for its recorded length");
     std::puts("PASS r823 the refused player is pushed once, never out of a grab, and released on time");
     // The partner's kill frees a held player: one shove, no swing from the struggle press.
-    r.Reset();w={};w.free=false;fs::Killed(0,0);
+    r.Reset();w={};w.free=false;
     for(fo::Id at=30000;at<30100;at+=16){fs::Held(77,at);r.Tick(w,at);}
     fs::Killed(77,30100);fs::Held(77,30100);r.Tick(w,30101);
     Check(!w.started&&fs::StopsPress(30101),"still held: no shove yet, the press is stopped");
     w.free=true;r.Tick(w,30133);Check(w.started==1&&fs::StopsPress(30600)&&!fs::StopsPress(30633),"freed: one shove and half a second without a swing");
     for(fo::Id at=30150;at<33000;at+=16)r.Tick(w,at);
     Check(w.started==1&&w.faded==1&&!fs::StopsPress(33000),"only once for one kill");
+    // r828 review: one blast kills the holder and another enemy, in either order or a tick apart.
+    for(int order=0;order<3;++order){
+        r.Reset();w={};w.free=false;fs::Held(77,35000);
+        if(order==1)fs::Killed(78,35005);
+        fs::Killed(77,35005);
+        Check(fs::StopsPress(35005),"the press is stopped before the next script tick");
+        if(order!=1)fs::Killed(78,order?35021:35005);
+        fs::Held(77,35021);r.Tick(w,35022);w.free=true;r.Tick(w,35040);
+        Check(w.started==1&&fs::StopsPress(35530)&&!fs::StopsPress(35540),"a second kill changes nothing");
+        fs::Killed(77,35060);for(fo::Id at=35060;at<37500;at+=16)r.Tick(w,at);
+        Check(w.started==1,"a repeated receipt does not shove twice");
+    }
     // The stock break-free keeps the player busy past the window.
     r.Reset();w={};w.free=false;fs::Held(77,40000);fs::Killed(77,40010);
     for(fo::Id at=40016;at<40700;at+=16)r.Tick(w,at);

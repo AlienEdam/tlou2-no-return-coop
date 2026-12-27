@@ -21,15 +21,19 @@ inline std::atomic<Id> askedAt{},askedEnemy{};
 inline std::atomic<Id> played{},refused{},shoved{},freed{},stoppedPresses{};
 // The melee selector can run outside the script thread. Only leave a request.
 inline void Ask(Id enemy,Id now){askedEnemy=enemy;askedAt=now;}
-// The partner's hit killed an enemy, as measured by the damage receipt.
-struct Kill {Id enemy{},at{};};
-inline std::atomic<Id> killedEnemy{},killedAt{};
-inline void Killed(Id enemy,Id now){killedAt=0;killedEnemy=enemy;killedAt=now;}
-// Script thread: this enemy holds our own player in a native grab.
-inline Kill holder{};
+// Script thread: the enemy that holds our own player in a native grab.
+struct Seen {Id enemy{},at{};};
+inline Seen holder{},killed{};
 inline void Held(Id enemy,Id now){holder={enemy,now};}
 // The struggle press must not become a swing in the same moment.
 inline std::atomic<Id> freedUntil{};
+// Script thread: the partner's hit killed this enemy, as measured by the damage
+// receipt. Only the holder's death counts, so other kills cannot replace it.
+inline void Killed(Id enemy,Id now){
+    if(!enemy||holder.enemy!=enemy||now<holder.at||now-holder.at>HeldMs||
+       (killed.enemy==enemy&&now>=killed.at&&now-killed.at<=KillMs))return;
+    killed={enemy,now};freedUntil=now+FreedMs;
+}
 inline bool StopsPress(Id now){return now<freedUntil.load();}
 inline Id Hold(Id clip){return clip==FrontShove||clip==BackShove?ShoveMs:HoldMs;}
 inline Id Flinch(Id shove){return shove==BackShove?BackClip:FrontClip;}
@@ -65,12 +69,10 @@ private:
     // The hold ends a moment after the kill arrives. A stock break-free move keeps
     // the player busy for longer than HeldMs, so it never gets a second shove.
     template<class World> bool Release(World& world,Id now){
-        const Id at=killedAt.load(),enemy=killedEnemy.load();
-        if(!at||at!=killedAt.load()||at==released_||!enemy)return false;
-        if(now<at)return false;
+        const Id at=killed.at,enemy=killed.enemy;
+        if(!at||at==released_||now<at)return false;
         if(now-at>KillMs){released_=at;return false;}
-        if(holder.enemy!=enemy||now<holder.at||now-holder.at>HeldMs||
-           (holder.at<at&&at-holder.at>HeldMs))return false;
+        if(holder.enemy!=enemy||now<holder.at||now-holder.at>HeldMs)return false;
         freedUntil=now+FreedMs;
         if(clip_||now-holder.at<1)return false;
         const Id player=world.Player();
@@ -85,6 +87,6 @@ public:
         if(clip_)world.Fade(player_,clip_);
         Reset();
     }
-    void Reset(){clip_=player_=until_=last_=0;seen_=askedAt.load();released_=killedAt.load();holder={};freedUntil=0;}
+    void Reset(){clip_=player_=until_=last_=0;seen_=askedAt.load();released_=0;holder=killed={};freedUntil=0;}
 };
 }
