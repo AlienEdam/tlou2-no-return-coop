@@ -377,10 +377,12 @@ class Progress(Vm):
 def run_progress(directory):
     paths = sorted(directory.glob("ss-encounter-manager-*.bin"), key=lambda p: int(p.stem.rsplit("-", 1)[1]))
     stock = ([(sid("broadcast-event"), sid("rogue-run-loaded"))], None, [(sid("rogue-force-remember-checkpoint"),)])
-    for place, (path, tail) in enumerate(zip(paths[-5:-2], stock)):
+    assert len(paths) >= 5
+    for place, (path, tail) in enumerate(zip(paths[-5:-2], stock, strict=True)):
         v = Progress()
         # The second action goes on to read an engine structure, so stop at its next stock step.
-        v.run(program(path), 0, *(() if tail else (1,)))
+        end = v.run(program(path), 0, *(() if tail else (1,)))
+        assert tail or end == 1 and v.reg[0] == sid("*encounter-tweaks*")
         assert v.order == [(sid("send-event"), sid("nr-run-progress"), place, 3, 21, 4, 1)] + (tail or []), v.order
     print("PASS r829 the run script reports its saved progress and keeps its stock steps")
 
