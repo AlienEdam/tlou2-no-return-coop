@@ -153,6 +153,7 @@ inline void ObserveLocalGrab(void* context,const nr_enemy::Link& link,Id version
                              const guest_combat::Actor& own,const melee_query::Reading& player){
     if(!player.valid||!player.attacker||player.attacker==own.id||player.defender!=own.id||
        !r28_grab::VictimOwned(r28_grab::Classify(player.move)))return;
+    if(r28_grab::Holds(r28_grab::Classify(player.move)))fight_shove::Held(player.attacker,now);
     if(link.host&&(!standingGrabObserved||!StandingGrab(player.move)))return;
     const auto view=enemies::book.Local(player.attacker);
     if(!Bound(view))return;

@@ -170,4 +170,5 @@ struct Channel {
 };
 inline Channel channel;
 inline bool (*allowDirect)(const void*,Id){};
+inline Id (*currentMove)(Id){}; // Recording only: the body's melee move, or zero.
 }

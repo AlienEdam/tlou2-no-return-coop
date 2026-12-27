@@ -2619,7 +2619,7 @@ inline std::string Status(){
         (prototype_decisions::tracePuppet.load()?",\"runnerPuppetRefusals\":"+prototype_decisions::runners.Json():"")+
         ",\"stagePriority\":"+stage_priority::decisions.Json()+
         ",\"engagedNoInterrupt\":"+engaged::counts.Json()+
-        ",\"fightShove\":{\"played\":"+number(fight_shove::played)+",\"refused\":"+number(fight_shove::refused)+"}"+
+        ",\"fightShove\":{\"played\":"+number(fight_shove::played)+",\"refused\":"+number(fight_shove::refused)+",\"shoves\":"+number(fight_shove::shoved)+",\"freed\":"+number(fight_shove::freed)+",\"stoppedPresses\":"+number(fight_shove::stoppedPresses)+"}"+
         (prototype_decisions::traceFlinch.load()?",\"flinchesByMode\":"+signed_stage::history.Flinches():"")+
         (search_capture::rescue?",\"rescueSearchTickets\":"+search_capture::Json():"");
     result+=

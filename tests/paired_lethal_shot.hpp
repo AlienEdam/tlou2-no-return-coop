@@ -239,8 +239,30 @@ inline void RecordedShotEight(){
     {std::lock_guard guard(lc::lock);lc::slots[row.slot]=saved;}
     std::puts("PASS r375 recorded runner shot 8 and its first same-life notice settle one host death and preserve the guest death");
 }
+// r826 play2: P1's bullet killed the stalker P2 was shoving away. It stood 1.27 s longer.
+inline void ShotDuringShove(){
+    const auto run=[](bool shot,bool finisher,unsigned seats,bool terminal){
+        ej::NativeDeathDelays delays;const ej::NativeDeathDelays::Subject who{7,9,627994,2};
+        ej::NativeDeathObservation o{};o.victim={0x51000,0x1234,7};o.sharedSeats=seats;o.terminalVictim=terminal;
+        unsigned waited{};
+        for(Id at=1000;at<2300;at+=16){
+            auto sample=o;sample.rescueStruggle=ej::PartnerShotEnds(sample,shot&&at>=1032,finisher);
+            const auto r=ej::ClassifyNativeDeath(0x30000,627994,sample,
+                [&](const auto& s){return std::optional{delays.Observe(who,s,at,1000)};},[]{return false;});
+            if(r.state==ej::MeleeAtDeath::NativeAction)break;
+            ++waited;
+        }
+        return waited;
+    };
+    Check(run(true,false,1,false)==2,"the shove ends on the first frame that knows the shot");
+    Check(run(false,false,1,false)>70,"a melee kill still waits for the move");
+    Check(run(true,true,1,false)>70,"a finisher still plays to its end");
+    Check(run(true,false,1,true)>70,"a terminal victim track still plays to its end");
+    Check(run(true,false,2,false)>70,"the partner's own move is left alone");
+    std::puts("PASS r828 the partner's killing shot ends a shove or parry, never a finisher");
+}
 inline void Run(){
-    RecordedShotEight();ReturnedLethal();
+    RecordedShotEight();ReturnedLethal();ShotDuringShove();
     GuestKill(false);GuestKill(true);GuestKill(true,true);GuestKill(false,false,0);GuestKill(false,false,12);
     Fixture reverse(true);reverse.Notice(first);reverse.Frame(first+250);reverse.Frame(first+510);reverse.Frame(first+760);
     reverse.Counts(1);Check(reverse.scene.releases==1,"the host kill uses the same held-defender release on the guest");

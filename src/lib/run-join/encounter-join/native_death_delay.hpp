@@ -63,6 +63,11 @@ template<class Holds> bool MarkHeldVictim(NativeDeathObservation& observed,Holds
         if((observed.sharedSeats&(1u<<seat))&&holds(seat)){observed.rescueStruggle=true;return true;}
     return false;
 }
+// r828: a player's own shove or parry does not keep an enemy up once the partner's shot
+// has killed it. A finisher, and any move on the partner's seat, still plays to its end.
+inline bool PartnerShotEnds(const NativeDeathObservation& o,bool shot,bool finisher){
+    return shot&&!finisher&&o.victim.instance&&o.sharedSeats==1u&&!o.terminalVictim&&!o.terminalSeat;
+}
 class NativeDeathDelays {
 public:
     using Tick=std::uint64_t;

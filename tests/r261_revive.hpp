@@ -192,6 +192,13 @@ inline void NativeDecision(bool remote){
         Need(!rise.until&&commands<70,"stand requests for a stuck patient are bounded");
         rise={};view=Held(remote);tick(40000);posture=2;Finished(view,remote);tick(40050);tick(43000);
         x+=.35f;tick(43200);Need(!rise.until,"crawling away ends the requests");
+        // r827 review: the revived player helps the partner from the ground two seconds later.
+        rise={};view=Held(remote);tick(60000);posture=2;Finished(view,remote);tick(60050);tick(62000);
+        Need(rise.until!=0,"still asked to stand before helping");
+        const auto before=commands;view.helping=true;
+        for(rv::Id ms=62025;ms<=64000;ms+=25)tick(ms);
+        view.helping=false;for(rv::Id ms=64025;ms<=66000;ms+=25)tick(ms);
+        Need(commands==before&&!rise.until,"helping the partner ends the requests for good");
         rise={};view=Held(remote);tick(50000);posture=2;Finished(view,remote);tick(50050);tick(53000);
         posture=1;tick(53025);Need(!rise.until,"standing ends the requests");
     }

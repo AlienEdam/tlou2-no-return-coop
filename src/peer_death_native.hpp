@@ -338,6 +338,15 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
         std::lock_guard guard(lethal_contacts::lock);
         return hostage_release::Contact(lethal_contacts::slots[row.slot],blowKey,row,initial.host);
     };
+    // Read once. The claim marks this contact as issued before the last checks run.
+    const bool partnerShot=ordinary&&infected&&[&]{
+        std::lock_guard guard(lethal_contacts::lock);
+        if(row.slot>=lethal_contacts::slots.size())return false;
+        const auto& s=lethal_contacts::slots[row.slot];
+        return s.key==blowKey&&s.serial&&!s.issued&&!s.ambiguous&&
+            (!row.reportedShot||row.reportedShot==s.serial)&&
+            (s.hit.cause==hits::BlowCause::Gun||s.hit.cause==hits::BlowCause::Headshot||s.hit.cause==hits::BlowCause::Explosive);
+    }();
     const auto shot=captiveShot();
     const bool heldShot=shot&&hostage_release::Holding(blowKey,initial.host);
     const auto inspect=[&]()->ej::DeathReading {
@@ -400,6 +409,15 @@ encounter_join::DeathAttempt Game::MirrorPeerDeath(std::uint64_t id,std::uint64_
                         observed->victimFinished=phase&&*phase>=1.f;
                     }
                 }
+            }
+            if(observed&&partnerShot&&!observed->rescueStruggle){
+                victim_roots::Action live{};
+                const auto& action=observed->victim;
+                const bool same=action.instance&&victim_roots::ReadCurrent(subject,subjectBody,live)&&
+                    live.instance==action.instance&&live.generation==action.generation&&live.name==action.move;
+                const bool finisher=!same||player_dodge::SignedFinisher(live.name)||
+                    player_dodge::FinisherStage(live.name,tw_player_dodge_root::CurrentDefinition(live));
+                if(ej::PartnerShotEnds(*observed,partnerShot,finisher))observed->rescueStruggle=true;
             }
             if(observed&&observed->rescueStruggle&&(observed->sharedSeats&1u)&&melee_trace::memory.load()){
                 const auto& action=observed->victim;

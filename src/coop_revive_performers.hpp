@@ -83,6 +83,8 @@ struct PatientRise {
         if(!confirmed){
             confirmed=true;began=now;until=now+RiseMs;
         }
+        // Helping from the ground keeps this player prone. The rescue owns their posture.
+        if(!seat&&v.helping)until=0;
         if(!until)return;
         const bool request=now>=retryAt;
         if(stand(request)){until=0;return;}

@@ -1683,6 +1683,10 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     StandaloneLayerQueryFalse=reinterpret_cast<void*>(gameBase+retail::layerQueryFalse);
     hud::originalFirstChild=reinterpret_cast<hud::FirstChild>(gameBase+retail::widgetFirstChild);
     hud::originalQuery=reinterpret_cast<hud::CameraQuery>(gameBase+retail::cameraHudQuery);
+    spores::currentMove=[](spores::Id body)->spores::Id{
+        victim_roots::Action move{};
+        return victim_roots::ReadCurrent(guest_combat::Identify(body),body,move)?move.name:0;
+    };
     spores::allowDirect=&enemies::cloud_native::Direct;
     if(!Hook(retail::worldCloud,&enemies::cloud_native::World,enemies::cloud_native::world)||
        !Hook(retail::startCloud,&enemies::cloud_native::Start,enemies::cloud_native::start))return start_report::Refused(__LINE__);

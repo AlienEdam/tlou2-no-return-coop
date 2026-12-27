@@ -1,4 +1,5 @@
 #pragma once
+#include "fight_shove.hpp"
 #include "wound_observation.hpp"
 #include "shield_trace.hpp"
 #include "enemies.hpp"
@@ -1016,6 +1017,7 @@ inline void NotePartnerFinish(const nr_enemy::View& row,const hits::Stamp& victi
     if(!victim||!row.key||victim.book!=row.key.book||row.slot>=partnerFinishes.size())return;
     std::lock_guard guard(finishLock);
     partnerFinishes[row.slot]={row.key,victim};
+    standalone::fight_shove::Killed(row.key.id,GetTickCount64());
 }
 inline bool PartnerFinished(const nr_enemy::View& row,const Actor& actor){
     std::lock_guard guard(finishLock);

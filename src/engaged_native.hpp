@@ -181,6 +181,7 @@ inline bool RefuseLocal(const std::array<mem::Handle,2>& actors,Id body,Id name,
     nr_enemy::View v{};
     if(gc::FinishedTarget(enemy.id,enemy,&v)){
         if(OwnSuccessor(actors,body,name,host)&&!gc::PartnerFinished(v,enemy)&&!v.terminalFinisher)return false;
+        if(v.key&&!v.killed&&gc::PartnerFinished(v,enemy))fight_shove::Ask(enemy.id,now);
         if(traceGates)gateJournal.Note({scope,enemy.id,now,0,0,"native pair commit","host confirmed death",
                                         -1,int(host),name,1});
         return true;
@@ -211,7 +212,9 @@ inline bool RefuseLocal(const std::array<mem::Handle,2>& actors,Id body,Id name,
            gc::paired_hit::Registered(body,host)!=(host?gc::paired_hit::Owner::Host:gc::paired_hit::Owner::Guest))
             reason="signed partner pair";
     }
-    bool shove=reason&&std::string_view(reason)=="signed partner pair";
+    // An enemy the partner just killed still stands until its death plays here.
+    bool shove=reason&&(std::string_view(reason)=="signed partner pair"||
+        (v.key&&!v.killed&&gc::PartnerFinished(v,enemy)));
     if(!reason&&bound){
         fight_owner::Fight row{};
         const auto fight=gc::paired_hit::FightOwner(body,&row);
@@ -265,13 +268,20 @@ inline bool Selection(Id descriptor){
         }
         return false;
     }
+    if(victim_roots::SameHandle(actors[0],mem::Seat(0))&&!ExemptSelection(name)&&
+       r97_melee::PlayerMeleeName(name)&&fight_shove::StopsPress(GetTickCount64())){
+        ++fight_shove::stoppedPresses;return true;
+    }
     const auto body=mem::Resolve(actors[1]);if(!body)return false;
     const bool finisher=terminal||player_dodge::FinisherStage(name,def)||player_dodge::SignedFinisher(name);
     const auto now=GetTickCount64();
     // A rescuer may take the grabber only via the stock rescue action.
     if(!ExemptSelection(name)&&(finisher||r97_melee::PlayerMeleeName(name))&&
        victim_roots::SameHandle(actors[0],mem::Seat(0))&&guest_combat::paired_hit::OutsideGrab(body,guest_combat::activeHost.load()))return true;
-    if(!finisher&&carry::RefuseOpening(actors,body,def,now))return true;
+    if(!finisher&&carry::RefuseOpening(actors,body,def,now)){
+        fight_shove::Ask(guest_combat::Identify(body).id,now);
+        return true;
+    }
     if((finisher||ShieldFinish(name)||r97_melee::PlayerMeleeName(name))&&RefuseLocal(actors,body,name,terminal,finisher,now))return true;
     if(!finisher)return false;
     const bool trace=traceGates.load(std::memory_order_relaxed);

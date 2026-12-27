@@ -114,11 +114,11 @@ inline void Timelines(){
 inline void Shove(){
     namespace fs=standalone::fight_shove;
     struct World {
-        bool free=true,plays=true;int started{},faded{};fo::Id clip=fs::FrontClip;
+        bool free=true,plays=true,shove=true;int started{},faded{};fo::Id clip=fs::FrontShove,last{};
         fo::Id Player(){return 5;}
         bool Free(fo::Id){return free;}
         fo::Id Choose(fo::Id enemy){return enemy==77?clip:0;}
-        bool Play(fo::Id,fo::Id){started+=plays;return plays;}
+        bool Play(fo::Id,fo::Id c){const bool ok=plays&&(shove||fs::Hold(c)==fs::HoldMs);started+=ok;if(ok)last=c;return ok;}
         void Fade(fo::Id,fo::Id){++faded;}
     } w;
     fs::Reaction r;r.Reset();
@@ -135,8 +135,31 @@ inline void Shove(){
     r.Stop(w);Check(w.faded==4&&!r.Active(),"a room change lets go");r.Stop(w);Check(w.faded==4,"once");
     for(int turn=0;turn<8;++turn){
         const float yaw=turn*.785398f,s=std::sin(yaw),c=std::cos(yaw);
-        Check(fs::Pick({3,4},yaw,{3+s,4+c})==fs::FrontClip&&fs::Pick({3,4},yaw,{3-s,4-c})==fs::BackClip,"front and back at every heading");
+        Check(fs::Pick({3,4},yaw,{3+s,4+c})==fs::FrontShove&&fs::Pick({3,4},yaw,{3-s,4-c})==fs::BackShove,"front and back at every heading");
     }
+    // A character without the shove keeps the earlier flinch, in the same direction.
+    r.Reset();w={};w.shove=false;w.clip=fs::BackShove;fs::Ask(77,20000);r.Tick(w,20000);
+    Check(w.started==1&&w.last==fs::BackClip,"a missing shove falls back");
+    r.Tick(w,20439);Check(r.Active(),"the flinch holds");r.Tick(w,20440);Check(!r.Active(),"and ends on its own time");
+    w.shove=true;w.clip=fs::FrontShove;fs::Ask(77,23000);r.Tick(w,23000);
+    r.Tick(w,23655);Check(r.Active()&&w.last==fs::FrontShove,"the shove holds");r.Tick(w,23656);Check(!r.Active(),"for its recorded length");
     std::puts("PASS r823 the refused player is pushed once, never out of a grab, and released on time");
+    // The partner's kill frees a held player: one shove, no swing from the struggle press.
+    r.Reset();w={};w.free=false;fs::Killed(0,0);
+    for(fo::Id at=30000;at<30100;at+=16){fs::Held(77,at);r.Tick(w,at);}
+    fs::Killed(77,30100);fs::Held(77,30100);r.Tick(w,30101);
+    Check(!w.started&&fs::StopsPress(30101),"still held: no shove yet, the press is stopped");
+    w.free=true;r.Tick(w,30133);Check(w.started==1&&fs::StopsPress(30600)&&!fs::StopsPress(30633),"freed: one shove and half a second without a swing");
+    for(fo::Id at=30150;at<33000;at+=16)r.Tick(w,at);
+    Check(w.started==1&&w.faded==1&&!fs::StopsPress(33000),"only once for one kill");
+    // The stock break-free keeps the player busy past the window.
+    r.Reset();w={};w.free=false;fs::Held(77,40000);fs::Killed(77,40010);
+    for(fo::Id at=40016;at<40700;at+=16)r.Tick(w,at);
+    w.free=true;r.Tick(w,40700);Check(!w.started,"no second shove after the stock one");
+    // Another enemy's death, an old hold and a new room do nothing.
+    r.Reset();w={};fs::Held(77,50000);fs::Killed(78,50010);r.Tick(w,50020);Check(!w.started&&!fs::StopsPress(50020),"another enemy");
+    r.Reset();fs::Held(77,51000);fs::Killed(77,51400);r.Tick(w,51410);Check(!w.started,"a grab that ended before the kill");
+    r.Reset();fs::Held(77,52000);fs::Killed(77,52010);r.Reset();r.Tick(w,52020);Check(!w.started,"a new room");
+    std::puts("PASS r828 a partner's kill shoves the freed player once and drops the struggle press");
 }
 }
