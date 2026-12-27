@@ -110,7 +110,8 @@ inline void Cases(){
     Check(!stale.guest.Current(stale.token,stale.place,9000,stale.g),"peer lease expired");
     ++stale.g.owner.generation;Check(!stale.guest.Current(stale.token,stale.place,100,stale.g),"new physical player");
     stale.guest.Link({88,19,1,false},9000,0);Check(!stale.guest.offer&&!stale.guest.request.token,"new session clears the pending start");
-    Pair expired;expired.Start(group);expired.guest.expires=400000;
+    Pair expired;expired.Start(group);expired.guest.expires=900000;
+    Check(expired.guest.Current(expired.token,expired.place,600000,expired.g),"the placement outlasts a ten minute load of the host");
     Check(!expired.guest.Current(expired.token,expired.place,expired.guest.request.deadline,expired.g),"bounded wait even with fresh peer");
     Pair full;full.Start(group);full.g.busyPool=true;Check(!full.Run()&&!full.g.polls,"a refused cast never grants clearance");
     Pair fresh;fresh.Start(group);fresh.g.invalidReadback=true;Check(fresh.Run()==frameId&&fresh.g.kicks>1,"revalidate projected point after physics");

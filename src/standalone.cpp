@@ -233,7 +233,7 @@ void ServiceEntryReturn(std::uint64_t now){
         const auto task=lookup(gameBase+0x933c850,Sid("main-menu"),Sid("menu"));
         unsigned state{};
         return task&&nj::native::Read(task+0x60,state)&&state==3;
-    },quit,join.MayQuit(nj::native::CurrentScene()));
+    },quit,join.MayQuit(nj::native::CurrentScene(),now));
     if(confirmed){
         std::lock_guard lock(join.mutex);
         if(join.EntryReturnCurrent()&&join.entryReturnAttempt==attempt){
@@ -561,6 +561,8 @@ void ServiceDeparture(void* context,std::uint64_t caller,std::uint64_t symbol,st
         std::uint64_t out[2]{};originalBroadcast.load()(out,departure.argc,event.argv.data(),context);
     }
     departure.stage=Departure::Stage::Issued;++startIssued;++startRevision;
+    std::lock_guard lock(nj::shared.mutex);
+    nj::shared.travelAt=now;
 }
 bool WorldHeld(std::uint64_t now){return entry_wait::WorldHeld(now);}
 void PublishEntryReplica(std::uint64_t now) {

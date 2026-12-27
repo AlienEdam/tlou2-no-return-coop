@@ -204,21 +204,52 @@ inline void SlowLoads(){
         gate.Step(x,{});x.now+=wait::ArrivalMs;
         Check(gate.Step(x,{}).fail==nj::Failure::EncounterWait,"a partner that never departs ends the wait");
     }
-    // Every end of an entry waits for the level before it asks for the menu.
+    {
+        // Both load for longer than the partner cap. The first to arrive still waits its full time.
+        wait::Controller gate;wait::Observation x;
+        x.now=1000;x.epoch=5;x.seq=1;x.authorized=x.fresh=x.following=true;
+        x.here=Ready(1,x.now);x.peer=x.here;x.here.readyStart=x.peer.readyStart=1;
+        x.here.scene=x.peer.scene=nj::Scene::Loading;
+        const auto step=[&](std::uint64_t until,bool lives){
+            for(;x.now<until;x.now+=500)Check(gate.Step(x,{}).fail==nj::Failure::None,"both are alive");
+            Check((gate.Step(x,{}).fail==nj::Failure::None)==lives,"the wait starts with the own arrival");
+        };
+        step(1000+wait::PartnerLoadMs+10000,true);
+        x.now+=500;x.here.scene=nj::Scene::Encounter;
+        const auto arrived=x.now;
+        step(arrived+wait::PartnerLoadMs-1000,true);x.now=arrived+wait::PartnerLoadMs;step(x.now,false);
+    }
+    // No end asks for the menu during a load: not the first time, and not again on the way back.
     using nj::Failure;using nj::Scene;
-    for(const auto why:{Failure::EncounterWait,Failure::EntryPeerLeft,Failure::EncounterClock})for(const bool arriving:{false,true}){
+    {
+        // The start was given to the game, but the hideout is still there.
         nj::Shared s;s.entryReturnSupported=true;
         s.flow.AcceptHost(true,true,10);s.flow.Observe(Scene::Hub,true,true);
+        s.local.scene=Scene::Hub;s.entryInProgress=true;s.travelAt=5000;s.Fail(Failure::EntryPeerLeft);
+        Check(!s.MayQuit(Scene::Hub,5000)&&!s.MayQuit(Scene::Hub,19999)&&!s.MayQuit(Scene::Loading,20000)&&
+              s.MayQuit(Scene::Encounter,5001)&&s.MayQuit(Scene::Hub,20000),"the issued start loads first");
+    }
+    for(const auto why:{Failure::EncounterWait,Failure::EntryPeerLeft,Failure::EncounterClock,Failure::HoldoutWait,Failure::SetupCancelled})
+    for(const bool arriving:{false,true}){
+        const auto before=nj::setup::enabled;nj::setup::enabled=true;
+        nj::Shared s;s.entryReturnSupported=true;
+        if(why==Failure::SetupCancelled){
+            // A guest that leaves while it waits in the hideout. The host has already joined.
+            s.ready=s.menuHooks=true;
+            Check(s.BeginHosting()&&s.flow.OpenSetup()&&s.flow.StartTogether(20),"host setup");
+            s.preRun.link.started=s.preRun.link.promoted=true;
+        }else s.flow.AcceptHost(true,true,10);
+        s.flow.Observe(Scene::Hub,true,true);
         s.local.scene=arriving?Scene::Loading:Scene::Encounter;s.entryInProgress=arriving;
         s.Fail(why);
-        Check(s.EntryReturnCurrent()&&!s.entryInProgress&&s.MayQuit(Scene::Loading)==!arriving&&s.MayQuit(Scene::Menu)==!arriving&&
+        nj::setup::enabled=before;
+        Check(s.flow.EndedStage()==nj::Stage::Joined&&s.EntryReturnCurrent()&&!s.entryInProgress&&!s.MayQuit(Scene::Loading)&&!s.MayQuit(Scene::Menu)&&!s.MayQuit(Scene::Other)&&
               s.MayQuit(Scene::Encounter)&&s.MayQuit(Scene::Hub),"no quit into a load");
-        if(!arriving)continue;
         wait::MenuReturn back;unsigned quits{};bool menu{};
         const auto frame=[&](std::uint64_t now,Scene scene){return back.Step(s.entryReturnAttempt,now,[&]{return menu;},[&]{++quits;},s.MayQuit(scene));};
         for(unsigned t=1000;t<90000;t+=16)frame(t,Scene::Loading);
         Check(!quits,"the load finishes first");
-        frame(90000,Scene::Encounter);Check(quits==1,"quit in the first encounter frame");
+        frame(90000,arriving?Scene::Encounter:Scene::Hub);Check(quits==1,"quit in the first frame of a level");
         for(unsigned t=90016;t<120000;t+=16)frame(t,Scene::Loading);
         Check(quits==1,"nothing is asked on the way to the menu");
         menu=true;Check(frame(120000,Scene::Menu),"the menu is confirmed");

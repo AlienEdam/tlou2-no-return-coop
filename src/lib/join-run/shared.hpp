@@ -189,10 +189,13 @@ struct Shared {
     // Quitting to the menu while a level loads crashed the game or left it loading
     // forever, in the hideout (r825) and in an encounter (r828). Such a return is
     // only asked for while the player stands in a level, also when it is asked again.
-    bool returnAfterLoad{};
-    bool MayQuit(Scene scene){
+    // The hideout stays for a moment after the start is given to the game: that is a load too.
+    static constexpr std::uint64_t TravelMs=15000;
+    std::uint64_t travelAt{};
+    bool MayQuit(Scene scene,std::uint64_t now=0){
         std::lock_guard guard(mutex);
-        return !returnAfterLoad||scene==Scene::Hub||scene==Scene::Encounter;
+        if(!entryReturnAttempt||scene==Scene::Encounter)return true;
+        return scene==Scene::Hub&&!(travelAt&&now>=travelAt&&now-travelAt<TravelMs);
     }
     std::atomic<bool> signedStartRequired{};
     std::atomic<std::uint64_t> transitionSince{};
@@ -262,7 +265,6 @@ struct Shared {
             guestExitPlace=local.place;
             guestExitAttempt=lost&&!e.sendLeave&&flow.Client()&&entryReturnSupported&&!entryInProgress&&
                 local.scene==Scene::Encounter&&SamePlace(local.scene,local.place,local.scene,local.place)?lost:0;
-            const bool arriving=entryInProgress;
             entryInProgress=false;
             const auto why=flow.Error();
             // Freeze the reason before Stop clears this setup. An ordinary
@@ -285,7 +287,6 @@ struct Shared {
                 unwindSetup=entering&&(preRun.hostPage||preRun.guestPage)&&!entryReturnAttempt;
                 preRun.Stop(why);selectionValid=false;characterPopped=false;
             }
-            returnAfterLoad=entryReturnAttempt&&(arriving||flow.EndedStage()!=Stage::Joined);
             EndRecord record{flow.Attempt(),frames.load(),flow.EndedStage(),flow.Error(),local.scene,peerScene,
                 spawnCheck.load(),assetState.load(),assetLoaded.load(),assetTotal.load(),trampolineBytes.load(),
                 controllers.load(),controllerSlot.load(),trampolinePrefix.load(),boardsMatch,rulesMatch,

@@ -148,7 +148,7 @@ public:
 };
 class Controller {
     ej::Barrier barrier_;
-    std::uint64_t key_{},loaded_{},departed_{},loadingAt_{};
+    std::uint64_t key_{},loaded_{},departed_{},loadingAt_{},hereAt_{};
     bool finished_{},left_{};
     Reason reason_=Reason::Idle,lastEnd_=Reason::Idle,lastTimeoutCause_=Reason::Idle;
     std::uint32_t lastEndSeq_{};
@@ -157,7 +157,7 @@ class Controller {
         lastEnd_=why;lastEndSeq_=static_cast<std::uint32_t>(key_);reason_=why;
     }
     void Reset(std::uint64_t key){
-        key_=key;loaded_=departed_=loadingAt_=0;finished_=left_=false;barrier_={};reason_=Reason::Idle;
+        key_=key;loaded_=departed_=loadingAt_=hereAt_=0;finished_=left_=false;barrier_={};reason_=Reason::Idle;
     }
 public:
     Reason State() const{return reason_;}
@@ -176,15 +176,16 @@ public:
         }
         if(!key||left_)return decision;
         const bool committed=in.here.readyStart==in.seq&&in.peer.readyStart==in.seq;
-        if(!departed_&&(committed||in.here.scene==nj::Scene::Encounter))departed_=loadingAt_=in.now;
+        if(!departed_&&(committed||in.here.scene==nj::Scene::Encounter))departed_=loadingAt_=hereAt_=in.now;
         const bool loadingHere=in.here.scene==nj::Scene::Loading;
         // A stalled loader's last packet can still describe the hideout. Its silence
         // has a limit of its own (DisconnectTimeout).
         const bool loadingThere=in.peer.scene==nj::Scene::Loading||(!in.fresh&&in.peer.scene!=nj::Scene::Encounter);
+        if(departed_&&loadingHere)hereAt_=in.now; // The wait for the partner starts after the own load.
         if(departed_&&(loadingHere||loadingThere))loadingAt_=in.now;
         const auto since=[&](std::uint64_t at){return in.now>=at?in.now-at:0;};
         const bool expired=!finished_&&departed_&&!loadingHere&&
-            (loadingThere?since(loaded_?loaded_:departed_)>=PartnerLoadMs:since(loadingAt_)>=ArrivalMs);
+            (loadingThere?since(hereAt_)>=PartnerLoadMs:since(loadingAt_)>=ArrivalMs);
         auto timeout=[&](Reason cause){
             lastTimeoutCause_=cause;End(Reason::TimedOut);left_=true;++timeouts_;
             decision.fail=nj::Failure::EncounterWait;return decision;
@@ -263,8 +264,7 @@ template<class Observe> void Service(Controller& state,std::uint64_t now,std::ui
     in.here=join.local;in.peer=join.other;in.failure=join.flow.Error();
     const auto decision=state.Step(in,clock.Sample(in.Key(),now));
     join.pendingEntryStart=state.Pending()?in.seq:0;
-    // A failing entry is still an entry: its way back to the menu must wait for the load.
-    join.entryInProgress=state.Entering()||decision.fail!=nj::Failure::None;
+    join.entryInProgress=state.Entering();
     join.local.partnerSeenStart=decision.seenStart;
     join.local.clockStart=decision.elapsed!=nj::UnknownElapsed?in.seq:0;
     join.local.entryElapsedMs=decision.elapsed;
