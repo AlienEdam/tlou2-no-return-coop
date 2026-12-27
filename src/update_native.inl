@@ -35,7 +35,7 @@ inline std::string Body(Panel panel){
     const std::string name=release?release->name:"";
     switch(panel){
     case Panel::Offer:return "Version "+name+" is ready to download.<br>Both players need the same version.";
-    case Panel::Progress:return "Downloading "+name+": "+std::to_string(service.percent.load())+" percent";
+    case Panel::Progress:return "Downloading "+name+": "+std::to_string(service.percent.load())+"%";
     case Panel::Done:return "Version "+name+" is installed.<br>Restart the game to use it.";
     case Panel::Problem:return "The update could not be installed. Your current version still works.<br>"
         "You can also download it from GitHub or Nexus Mods.";

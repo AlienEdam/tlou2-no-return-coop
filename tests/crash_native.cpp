@@ -152,8 +152,8 @@ template<class Check> void UpdateCases(Check check){
     up::NativeFrame();check(modal.closing,"wait for the first box to close");
     s.stage=up::Stage::Downloading;settle();up::NativeFrame();
     check(open(up::Panel::Progress)&&!std::strcmp(nj::boxName,"menu/message-box-ok")&&
-        std::string(up::Label(nj::buttons[0]))=="CANCEL"&&body().find("0 percent")!=std::string::npos,"progress");
-    s.percent=47;up::NativeFrame();check(nj::native_address::shownText.find("47 percent")!=std::string::npos,"progress moves");
+        std::string(up::Label(nj::buttons[0]))=="CANCEL"&&body().find(": 0%")!=std::string::npos,"progress");
+    s.percent=47;up::NativeFrame();check(nj::native_address::shownText.find(": 47%")!=std::string::npos,"progress moves");
     s.stage=up::Stage::Installing;up::NativeFrame();check(open(up::Panel::Progress),"still busy");
     s.stage=up::Stage::Installed;up::NativeFrame();up::NativeFrame();check(nj::popped==1&&modal.closing,"progress closes once");
     settle();up::NativeFrame();up::NativeFrame();
