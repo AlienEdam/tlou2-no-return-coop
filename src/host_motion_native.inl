@@ -309,6 +309,10 @@ inline void Birth(const nr_enemy::View& v,Time us){
     auto& s=slots[v.slot];std::lock_guard guard(s.mutex);
     if(Matches(s.body,v)){s.stream.Reset(s.lastSequence);s.render={};s.timed.Reset();if(LegacyHuman(s.body))s.timed.OwnerTookOver(true);s.feet={};s.meter.next=0;s.afterProtectedDraw=s.timedFrame=false;s.boundAt=us;s.beforeJump.reset();++s.births;s.NoteReset(OrdinaryFrame(),State::SignedBirth);}
 }
+// Still on its chain: leave every write to the map.
+inline bool Chained(const Body& b){
+    return !boss_infected::MayMove(b.key.spawner,scopeVersion.load(),{b.key.id,b.handle,b.generation});
+}
 inline bool ForActor(std::uintptr_t actor,Body& body,Map& map){
     if(!Enabled()||!actor)return false;
     const auto who=guest_combat::Identify(actor);nr_enemy::View v{};
@@ -317,6 +321,7 @@ inline bool ForActor(std::uintptr_t actor,Body& body,Map& map){
         for(auto& cell:bodies){
             const auto b=cell.load();
             if(b.handle&&b.key.id==who.id&&b.handle==who.handle.slot&&b.scope==scopeVersion.load()){
+                if(Chained(b))return false;
                 body=b;
                 if(const auto live=Resolve(b);live&&live->actor==actor)map=*live;
                 return true;
@@ -325,7 +330,6 @@ inline bool ForActor(std::uintptr_t actor,Body& body,Map& map){
         return false;
     }
     if(v.slot>=bodies.size())return false;
-    // Still on its chain: leave every write to the map.
     if(!boss_infected::MayMove(v.key.spawner,scopeVersion.load(),{v.key.id,who.handle.slot,who.handle.generation}))return false;
     body=bodies[v.slot].load();
     if(!infected_archetype::OrdinaryRoot(infected_archetype::registry.Find(v.key.spawner))&&
@@ -342,7 +346,8 @@ inline bool ForRig(Time rig,Body& b,Map& m){
         while(mask){
             const auto slot=64u*word+static_cast<unsigned>(std::countr_zero(mask));mask&=mask-1;
             const auto saved=rigs[slot].load();if(saved.rig!=rig)continue;
-            b=bodies[slot].load();const auto current=Resolve(b);Time measured{};
+            b=bodies[slot].load();if(Chained(b))continue;
+            const auto current=Resolve(b);Time measured{};
             if(current&&nr_enemy::Read(current->actor+0x1c0,measured)&&measured==rig){m=*current;return true;}
         }
     }
@@ -624,6 +629,7 @@ inline Owner Inspect(const Body& b,const Map& m,std::uint64_t now,bool* ordinary
        route.host||!route.Fresh(now)||route.hostBoot!=b.hostBoot||route.joinBoot!=b.guestBoot||route.run!=b.key.run||
        route.encounter!=b.key.encounter||!(channel.PeerCapabilities()&nr_enemy::CapAuthority)||
        bodies[b.slot].load()!=b||Resolve(b)!=m)return Owner::Identity;
+    if(Chained(b))return Owner::Attached;
     const auto view=book.TrialAt(b.slot);
     if(!Matches(b,view))return Owner::Identity;
     if(terminal)*terminal=DeathHandoff(b,view);
