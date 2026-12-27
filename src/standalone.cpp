@@ -1683,9 +1683,12 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     StandaloneLayerQueryFalse=reinterpret_cast<void*>(gameBase+retail::layerQueryFalse);
     hud::originalFirstChild=reinterpret_cast<hud::FirstChild>(gameBase+retail::widgetFirstChild);
     hud::originalQuery=reinterpret_cast<hud::CameraQuery>(gameBase+retail::cameraHudQuery);
-    spores::currentMove=[](spores::Id body)->spores::Id{
+    spores::nameSource=[](spores::Id body,spores::Event& e){
+        const auto actor=guest_combat::Identify(body);
         victim_roots::Action move{};
-        return victim_roots::ReadCurrent(guest_combat::Identify(body),body,move)?move.name:0;
+        if(!actor.id||!actor.Matches(body))return;
+        e.owner=actor.id;
+        if(victim_roots::ReadCurrent(actor,body,move))e.serial=move.name;
     };
     spores::allowDirect=&enemies::cloud_native::Direct;
     if(!Hook(retail::worldCloud,&enemies::cloud_native::World,enemies::cloud_native::world)||

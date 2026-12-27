@@ -42,11 +42,7 @@ inline bool Direct(const void* description,Id source=0){
     if(Local(source))return true;
     if(nr_enemy::Read(d+0x20,pose)&&pose)nr_enemy::Read(pose,e.xyz);
     // Name the body and its melee move. r826 refused one cloud the host never made.
-    const auto body=source?guest_combat::Identify(source):guest_combat::Actor{};
-    if(body.id&&body.Matches(source)){
-        e.owner=body.id;
-        if(spores::currentMove)e.serial=spores::currentMove(source);
-    }
+    if(source&&spores::nameSource)spores::nameSource(source,e);
     Refuse(GetTickCount64(),"host owns direct cloud",e);return false;
 }
 inline void __fastcall World(const void* pose,Id type,const void* owner){
