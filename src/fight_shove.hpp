@@ -25,6 +25,9 @@ inline void Ask(Id enemy,Id now){askedEnemy=enemy;askedAt=now;}
 struct Seen {Id enemy{},at{};};
 inline Seen holder{},killed{};
 inline void Held(Id enemy,Id now){holder={enemy,now};}
+// The player is seen outside the hold. Another move means they got out by themselves
+// or by the stock break-free. With no move, only a recorded kill keeps the holder.
+inline void Out(bool moving){if(moving||killed.enemy!=holder.enemy)holder={};}
 // The struggle press must not become a swing in the same moment.
 inline std::atomic<Id> freedUntil{};
 // Script thread: the partner's hit killed this enemy, as measured by the damage

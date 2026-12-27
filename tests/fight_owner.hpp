@@ -164,6 +164,17 @@ inline void Shove(){
         fs::Killed(77,35060);for(fo::Id at=35060;at<37500;at+=16)r.Tick(w,at);
         Check(w.started==1,"a repeated receipt does not shove twice");
     }
+    // r828 review 2: the player got out by themselves, then the partner killed that enemy.
+    for(bool moving:{true,false}){
+        r.Reset();w={};fs::Held(77,38000);fs::Out(moving);fs::Killed(77,38292);r.Tick(w,38306);
+        Check(!w.started&&!fs::StopsPress(38306)&&!fs::StopsPress(38708),"an escaped grab leaves the next swing alone");
+    }
+    // The kill came first, and the player reads free one frame before the shove.
+    r.Reset();w={};w.free=false;fs::Held(77,39000);fs::Killed(77,39005);r.Tick(w,39010);
+    w.free=true;fs::Out(false);r.Tick(w,39024);Check(w.started==1,"a kill keeps the holder until the shove");
+    // The stock break-free started after the kill.
+    r.Reset();w={};fs::Held(77,39500);fs::Killed(77,39505);fs::Out(true);r.Tick(w,39520);
+    Check(!w.started,"a stock break-free is not followed by ours");
     // The stock break-free keeps the player busy past the window.
     r.Reset();w={};w.free=false;fs::Held(77,40000);fs::Killed(77,40010);
     for(fo::Id at=40016;at<40700;at+=16)r.Tick(w,at);
