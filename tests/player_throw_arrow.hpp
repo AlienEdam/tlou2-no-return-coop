@@ -26,7 +26,38 @@ inline a::Id* __fastcall Stock(a::Id* out,a::Id count,const a::Id* args,void*){
     }
     *out=refuse?0u:772u;return out;
 }
+inline bool stockAccepts{};
+inline bool __fastcall StockAccept(a::Ptr,a::Ptr){return stockAccepts;}
+// A shot meets a body: the filter's table and shooter flag, and the hit's body handle.
+inline bool Meets(a::Ptr table,bool player,const a::ident::Body& body){
+    alignas(8) std::array<std::uint8_t,0x10> filter{};alignas(8) std::array<std::uint8_t,0x50> hit{};
+    v::Set(v::At(filter),0,table);filter[8]=player;
+    v::Set(v::At(hit),0x38,body.entry);v::Set(v::At(hit),0x40,body.generation);
+    return a::AcceptHook(v::At(filter),v::At(hit));
+}
+inline void PartnerBehind(){
+    const auto saved=a::originalAccept;const auto savedImage=a::image.load();
+    a::originalAccept=&StockAccept;a::image=0x10000000;
+    const auto arrow=a::image.load()+a::ArrowFilter;
+    for(bool host:{false,true}){
+        v::Scene f;const auto now=GetTickCount64();v::Start(f,host,now);
+        const auto bodies=s::channel.Bodies(now);const auto passed=a::journal.passed;
+        stockAccepts=true;
+        v::Need(!Meets(arrow,true,bodies.remote)&&a::journal.passed==passed+1,"own arrow flies past the partner");
+        v::Need(Meets(arrow,false,bodies.remote),"an enemy's arrow still hits the partner");
+        v::Need(Meets(arrow,true,bodies.local),"only the partner is skipped");
+        v::Need(Meets(arrow+0x40,true,bodies.remote),"other shots keep the stock answer");
+        auto recycled=bodies.remote;++recycled.generation;
+        v::Need(Meets(arrow,true,recycled)&&Meets(arrow,true,{}),"a recycled body or bare wall is still hit");
+        stockAccepts=false;v::Need(!Meets(arrow,true,bodies.local),"a stock refusal stays");
+        stockAccepts=true;s::channel.SetContext({},now+8);
+        v::Need(Meets(arrow,true,bodies.remote),"without a bound partner the stock answer stays");
+    }
+    a::originalAccept=saved;a::image=savedImage;
+    std::puts("PASS r833 own arrows fly past the partner, enemy arrows and other shots do not");
+}
 inline void Run(){
+    PartnerBehind();
     using R=s::Presentation;
     const auto saved=a::original;a::original=&Stock;
     for(bool host:{false,true}){

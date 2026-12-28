@@ -268,6 +268,8 @@ bool ScalingEvent(std::uint64_t* out,std::span<const std::uint64_t> a,void* cont
         {std::lock_guard lock(nj::shared.mutex);
          row.role=unsigned(joinRole.load());row.scene=unsigned(nj::shared.local.scene);
          row.attempt=nj::shared.flow.Attempt();row.paired=nj::shared.flow.Paired();}
+        // Rejoin has to compare what a player had with what a resumed run gives back.
+        if(trace_options::wave&&run_gear::ready)row.gear=run_gear::Read();
         rp::journal.Add(row);return true;
     }
     if(cmd==es::AwaitRun){

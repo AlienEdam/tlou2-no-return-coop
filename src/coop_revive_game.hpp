@@ -7,6 +7,7 @@
 #include "coop_revive_target.hpp"
 #include "coop_revive_play.hpp"
 #include "downed_watch.hpp"
+#include "game_input.hpp"
 #include "victim_camera_view.hpp"
 
 namespace standalone::coop_revive_game {
@@ -93,6 +94,9 @@ inline void WatchDown(void* vm,const coop_revive_play::Seats& s,const coop_reviv
         for(unsigned i=0;i<4;++i)if(GetAsyncKeyState(keys[i])&0x8000)r.keys|=1u<<i;
         POINT p{};if(GetCursorPos(&p)){r.mouseX=p.x;r.mouseY=p.y;}
     }
+    const auto moved=game_input::Take(game_input::downed);
+    r.gameX=moved.x;r.gameY=moved.y;r.gameMoves=moved.moves;
+    r.gameKeys=game_input::held;r.gamePackets=game_input::keyPackets.exchange(0);
     dw::journal.Put(r);
     SetLastError(error);
 }

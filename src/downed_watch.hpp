@@ -52,6 +52,9 @@ struct Row {
     bool down{},helped{},restoring{},check{},defer{},presenting{},focused{},viewRead{};
     int posture{-1},camera{-1},move{-1};
     unsigned keys{};int mouseX{},mouseY{};
+    // What the game received since the last row. The pointer above can stand
+    // still while the mouse moves, because the game holds it.
+    long gameX{},gameY{};unsigned gameMoves{},gameKeys{},gamePackets{};
     std::array<float,3> body{},view{},forward{};
     Limits limits{};
 };
@@ -86,7 +89,7 @@ struct Journal {
                <<",\"down\":"<<r.down<<",\"helped\":"<<r.helped<<",\"restoring\":"<<r.restoring<<",\"check\":"<<r.check
                <<",\"defer\":"<<r.defer<<",\"presenting\":"<<r.presenting<<",\"focused\":"<<r.focused<<",\"posture\":"<<r.posture
                <<",\"cameraActive\":"<<r.camera<<",\"moveActive\":"<<r.move<<",\"keys\":"<<r.keys
-               <<",\"mouse\":["<<r.mouseX<<','<<r.mouseY<<"],\"body\":";
+               <<",\"mouse\":["<<r.mouseX<<','<<r.mouseY<<"],\"game\":["<<r.gameX<<','<<r.gameY<<','<<r.gameMoves<<','<<r.gameKeys<<','<<r.gamePackets<<"],\"body\":";
             vec(r.body);out<<",\"viewRead\":"<<r.viewRead<<",\"view\":";vec(r.view);out<<",\"forward\":";vec(r.forward);
             // Each limit: kind, priority, names, holds camera, holds move.
             out<<",\"limits\":[";

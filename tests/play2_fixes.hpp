@@ -6,6 +6,8 @@
 #include "../src/knowledge_watch.hpp"
 #include "../src/health_writes.hpp"
 #include "../src/downed_watch.hpp"
+#include "../src/game_input.hpp"
+#include "../src/run_progress.hpp"
 #include "../src/fault_memory.hpp"
 #include <cstring>
 #include <memory>
@@ -88,7 +90,44 @@ inline void HealthWrites(){
     for(Id i=0;i<200;++i){w.tick=100+i;j->Note(w);}
     Check(j->writeCount==201&&j->writes[200%64].tick==299,"later deaths replace the oldest");
 }
+// r831 play 3: the recorders showed no mouse at all, because the game reads it
+// on another thread.
+inline void GameInput(){
+    namespace gi=standalone::game_input;
+    gi::Take(gi::camera);gi::Take(gi::downed);gi::held=0;gi::keyPackets=0;
+    RAWINPUT mouse{};mouse.header.dwType=RIM_TYPEMOUSE;mouse.data.mouse.lLastX=7;mouse.data.mouse.lLastY=-3;
+    gi::Count(mouse);gi::Count(mouse);
+    const auto a=gi::Take(gi::camera),b=gi::Take(gi::downed);
+    Check(a.x==14&&a.y==-6&&a.moves==2&&b.x==14&&b.y==-6,"each recorder gets the whole movement");
+    Check(!gi::Take(gi::camera).moves,"a movement is counted once");
+    mouse.data.mouse.usFlags=MOUSE_MOVE_ABSOLUTE;gi::Count(mouse);
+    Check(!gi::Take(gi::camera).moves,"a screen position is not a movement");
+    RAWINPUT key{};key.header.dwType=RIM_TYPEKEYBOARD;
+    const auto press=[&](USHORT k,bool down){key.data.keyboard.VKey=k;key.data.keyboard.Flags=USHORT(down?RI_KEY_MAKE:RI_KEY_BREAK);gi::Count(key);};
+    press('W',true);press('W',true);press('D',true);Check(gi::held==9,"held movement keys");
+    press('W',false);press('Q',true);Check(gi::held==8&&gi::keyPackets==5,"a release clears only its own key");
+    Check(gi::Prepare(0,false)&&!gi::counting,"no recorder, no hook");
+}
+inline void RunGear(){
+    namespace rp=standalone::run_progress;
+    std::vector<std::pair<Id,int>> bag{{11,3},{12,0},{13,40}};
+    const auto count=[&](int& n){n=int(bag.size());return true;};
+    const auto at=[&](int i,Id& item){item=bag[i].first;return true;};
+    const auto amount=[&](Id item,int& n){for(auto& b:bag)if(b.first==item){n=b.second;return true;}return false;};
+    auto g=rp::ReadGear(count,at,amount);
+    Check(g.count==3&&g.item[2]==13&&g.amount[2]==40&&!g.cut,"every item with its amount");
+    Check(rp::ReadGear([](int&){return false;},at,amount).count==-1,"an unread bag is not an empty one");
+    Check(rp::ReadGear([](int& n){n=-5;return true;},at,amount).count==-1,"an impossible count is refused");
+    Check(rp::ReadGear(count,at,[](Id item,int& n){n=1;return item!=12;}).count==-1,"half a bag is not reported as whole");
+    bag.assign(200,{7,1});const auto big=rp::ReadGear(count,at,amount);
+    Check(big.cut&&big.count==rp::Gear::Most,"a long list is cut and says so");
+    auto j=std::make_unique<rp::Journal>();rp::Row r{};r.gear=g;j->Add(r);r.gear={};j->Add(r);
+    std::ostringstream text;j->Json(text);
+    Check(text.str().find("\"itemCount\":3,\"itemsCut\":false,\"items\":[[\"11\",3],[\"12\",0],[\"13\",40]]}")!=std::string::npos&&
+          text.str().find("\"itemCount\":-1,\"itemsCut\":false,\"items\":[]}")!=std::string::npos,"the items are written out");
+}
 inline void Downed(){
+    GameInput();RunGear();
     namespace dw=standalone::downed_watch;
     auto j=std::make_unique<dw::Journal>();
     Check(!j->Due(1000,true,92,1),"nothing is read with the option off");
@@ -120,6 +159,7 @@ inline void Downed(){
     put(set+0x20,int{9});Check(dw::ReadLimits(image,camera,move,read).count[0]==-1,"an impossible count is refused");
     dw::Row r{};r.limits=limits;j->Put(r);std::ostringstream text;j->Json(text);
     Check(text.str().find("[2,1,1,1,0]")!=std::string::npos,"the block is written out");
+    Check(text.str().find("\"game\":[0,0,0,0,0]")!=std::string::npos,"the game's own input is written beside the pointer");
 }
 inline void FaultMemory(){
     namespace fm=standalone::fault_memory;

@@ -3,6 +3,7 @@
 #include "impact_trace.hpp"
 #include "victim_camera_view.hpp"
 #include "retail_pins.hpp"
+#include "game_input.hpp"
 
 namespace standalone::camera_history {
 namespace mem=native_join::native;
@@ -18,47 +19,6 @@ inline void Context(Event& e,Kind kind,Site site,Id caller){
     // or input callback can run before an outer decision's last check.
     if(kind==Kind::Shown)r.frame=enemies::WaveFrame();
     r.known=true;
-}
-// No injected input or new raw-input registration. Inspect only relative
-// motion already delivered to this process's foreground window thread.
-inline std::atomic<HHOOK> mouseHook{};
-inline std::atomic<Id> mouseAttempts{},mouseErrors{};
-inline std::atomic<long> mouseX{},mouseY{};
-inline std::atomic<unsigned> samples{};
-inline LRESULT CALLBACK Motion(int code,WPARAM removed,LPARAM param){
-    if(code==HC_ACTION&&removed==PM_REMOVE&&param&&On()&&!queue.closed.load()){
-        const Preserve save;
-        const auto& m=*reinterpret_cast<const MSG*>(param);
-        if(m.message==WM_INPUT&&GET_RAWINPUT_CODE_WPARAM(m.wParam)==RIM_INPUT){
-            RAWINPUTHEADER header{};UINT size=sizeof header;
-            const auto handle=reinterpret_cast<HRAWINPUT>(m.lParam);
-            const bool relativeSource=GetRawInputData(handle,RID_HEADER,&header,&size,sizeof header)==sizeof header&&
-                header.dwType==RIM_TYPEMOUSE;
-            RAWINPUT motion{};size=sizeof motion;
-            if(relativeSource&&GetRawInputData(handle,RID_INPUT,&motion,&size,sizeof(RAWINPUTHEADER))==sizeof motion&&
-               motion.header.dwType==RIM_TYPEMOUSE&&!(motion.data.mouse.usFlags&MOUSE_MOVE_ABSOLUTE)){
-                const auto& mouse=motion.data.mouse;
-                if(mouse.lLastX||mouse.lLastY){
-                    mouseX+=mouse.lLastX;mouseY+=mouse.lLastY;++samples;
-                }
-            }
-        }
-    }
-    return CallNextHookEx(nullptr,code,removed,param);
-}
-inline void StopMouse(){
-    if(auto hook=mouseHook.exchange(nullptr))UnhookWindowsHookEx(hook);
-}
-inline void WatchMouse(Id now){
-    if(!On()||mouseHook.load()||queue.closed.load()||now<mouseAttempts.load()+1000)return;
-    mouseAttempts=now;
-    DWORD pid{};const auto thread=GetWindowThreadProcessId(GetForegroundWindow(),&pid);
-    if(!thread||pid!=GetCurrentProcessId())return;
-    auto hook=SetWindowsHookExW(WH_GETMESSAGE,&Motion,nullptr,thread);
-    if(!hook){++mouseErrors;return;}
-    HHOOK empty{};
-    if(!mouseHook.compare_exchange_strong(empty,hook))UnhookWindowsHookEx(hook);
-    if(queue.closed.load())StopMouse();
 }
 using LookFn=bool(__fastcall*)(void*,Id);
 using BlockFn=bool(__fastcall*)(void*);
@@ -217,11 +177,12 @@ inline void Shown(Id destination,unsigned mode,bool copied){
         r.cast.seats[i]=h.slot;r.cast.lives[i]=h.generation;
     }
     if(mem::Player(0)!=body||view::Viewport(body)!=viewport){r.known=false;r.stack=false;r.matches=false;d.flags|=32;}
-    if(mouseHook.load()){
+    if(game_input::counting.load()){
         d.flags|=64;
         Event raw{};Context(raw,Kind::Mouse,Site::Input,0);
-        raw.extra.flags=1;raw.extra.axes={float(mouseX.exchange(0)),float(mouseY.exchange(0))};
-        raw.row.result=samples.exchange(0);raw.row.tick=r.tick;raw.row.frame=r.frame;
+        const auto moved=game_input::Take(game_input::camera);
+        raw.extra.flags=1;raw.extra.axes={float(moved.x),float(moved.y)};raw.row.result=moved.moves;
+        raw.row.tick=r.tick;raw.row.frame=r.frame;
         Publish(raw);
     }
     Slots(r);Publish(e);

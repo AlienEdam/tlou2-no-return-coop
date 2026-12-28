@@ -142,6 +142,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"playerHitFeedback\":"<<player_feedback::journal.Json();
     victim_camera::Status(out);
     out<<",\"downedWatch\":";downed_watch::journal.Json(out);
+    out<<",\"ownArrows\":";player_throw_arrow::journal.Json(out);
     out<<",\"healthWrites\":";health_writes::journal.Json(out,native_join::native::game);
     impact::Status(out);
     camera_history::Status(out);
@@ -264,7 +265,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     out<<",\"processActivity\":";process_activity::Write(out,process_activity::Latest());
     if(role==Role::Host){out<<",\"hostFrameCosts\":";host_frame::journal.Write(out,GetTickCount64());}
     if(role==Role::Host){out<<",\"hostHangWatchdog\":";host_hang::watchdog.WriteStatus(out);}
-    if(role==Role::Host){out<<",\"humanFireDecisions\":";human_fire::journal.Write(out);}
+    if(role==Role::Host){out<<",\"humanFireDecisions\":";human_fire::journal.Write(out);out<<",\"humanCover\":";human_cover::journal.Json(out);}
     if(human_state::enabled.load(std::memory_order_relaxed)){
         out<<",\"humanTargetChoices\":"<<runner_approach::humanTargets.Json(true);
         out<<",\"humanTargetDecisions\":";
@@ -423,7 +424,6 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         runner_trace::Flush(GetTickCount64());
         if(recording::options.Motion())enemy_motion::Flush(folder);
         if(recording::options(L"TraceInfectedBinding"))infected_binding::Flush(folder);
-        if(!recorder->finishing.load())camera_history::WatchMouse(GetTickCount64());
         if(camera_history::enabled)camera_history::Flush(folder,recorder->finishing.load());
         if(history_log::archive)combat_history::Flush(folder,recorder->finishing.load());
         if(trace_options::wave||trace_options::placement)wave_trace::Flush(folder);
@@ -462,7 +462,6 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
     auto finishStatus=[&]{
         if(recorder->finishing.exchange(true))return;
         camera_history::Close();
-        camera_history::StopMouse();
         combat_history::CloseAdmission();
         shieldWriter.request_stop();
         infected_history::Stop();

@@ -7,6 +7,11 @@ namespace standalone::retail::human_fire {
 // unwind entries. Match the callees too before enabling any observation.
 inline constexpr std::array Pins{
     pin_match::Pin{"human fire eligibility",0x4e82e0,2292,0x486d4b46afe78fd9ULL},
+    pin_match::Pin{"human snapshot refresh",0x2d11b0,14063,0x9ea10d38796d5facULL},
+    pin_match::Pin{"human snapshot refresh call",0x4ec1bd,5,0x0b90b8eb030de7dbULL},
+    pin_match::Pin{"human snapshot cast",0x4ec080,45,0x56f1e1a06ac60c14ULL},
+    pin_match::Pin{"world point of a body",0x133db30,274,0xa7fb8a0de78cd044ULL},
+    pin_match::Pin{"human cover point choice",0x215ea80,748,0xdad69716cc8bc1f7ULL},
     pin_match::Pin{"human movement response",0x4e8be0,896,0xabbe68ec8cb43335ULL},
     pin_match::Pin{"eligible fire dispatch",0x4e9ee0,75,0x2c0b90a4c170c358ULL},
     pin_match::Pin{"human fire obstruction",0x4e2090,1280,0x23ccab8fdce4e917ULL},
@@ -953,6 +958,18 @@ inline constexpr std::array Required{PlayerOpen,Remap,AnalogOpen,IsOpen,Box,huma
     pin_match::Pin{"named world object",breakable::Object,0x87,0x94d47c208ab0464aULL},
     pin_match::Pin{"script send-event",0x16528f0,0xc1,0x775fa70e4e3418f4ULL}};
 }
+}
+namespace standalone::retail::game_input {
+inline constexpr std::array Pins{
+    pin_match::Pin{"game window input",0x19e2240,1662,0x95de5432e3362b9aULL},
+    pin_match::Pin{"game input packet call",0x19e239f,5,0x4410185f07359f86ULL},
+    pin_match::Pin{"game input packet",0x19e04e0,223,0xe5572241c7603208ULL}};
+}
+namespace standalone::retail::run_gear {
+inline constexpr std::array Pins{
+    pin_match::Pin{"player item count",0xcb1990,47,0x8dab4cf21b13c99cULL},
+    pin_match::Pin{"player item at",0xcb1950,56,0x1817e4a174498fb2ULL},
+    pin_match::Pin{"player item amount",0xcb1910,49,0xf74ddf5db91c20d5ULL}};
 }
 namespace standalone::retail::camera_history {
 // Exact entry bytes from the project's camera input and mouse fixtures.

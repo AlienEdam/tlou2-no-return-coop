@@ -11,10 +11,25 @@
 namespace standalone::run_progress {
 using Id=std::uint64_t;
 enum class At : unsigned {Loaded,Respite,Won,Count};
+// What this player carries: every item the game lists, and how many. A count of
+// -1 means it was not read, which is different from an empty bag.
+struct Gear {
+    static constexpr int Most=128;
+    int count{-1};bool cut{};
+    std::array<Id,Most> item{};std::array<int,Most> amount{};
+};
+template<class Count,class At,class Amount> Gear ReadGear(Count count,At at,Amount amount){
+    Gear g{};int n{};
+    if(!count(n)||n<0||n>4096)return g;
+    g.cut=n>Gear::Most;const int most=g.cut?Gear::Most:n;
+    for(int i=0;i<most;++i)if(!at(i,g.item[i])||!amount(g.item[i],g.amount[i]))return {};
+    g.count=most;return g;
+}
 struct Row {
     Id tick{},look{},attempt{},depth{},completed{},index{};
     std::uint32_t seed{},mode{};std::int32_t character{};
     At at{};unsigned role{},scene{};bool resumed{},paired{};
+    Gear gear{};
 };
 // command, place, encounter-depth, completed-encounters, encounter-index, resumed
 inline bool Parse(std::span<const Id> a,Row& row){
@@ -37,7 +52,9 @@ struct Journal {
                <<",\"completed\":"<<r.completed<<",\"index\":"<<r.index<<",\"resumed\":"<<(r.resumed?"true":"false")
                <<",\"seed\":"<<r.seed<<",\"mode\":"<<r.mode<<",\"character\":"<<r.character<<",\"look\":\""<<r.look
                <<"\",\"role\":"<<r.role<<",\"scene\":"<<r.scene<<",\"attempt\":"<<r.attempt
-               <<",\"paired\":"<<(r.paired?"true":"false")<<'}';
+               <<",\"paired\":"<<(r.paired?"true":"false")<<",\"itemCount\":"<<r.gear.count<<",\"itemsCut\":"<<(r.gear.cut?"true":"false")<<",\"items\":[";
+            for(int k=0;k<r.gear.count;++k)out<<(k?",":"")<<"[\""<<r.gear.item[k]<<"\","<<r.gear.amount[k]<<']';
+            out<<"]}";
         }
         out<<"]}";
     }
