@@ -88,6 +88,7 @@
 #include "knowledge_slot_native.hpp"
 #include "enemy_shots_native.hpp"
 #include "human_cover.hpp"
+#include "enemy_detail.hpp"
 #include "run_gear.hpp"
 #include "combat_coordinator.hpp"
 #include "enemy_candidates.hpp"
@@ -1606,7 +1607,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
         // The first two hooks install and answer the script's question. Practice has neither.
         {std::lock_guard lock(nj::shared.mutex);nj::shared.hostRunWait=true;}
         if(!enemy_shots::Verify(base)||!enemy_shots::replay.Prepare()||
-           !human_fire::Prepare(base,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);})||!human_cover::Prepare(base)||
+           !human_fire::Prepare(base,[](std::uintptr_t rva,auto callback,auto& original){return Hook(rva,callback,original);})||!human_cover::Prepare(base)||!enemy_detail::Prepare(base)||
            !Hook(enemy_shots::AttemptSite.rva,&enemy_shots::Attempt,enemy_shots::stockAttempt))return start_report::Refused(__LINE__);
         guest_combat::localEnemyBullet=&enemy_shots::LocalCollision;
         if(!enemy_weapons::Verify(base)||!Hook(enemy_weapons::SwitchMethod.rva,&enemy_weapons::Select,enemy_weapons::stockSwitch))return start_report::Refused(__LINE__);

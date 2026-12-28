@@ -143,6 +143,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     victim_camera::Status(out);
     out<<",\"downedWatch\":";downed_watch::journal.Json(out);
     out<<",\"ownArrows\":";player_throw_arrow::journal.Json(out);
+    out<<",\"enemyDetail\":";enemy_detail::journal.Json(out);
     out<<",\"healthWrites\":";health_writes::journal.Json(out,native_join::native::game);
     impact::Status(out);
     camera_history::Status(out);

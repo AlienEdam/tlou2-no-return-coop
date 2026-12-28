@@ -807,8 +807,9 @@ inline void ReleaseCases(){
                 Require(send(*host,guest,true,releaseAt+1450).partner==Owner::Host,"signed pair before first correction");
                 resume(false);
                 // The actual strike hook samples the system clock for signed page freshness.
-                const auto hitAt=releaseAt+1460,clock=GetTickCount64();
-                if(clock<hitAt)Sleep(DWORD(hitAt-clock));
+                const auto hitAt=releaseAt+1460;
+                // One Sleep can end just before the coarse clock reaches the time.
+                while(GetTickCount64()<hitAt)Sleep(1);
                 attack.Put(0x40,.5f);
                 gc::PhysicalBlow melee{};melee.incomingEvent=Address(attack.data);melee.incomingTarget=body;
                 auto* prior=gc::physicalBlow.Set(&melee);

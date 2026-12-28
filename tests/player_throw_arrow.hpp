@@ -41,7 +41,7 @@ inline void PartnerBehind(){
     const auto arrow=a::image.load()+a::ArrowFilter;
     for(bool host:{false,true}){
         v::Scene f;const auto now=GetTickCount64();v::Start(f,host,now);
-        const auto bodies=s::channel.Bodies(now);const auto passed=a::journal.passed;
+        const auto bodies=s::channel.Bodies(now);const auto passed=a::journal.passed.load();
         stockAccepts=true;
         v::Need(!Meets(arrow,true,bodies.remote)&&a::journal.passed==passed+1,"own arrow flies past the partner");
         v::Need(Meets(arrow,false,bodies.remote),"an enemy's arrow still hits the partner");

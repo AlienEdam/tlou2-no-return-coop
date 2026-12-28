@@ -46,11 +46,11 @@ inline void Run(){
     }
     c::Journal log;c::Row r{};r.enemy=5;r.selected=2;r.corrected=true;
     for(c::Id t=1000;t<4000;t+=16){r.tick=t;log.Add(r);}
-    Check(log.total==3&&log.corrections==188,"one row a second while nothing changes");
-    r.selected=1;r.corrected=false;r.tick+=16;log.Add(r);Check(log.total==4,"a new choice is recorded at once");
+    Check(log.log.data.total==3&&log.corrections==188,"one row a second while nothing changes");
+    r.selected=1;r.corrected=false;r.tick+=16;log.Add(r);Check(log.log.data.total==4,"a new choice is recorded at once");
     for(c::Id e=100;e<700;++e){r.enemy=e;r.tick+=16;log.Add(r);}
     std::ostringstream text;log.Json(text);
-    Check(log.total==604&&text.str().find("\"total\":604")!=std::string::npos,"the record stays bounded");
+    Check(log.log.data.total==604&&text.str().find("\"total\":604")!=std::string::npos,"the record stays bounded");
     std::cout<<"PASS r833 a human fighting the partner chooses cover against the partner\n";
 }
 }

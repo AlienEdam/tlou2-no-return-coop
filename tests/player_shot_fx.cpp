@@ -15,6 +15,7 @@
 #include "player_throw_native.hpp"
 #include "player_throw_impact.hpp"
 #include "player_throw_arrow.hpp"
+#include "enemy_detail.hpp"
 #include "player_throw_mine.hpp"
 #include "player_fire_flame.hpp"
 #include "player_shot_surface.hpp"
@@ -309,6 +310,8 @@ int main(int argc,char** argv){
         player_throw_native_tests::Run();
         player_throw_impact_tests::Run();
         player_throw_arrow_tests::Run();
+        enemy_detail_fixture::Run(player_shot_visual_tests::Need,static_cast<player_shot_visual_tests::Scene*>(nullptr),
+            [](auto& f,bool host,std::uint64_t now){player_shot_visual_tests::Start(f,host,now);});
         player_throw_mine_tests::Run();
         player_fire_flame_tests::Run();
         ContinuousFire();

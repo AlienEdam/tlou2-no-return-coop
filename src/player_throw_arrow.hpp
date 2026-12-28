@@ -1,6 +1,7 @@
 // Adapted from Twelve Weeks tools/ext/expbow2013.c, GPL-3.0-only.
 #pragma once
 #include "player_throw_impact.hpp"
+#include "row_log.hpp"
 #include <bit>
 #include <mutex>
 #include <ostream>
@@ -39,28 +40,26 @@ enum class What {Passed,Met,Burst};
 struct Touch {Id tick{},body{};What what{};shot::Vec point{};};
 // The last things this player's arrows met, and where they burst.
 struct Journal {
-    std::mutex lock;std::array<Touch,64> rows{};Id total{},passed{};
+    RowLog<Touch,64> log;std::atomic<Id> passed{};
     void Add(const Touch& t){
-        std::lock_guard guard(lock);
         if(t.what==What::Passed)++passed;
-        // A flying arrow asks again every frame. One row per body is enough.
-        if(total&&t.what!=What::Burst){
-            const auto& last=rows[(total-1)%rows.size()];
-            if(last.what==t.what&&last.body==t.body&&t.tick-last.tick<500)return;
-        }
-        rows[total++%rows.size()]=t;
+        log.Write([&](auto& d){
+            // A flying arrow asks again every frame. One row per body is enough.
+            if(d.total&&t.what!=What::Burst){
+                const auto& last=d.rows[(d.total-1)%d.rows.size()];
+                if(last.what==t.what&&last.body==t.body&&t.tick-last.tick<500)return;
+            }
+            log.Push(d,t);
+        });
     }
     void Json(std::ostream& out){
-        std::lock_guard guard(lock);
         constexpr std::array names{"passed partner","met body","burst"};
-        out<<"{\"passedPartner\":"<<passed<<",\"total\":"<<total<<",\"rows\":[";
-        const Id first=total>rows.size()?total-rows.size():0;
-        for(Id i=first;i<total;++i){
-            const auto& t=rows[i%rows.size()];
-            out<<(i==first?"":",")<<"["<<t.tick<<",\""<<names[static_cast<unsigned>(t.what)]<<"\",\""<<t.body<<"\","
-               <<t.point[0]<<','<<t.point[1]<<','<<t.point[2]<<']';
-        }
-        out<<"]}";
+        out<<"{\"passedPartner\":"<<passed.load()<<',';
+        log.Json(out,[&](const Touch& t){
+            out<<"["<<t.tick<<",\""<<names[static_cast<unsigned>(t.what)]<<"\",\""<<t.body<<"\",";
+            WritePoint(out,t.point);out<<']';
+        });
+        out<<'}';
     }
 };
 inline Journal journal;

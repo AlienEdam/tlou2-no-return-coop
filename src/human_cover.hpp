@@ -1,5 +1,6 @@
 #pragma once
 #include "human_fire_native.hpp"
+#include "row_log.hpp"
 
 // Some humans pick cover by "the player": how far away, how high, and which way
 // the cover faces. The game fills that point with the host's player even while
@@ -26,26 +27,24 @@ struct Row {
 };
 // One row a second for each fighting human, and one whenever its choice changes.
 struct Journal {
-    std::mutex lock;std::array<Row,512> rows{};std::array<Row,48> last{};Id total{},corrections{};
+    RowLog<Row,512> log;std::array<Row,48> last{};std::atomic<Id> corrections{};
     void Add(const Row& r){
-        std::lock_guard guard(lock);
         corrections+=r.corrected;
-        auto* slot=&last[0];
-        for(auto& s:last){if(s.enemy==r.enemy){slot=&s;break;}if(s.tick<slot->tick)slot=&s;}
-        if(slot->enemy==r.enemy&&slot->selected==r.selected&&slot->corrected==r.corrected&&r.tick-slot->tick<1000)return;
-        *slot=r;rows[total++%rows.size()]=r;
+        log.Write([&](auto& d){
+            auto* slot=&last[0];
+            for(auto& s:last){if(s.enemy==r.enemy){slot=&s;break;}if(s.tick<slot->tick)slot=&s;}
+            if(slot->enemy==r.enemy&&slot->selected==r.selected&&slot->corrected==r.corrected&&r.tick-slot->tick<1000)return;
+            *slot=r;log.Push(d,r);
+        });
     }
     void Json(std::ostream& out){
-        std::lock_guard guard(lock);
-        const auto point=[&](const Point& p){out<<",["<<p[0]<<','<<p[1]<<','<<p[2]<<']';};
-        out<<"{\"corrected\":"<<corrections<<",\"total\":"<<total<<",\"rows\":[";
-        const Id first=total>rows.size()?total-rows.size():0;
-        for(Id i=first;i<total;++i){
-            const auto& r=rows[i%rows.size()];
-            out<<(i==first?"":",")<<"["<<r.tick<<",\""<<r.enemy<<"\","<<r.selected<<','<<int(r.corrected);
-            point(r.believed);point(r.p1);point(r.p2);out<<']';
-        }
-        out<<"]}";
+        out<<"{\"corrected\":"<<corrections.load()<<',';
+        log.Json(out,[&](const Row& r){
+            out<<"["<<r.tick<<",\""<<r.enemy<<"\","<<r.selected<<','<<int(r.corrected);
+            for(const auto* p:{&r.believed,&r.p1,&r.p2}){out<<",[";WritePoint(out,*p);out<<']';}
+            out<<']';
+        });
+        out<<'}';
     }
 };
 inline Journal journal;
