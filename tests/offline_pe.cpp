@@ -396,7 +396,8 @@ static int CaptureSwitches(std::uintptr_t base,const wchar_t* image,const wchar_
     if(!standalone::Prepare(base,false,boundary_support::FileHash(image))||MH_EnableHook(MH_ALL_HOOKS)!=MH_OK)return 81;
     const auto after=sample();unsigned changed{};
     for(size_t i=0;i<sites.size();++i){
-        const bool expected=sites[i]==retail::rescue_capture::RescueVmDispatch.rva||rescue||(i<3&&fit);
+        // The melee search entrance is always hooked.
+        const bool expected=i==0||sites[i]==retail::rescue_capture::RescueVmDispatch.rva||rescue||(i<3&&fit);
         if((after[i]!=before[i])!=expected)return 82;
         changed+=expected;
     }
@@ -769,7 +770,8 @@ int wmain(int argc,wchar_t** argv) {
         for(size_t i=0;i<hooked.size();++i)if(hooked[i]==traceBefore[i])return 226;
         if(!ReadDodgeCalls(base,"ordinary"))return 205;
         const auto applied=snapshot(gameplay);
-        for(std::size_t i=0;i<gameplay.size();++i)if((applied[i]!=ordinaryBefore[i])!=(i>=3||clickerTrace))return 24;
+        // Everybody gets the melee search entrance. The clicker gather and fit need the trace.
+        for(std::size_t i=0;i<gameplay.size();++i)if((applied[i]!=ordinaryBefore[i])!=(i==0||i>=3||clickerTrace))return 24;
         if(snapshot(participantResult)[0][0]!=0xe9||snapshot(participantResult)==participantBefore)return 24;
         if(snapshot(practiceOnly)!=diagnosticBefore||snapshot(stockCamera)!=cameraBefore)return 25;
         if(MH_DisableHook(MH_ALL_HOOKS)!=MH_OK||MH_Uninitialize()!=MH_OK)return 26;
@@ -800,7 +802,7 @@ int wmain(int argc,wchar_t** argv) {
         std::cout<<"r225 mapped retail: 42 full pins and eleven new installed/restored tap sites passed\n";
         if(snapshot(participantResult)!=participantBefore||snapshot(gameplay)!=ordinaryBefore||snapshot(practiceOnly)!=diagnosticBefore||snapshot(stockCamera)!=cameraBefore)return 27;
         std::puts(clickerTrace?"PASS r332 ordinary clicker search, gather and fit hooks install and restore with thirteen practice sites intact":
-            "PASS r332 default ordinary profile leaves all three stock clicker trace sites untouched");
+            "PASS r332 default ordinary profile hooks the melee search entrance and leaves the clicker gather and fit untouched");
         if(!CheckLayerPlaybackQuery(base))return 204;
         UnmapViewOfFile(reinterpret_cast<void*>(base));CloseHandle(image);CloseHandle(file);
         std::ofstream out{std::filesystem::path(argv[2])};
