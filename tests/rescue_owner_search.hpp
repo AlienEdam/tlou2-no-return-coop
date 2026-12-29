@@ -269,13 +269,84 @@ inline void CheckEmptyContinuation(){
     Check(guard::stockAttackerRow(list)==list && !retailResolve(list),"stock finds the prepared row with no attacker");
     Check(!guard::CheckedHelperRow(list),"empty paired continuation takes the nullable row branch");
     Store(params+0x4a40,Id{1});
-    Check(guard::CheckedHelperRow(list)==list,"explicit move search keeps its row");
+    const auto missing=g::missingSearchAttackers.load();
+    Check(!guard::CheckedHelperRow(list),"a named move without its attacker takes the nullable row branch");
     Store(params+0x4a40,Id{});Store(params,Id{});
-    Check(guard::CheckedHelperRow(list)==list,"a search without a parent keeps its row");
-    Store(params,Id{1});Store(list+0x140,target.Target());
-    Check(guard::CheckedHelperRow(list)==list && retailResolve(list)==target.address,"live attacker stays available");
-    Check(g::emptyPairedContinuationAttackers.load()==before+1,"exactly one empty continuation counted");
+    Check(!guard::CheckedHelperRow(list),"a search without a parent takes the nullable row branch");
+    auto retired=target.Target();++retired.generation;
+    Store(list+0x140,retired);
+    Check(!retailResolve(list) && !guard::CheckedHelperRow(list) && guard::AttackerGone(list),"an attacker that no longer exists counts as missing");
+    Store(params,Id{1});Store(params+0x4a40,Id{1});Store(list+0x140,target.Target());
+    Check(guard::CheckedHelperRow(list)==list && retailResolve(list)==target.address && !guard::AttackerGone(list),"live attacker stays available");
+    std::uint8_t flags{};
+    Check(g::mem::Read(target.address+0x0c,flags),"fixture lifecycle flags");
+    Store(target.address+0x0c,static_cast<std::uint8_t>(flags|1));
+    Check(retailResolve(list)==target.address && !g::mem::Resolve(target.Target()) && guard::CheckedHelperRow(list)==list && !guard::AttackerGone(list),
+          "an attacker that is being removed stays, as in stock");
+    Store(target.address+0x0c,flags);
+    Check(g::emptyPairedContinuationAttackers.load()==before+1 && g::missingSearchAttackers.load()==missing+3,"each missing attacker counted once");
     std::puts("PASS r390 empty prepared attacker takes the stock missing-row branch in a paired continuation");
+}
+// A script starts a named move with the partner copy as attacker, and stock
+// preparation empties that attacker (crash at +0xe41c37 in v0.9.1).
+struct ScriptCase {
+    Id list{};Handle after{};
+    unsigned prepares{},finds{};
+    std::uint8_t answer{};
+    bool emptied{};
+};
+inline ScriptCase* script{};
+inline void __fastcall ScriptPrepare(void* list,std::uint32_t mode){
+    Check(reinterpret_cast<Id>(list)==script->list&&mode==9,"stock prepares the script's own list and mode");
+    ++script->prepares;Store(script->list+0x140,script->after);Store(script->list+0x1266,std::uint8_t{1});
+}
+inline std::uint8_t __fastcall ScriptFind(void* params,void*){
+    ++script->finds;
+    Check(reinterpret_cast<Id>(params)+0x40==script->list,"stock search receives the script's parameters");
+    if(script->emptied)Store(script->list+0x140,Handle{});
+    return script->answer;
+}
+inline void CheckScriptStart(){
+    f::Body partner{HelperId,33373},enemy{EnemyId,42539};
+    const auto lost=[&](Handle attacker,Handle after,bool prepared,bool isPartner,unsigned prepares){
+        alignas(16) std::array<std::byte,0x4b00> block{};
+        const Id params=reinterpret_cast<Id>(block.data()),list=params+0x40;
+        ScriptCase c{list,after};script=&c;
+        Store(params+0x4a00,1u);Store(params+0x4a58,9u);Store(params+0x4a40,Id{1});
+        Store(list+0x1260,std::uint8_t{1});Store(list+0x1266,static_cast<std::uint8_t>(prepared));Store(list+0x140,attacker);
+        const bool result=guard::parts::PreparationLosesPartner(params,guard::stockAttackerRow,
+            [&](Id actor){return isPartner&&actor==partner.address;},&ScriptPrepare);
+        Check(c.prepares==prepares,"only an unprepared partner attacker is prepared early");
+        script=nullptr;return result;
+    };
+    Check(lost(partner.Target(),{},false,true,1),"an emptied partner attacker is reported");
+    auto retired=partner.Target();++retired.generation;
+    Check(lost(partner.Target(),retired,false,true,1),"a retired partner attacker is reported");
+    Check(!lost(partner.Target(),partner.Target(),false,true,1),"a kept partner attacker continues");
+    Check(!lost(partner.Target(),{},true,true,0),"a prepared row is left to stock");
+    Check(!lost(enemy.Target(),{},false,true,0)&&!lost(partner.Target(),{},false,false,0),"other attackers are left to stock");
+
+    alignas(16) std::array<std::byte,0x4b00> block{};
+    const Id params=reinterpret_cast<Id>(block.data()),list=params+0x40;
+    Store(params+0x4a00,1u);Store(params+0x4a58,9u);Store(params+0x4a40,Id{1});Store(list+0x1260,std::uint8_t{1});
+    Store(list+0x1266,std::uint8_t{1});Store(list+0x140,enemy.Target());
+    ScriptCase c{list};script=&c;
+    const auto dropped=g::attackerlessMovesDropped.load();
+    const auto start=[&](std::uint8_t answer){c.answer=answer;return guard::GuardSearch(block.data(),nullptr,&ScriptFind);};
+    Check(!start(0)&&start(1)==1&&c.finds==2&&g::attackerlessMovesDropped.load()==dropped,"stock's answer is kept with a live attacker");
+    c.emptied=true;
+    Check(!start(1)&&c.finds==3&&g::attackerlessMovesDropped.load()==dropped+1,"a move chosen after the attacker left is dropped");
+    c.emptied=false;
+    // The player's crash file: one finished row without an actor, a dodge, no running action.
+    Store(params+0x4a40,g::Symbol("player-evades"));Store(params+0x4a58,UINT32_MAX);Store(list+0x140,Handle{});
+    const auto declined=g::emptySearchesDeclined.load();
+    Check(!start(1)&&c.finds==3&&g::emptySearchesDeclined.load()==declined+1,"a dodge without its character never enters the search");
+    Store(list+0x140,enemy.Target());
+    Check(start(1)==1&&c.finds==4,"the same dodge with its character runs");
+    Store(list+0x140,Handle{});Store(params,Id{1});Store(params+0x4a40,Id{});
+    Check(start(1)==1&&c.finds==5&&g::emptySearchesDeclined.load()==declined+1,"a follow-up of a running action keeps its own handling");
+    script=nullptr;
+    std::puts("PASS r834 a script move without its attacker is declined instead of read");
 }
 inline void Controls(const g::Attempt& tap,g::Family family,const std::array<unsigned,3>& gens){
     for(auto test:{Case::Fit,Case::Decline,Case::EmptyEnemy,Case::StaleHelper,Case::BadInput,Case::Corrected,
@@ -289,7 +360,8 @@ inline void Controls(const g::Attempt& tap,g::Family family,const std::array<uns
                            test==Case::NullResult||test==Case::ResolverClears||test==Case::ResolverReturnsOld||
                            test==Case::WrongResolver||test==Case::RestoredFit;
         const bool fit=test==Case::Fit||test==Case::Corrected||test==Case::RestoredFit;
-        Check(r.calls.finds==1&&r.calls.preparations==(test==Case::NoRefresh?0u:test==Case::Repeated?2u:1u),"only stock schedules preparation");
+        Check(r.calls.finds==1&&r.calls.preparations==(test==Case::NoRefresh?0u:test==Case::Repeated||test==Case::OtherCursor?2u:1u),
+              "stock schedules preparation, plus one early pass for a partner script that is no rescue");
         Check(r.calls.normalReturns==1&&r.calls.missingRows==unsigned(early)&&r.calls.safeUses==unsigned(!early)&&
               !r.calls.nullUses&&r.counters.early==unsigned(early)&&r.counters.refused==unsigned(early),"all three paths return normally");
         Check(r.counters.use==unsigned(test!=Case::OtherCursor)&&r.counters.repeat==unsigned(test==Case::Repeated)&&
@@ -498,6 +570,7 @@ void Replay(Id scope,const g::Cast& helperCast,Poll poll,unsigned& insertions){
     const auto oldLookup=std::exchange(guard::stockAttackerRow,reinterpret_cast<guard::Resolve>(base+pin::AttackerRow));
     const auto oldResolve=std::exchange(guard::stockResolve,&Resolve);
     CheckEmptyContinuation();
+    CheckScriptStart();
     const auto oldGetters=guard::stockGetters;guard::stockGetters.fill(&Getter);
     const auto oldMask=std::exchange(guard::getterMask,7u);
     const auto oldFind=std::exchange(pd::originalPlayerFind,&Find);

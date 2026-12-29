@@ -176,6 +176,34 @@ inline const char* UseContext(const Selection& s,Id row,parts::Rows rows,const s
     if(!s.current||!s.current(s.binding))return "rescue binding changed at use";
     return nullptr;
 }
+// The row is there, but its actor is empty or no longer exists.
+inline bool AttackerGone(Id list){
+    return list&&stockAttackerRow&&parts::NoStockActor(stockAttackerRow(list));
+}
+// Entry of every melee search. A search can begin with a finished row that never had
+// an actor: the dodge code (PlayerMeleeController::TryEvade) copies a character's own
+// melee record, and the partner copy's record is empty. All 28 stock callers accept
+// "no move". A follow-up of a running action keeps its own handling (r390).
+inline std::uint8_t GuardSearch(void* params,void* output,r24_melee_owner::FindFn next){
+    const auto at=reinterpret_cast<Id>(params);
+    const auto error=GetLastError();
+    Id parent{},move{};
+    const auto* rescue=ThisSelection();
+    if(!at||!stockAttackerRow||(rescue&&rescue->searchList==at+0x40)||
+       !mem::Read(at,parent)||!mem::Read(at+0x4a40,move)||(parent&&!move)){
+        SetLastError(error);return next(params,output);
+    }
+    if(parts::Prepared(stockAttackerRow(at+0x40))&&AttackerGone(at+0x40)){
+        ++emptySearchesDeclined;SetLastError(error);return 0;
+    }
+    SetLastError(error);
+    const auto found=next(params,output);
+    if(!found)return found;
+    const auto after=GetLastError();
+    const bool gone=AttackerGone(at+0x40);
+    if(gone)++attackerlessMovesDropped;
+    SetLastError(after);return gone?std::uint8_t{0}:found;
+}
 // Stock tests the first attacker-row lookup for absence. Resolve once at that
 // nullable boundary. A zero return lets Find run its own missing-row path.
 inline Id __fastcall CheckedHelperRow(Id list){
@@ -197,6 +225,12 @@ inline Id __fastcall CheckedHelperRow(Id list){
                 ++emptyPairedContinuationAttackers;
                 return 0;
             }
+        }
+        // Any other search, also one for a named move: stock reads the missing
+        // actor right after this lookup. Its own no-attacker branch does not.
+        if(parts::NoStockActor(row)){
+            ++missingSearchAttackers;
+            return 0;
         }
         return row;
     }

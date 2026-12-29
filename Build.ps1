@@ -384,6 +384,16 @@ try {
     CheckGame
     & "$out\standalone-tests.exe" infected-position-recovery
     if($LASTEXITCODE){throw 'Runner position recovery checks failed'}
+    CheckGame
+    # Without the game image these checks return early and prove nothing.
+    $savedSearchImage=$env:NR_R225_RETAIL
+    try {
+        $env:NR_R225_RETAIL=$RetailExecutable
+        $searchChecks=& "$out\standalone-tests.exe" rescue-owner-checks
+        if($LASTEXITCODE){$searchChecks | Select-Object -Last 5;throw 'Melee search attacker checks failed'}
+        $searchChecks | Where-Object {$_ -match '^PASS (r328|r340|r390|r834)'}
+        if(-not ($searchChecks -match '^PASS r834 a script move')){throw 'Melee search attacker checks did not run'}
+    } finally { $env:NR_R225_RETAIL=$savedSearchImage }
     $savedDeathImage=$env:NR_DEATH_TEST_RETAIL
     try {
         $env:NR_DEATH_TEST_RETAIL=$RetailExecutable

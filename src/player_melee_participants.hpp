@@ -66,6 +66,29 @@ inline bool CanSelectSoloContinuation(std::uintptr_t params,r24_melee_owner::Pre
     return Roles(list,true).attacker==row&&Prepared(row)&&mem::Read(row+snapshot::HandleOffset,ready)&&
            ready.generation==input.generation&&mem::Resolve(ready)==actor&&mem::Player(1)==actor;
 }
+// True only where stock's own row lookup returns no actor. Unlike mem::Resolve,
+// stock still returns an actor that is being removed.
+inline bool NoStockActor(std::uintptr_t row){
+    mem::Handle handle{};
+    if(!row||!mem::Read(row+snapshot::HandleOffset,handle))return false;
+    if(!handle.slot||!handle.generation)return true;
+    return snapshot::ReadSource(row).state==snapshot::OwnerState::Retired;
+}
+// Stock takes the attacker row's actor without a check. Its preparation can swap
+// the partner copy's actor for that copy's own empty record. Run the preparation
+// first, stock skips finished rows, and report an attacker that is gone.
+template<class AttackerRow,class IsPartner,class Prepare>
+bool PreparationLosesPartner(std::uintptr_t params,AttackerRow attackerRow,IsPartner isPartner,Prepare prepare){
+    if(!params)return false;
+    const auto list=params+0x40;
+    const std::uintptr_t row=attackerRow(list);
+    mem::Handle handle{};
+    std::uint32_t mode{};
+    if(!row||Prepared(row)||!mem::Read(row+snapshot::HandleOffset,handle)||
+       !isPartner(mem::Resolve(handle))||!mem::Read(params+0x4a58,mode))return false;
+    prepare(reinterpret_cast<void*>(list),mode);
+    return attackerRow(list)==row&&NoStockActor(row);
+}
 inline bool Empty(std::uintptr_t row){
     return row&&snapshot::ReadSource(row).state==snapshot::OwnerState::Empty;
 }

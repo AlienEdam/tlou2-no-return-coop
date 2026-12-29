@@ -157,6 +157,12 @@ inline unsigned char __fastcall Find(void* params,void* output){
     __finally{const auto after=GetLastError();sc::End(key,f.returned,f.result!=0,reinterpret_cast<Id>(output));SetLastError(after);}
     return f.result;
 }
+// Every melee search of the game enters here, whoever asks for it.
+using AttackerGate=unsigned char(*)(void* params,void* output,FindFn next);
+inline AttackerGate attackerGate{};
+inline unsigned char __fastcall EnterFind(void* params,void* output){
+    return attackerGate?attackerGate(params,output,&Find):Find(params,output);
+}
 // The gather returns groups of move IDs. A short read is distinct from an empty list.
 using GatherFn=void(__fastcall*)(Id,Id,Id,Id,Id);
 inline GatherFn stockGather{};
@@ -294,13 +300,16 @@ inline unsigned char __fastcall Fit(Id definition,Id scratch,unsigned char mode,
     return FitObserved(reinterpret_cast<Id>(_ReturnAddress())==mem::game+0xe409fe,definition,scratch,mode,params,a,b,c,d,e,index,flags);
 }
 inline bool Prepare(Id base,Id (*scope)()){
-    if(!enabled&&!search_capture::Enabled())return true;
-    if(search_capture::Enabled()&&(!search_capture::ratings.Prepare()||!search_capture::finds.Prepare()))return false;
     namespace pins=retail::clicker_search;
+    if(!enabled&&!search_capture::Enabled())
+        return pin_match::Matches(base,pins::Pins[0])&&
+               MH_CreateHook(reinterpret_cast<void*>(base+pins::Search),reinterpret_cast<void*>(&EnterFind),
+                             reinterpret_cast<void**>(&stockFind))==MH_OK;
+    if(search_capture::Enabled()&&(!search_capture::ratings.Prepare()||!search_capture::finds.Prepare()))return false;
     for(const auto& pin:pins::Pins)if(!pin_match::Matches(base,pin))return false;
     if(!activeFits.Prepare()||!scope)return false;
     currentScope=scope;
-    return MH_CreateHook(reinterpret_cast<void*>(base+pins::Search),reinterpret_cast<void*>(&Find),
+    return MH_CreateHook(reinterpret_cast<void*>(base+pins::Search),reinterpret_cast<void*>(&EnterFind),
                          reinterpret_cast<void**>(&stockFind))==MH_OK&&
            MH_CreateHook(reinterpret_cast<void*>(base+pins::Gather),reinterpret_cast<void*>(&Gather),
                          reinterpret_cast<void**>(&stockGather))==MH_OK&&

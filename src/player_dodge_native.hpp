@@ -1,5 +1,6 @@
 #pragma once
 #include <memory>
+#include "clicker_strike_search.hpp"
 #include "finisher_draw_guard.hpp"
 #include "paired_corpse_trace.hpp"
 #include "grapple_rescue_selection.hpp"
@@ -1757,6 +1758,23 @@ std::optional<std::uint8_t> FindForInfected(vr::Replay& enemy,void* params,void*
     else if(chosen&&output&&melee::UsableNpcInputFrames(enemy.move))enemy.framedSelection=output;
     return chosen;
 }
+// A script search that is not our replay. Without its attacker there is no move to
+// start: answer "no move", which the script accepts from every search.
+inline std::uint8_t FindScriptMove(void* params,void* output){
+    namespace search=grapple_rescue::search;
+    const auto error=GetLastError();
+    const auto at=reinterpret_cast<std::uintptr_t>(params);
+    const auto* rescue=grapple_rescue::ThisSelection();
+    // A rescue restores its helper itself.
+    if(!at||!search::stockAttackerRow||(rescue&&rescue->searchList==at+0x40)){
+        SetLastError(error);return originalPlayerFind(params,output);
+    }
+    const auto isPartner=[](std::uintptr_t actor){return actor&&actor==mem::Player(1)&&actor!=mem::Player(0);};
+    if(participants::PreparationLosesPartner(at,search::stockAttackerRow,isPartner,r24_melee_owner::originalPrepare)){
+        ++grapple_rescue::scriptPartnerSearchesDeclined;SetLastError(error);return 0;
+    }
+    SetLastError(error);return originalPlayerFind(params,output);
+}
 inline std::uint8_t FindPlayerMoveImplementation(void* params,void* output){
     namespace parts=player_melee_participants;
     if(vr::expected.Any()){
@@ -1767,11 +1785,11 @@ inline std::uint8_t FindPlayerMoveImplementation(void* params,void* output){
             if(found)return *found;
         }
     }
-    if(!replay.Any())return originalPlayerFind(params,output);
+    if(!replay.Any())return FindScriptMove(params,output);
     const auto error=GetLastError();auto* r=const_cast<Replay*>(replay.Current());
     const auto at=reinterpret_cast<std::uintptr_t>(params);
     if(!r||!parts::OwnScriptArgs(at,r->searchArgs)){
-        SetLastError(error);return originalPlayerFind(params,output);
+        SetLastError(error);return FindScriptMove(params,output);
     }
     r->searchArgs=nullptr; // A nested script call owns a different argument array.
     const auto ordered=NativeOrder(r->pair,InfectedFirst(r->move));
@@ -3386,6 +3404,7 @@ inline bool Prepare(std::uintptr_t base,std::string_view imageHash){
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+participants::Pins[6].rva),
         reinterpret_cast<void*>(originalPlayerFind),reinterpret_cast<void*>(&FindContinuation))!=MH_OK)return false;
     if(!grapple_rescue::search::Prepare(base))return false;
+    clicker_strike_search::attackerGate=&grapple_rescue::search::GuardSearch;
     r25_defender_snapshot::observeCopy=&Copied;
     if(std::all_of(std::begin(infected_melee_draw::Pins),std::end(infected_melee_draw::Pins),
                    [base](const auto& pin){return enemies::Matches(base,pin);})){
