@@ -240,6 +240,13 @@ struct Row {
         const bool signedStun=SignedImpact()&&peer.nativeStun==2&&(peer.window.Valid()||presenting||playback.nativeRequested);
         return hostStockProjectile&&!signedStun;
     }
+    // The host often answers a guest's leg or knee shot with another flinch. Ask for the stun
+    // before our own layer starts: the stock game refuses it afterwards. In the recordings up
+    // to r840 layer first was refused 7 of 7 times, stun first accepted 38 of 39.
+    // The same clip may still stun by itself, HostReactionNeedsStun waits for that.
+    bool StunBeforeLayer()const{
+        return peer.leg||(settledBullet&&peer.knee&&knee_reaction::enabled&&local.symbol!=peer.symbol);
+    }
     // A reconstructed projectile can select the right clip without entering stock stun.
     bool HostReactionNeedsStun()const{
         return hostStockProjectile&&settledBullet&&local.firstFrame&&local.symbol&&
@@ -254,7 +261,7 @@ inline NativeWindow RemainingStun(const Row& r,Id now,float oneWay){
 }
 inline NativeWindow OrdinaryStun(const Row& r,const Playback& lease,Id now,float oneWay){
     if(lease.follow.active||lease.follow.stopped||r.kneeWithdrawn||(r.OwnerStun()&&r.followReplaced))return {};
-    if((r.peer.knee&&r.host&&r.local.nativeStun==2)||(r.KeepHostProjectileLayer()&&!r.peer.leg&&!r.HostReactionNeedsStun())||lease.nativeRequested||!r.AwaitingStun(lease)||r.priorSameClip||!r.peer.firstFrame||
+    if((r.peer.knee&&r.host&&r.local.nativeStun==2)||(r.KeepHostProjectileLayer()&&!r.StunBeforeLayer()&&!r.HostReactionNeedsStun())||lease.nativeRequested||!r.AwaitingStun(lease)||r.priorSameClip||!r.peer.firstFrame||
        now<r.at||r.superseded||r.peer.endTick)return {};
     return now-r.at<=WitnessLifeMs?RemainingStun(r,now,oneWay):NativeWindow{};
 }

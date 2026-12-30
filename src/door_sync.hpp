@@ -22,19 +22,19 @@ struct Packet {
 };
 inline constexpr unsigned Magic=0x3152444e; // NDR1
 inline bool Marker(Span bytes){return bytes.size()>=4 && !std::memcmp(bytes.data(),"NDR1",4);}
-inline std::vector<std::uint8_t> Encode(const Packet& p){
+inline std::vector<std::uint8_t> Encode(const Packet& p,unsigned magic=Magic){
     nr_enemy::pose::Out out;
     const auto& room=p.from.room;
-    out.Put(Magic,4);out.Put(p.from.host,1);
+    out.Put(magic,4);out.Put(p.from.host,1);
     for(Id word:{room.host,room.guest,room.hostBody,room.guestBody,room.rules,room.place.node,room.place.sub})out.Put(word,8);
     out.Put(room.place.start,4);out.Put(static_cast<unsigned>(room.scene),1);
     out.Put(p.serial,8);out.Put(p.ack,8);
     if(p.serial){out.Put(p.opening.door,8);out.Put(p.opening.state,8);}
     return std::move(out.bytes);
 }
-inline bool Decode(Span bytes,Packet& result){
+inline bool Decode(Span bytes,Packet& result,unsigned magic=Magic){
     nr_enemy::pose::In in{bytes};
-    if(in.Get(4)!=Magic)return false;
+    if(in.Get(4)!=magic)return false;
     Packet p;
     const Id host=in.Get(1);
     if(host>1)return false;
@@ -78,6 +78,7 @@ Outcome Reconcile(Delivery& d,Id now,Read read,Apply apply){
 
 class Channel {
     struct Sent {Id serial,at;Opening opening;};
+    const unsigned magic_;
     mutable std::mutex mutex_;
     Seat seat_{};
     Id heard_{},next_{},received_{},sendAt_{};
@@ -89,6 +90,7 @@ class Channel {
     std::atomic_bool pending_{},watchLocal_{};
     bool Paired(Id now)const{return bound_&&heard_&&(now<heard_||now-heard_<=4000);}
 public:
+    explicit Channel(unsigned magic=Magic):magic_(magic){}
     std::atomic<Id> published{},confirmed{},alreadyOpen{},unconfirmed{};
     bool Pending()const{return pending_.load(std::memory_order_acquire);}
     void Bind(Seat seat){
@@ -148,14 +150,14 @@ public:
             }
             sendAt_=now+(p.serial?100:750);
         }
-        auto bytes=Encode(p);
+        auto bytes=Encode(p,magic_);
         auto mac=sign(Span(bytes));bytes.insert(bytes.end(),mac.begin(),mac.end());transmit(Span(bytes));
     }
     template<class Verify> bool Receive(Span wire,Id now,Verify verify){
         constexpr size_t HelloBytes=4+1+7*8+4+1+2*8;
         if(wire.size()!=HelloBytes+32 && wire.size()!=HelloBytes+16+32)return false;
         Packet p;const auto data=wire.first(wire.size()-32);
-        if(!verify(data,wire.last(32))||!Decode(data,p))return false;
+        if(!verify(data,wire.last(32))||!Decode(data,p,magic_))return false;
         std::lock_guard lock(mutex_);
         if(!bound_||p.from.room!=seat_.room||p.from.host==seat_.host)return false;
         if(!Paired(now))sendAt_=0;

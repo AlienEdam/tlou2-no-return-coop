@@ -18,9 +18,17 @@ inline bool BossDog(std::uintptr_t actor){
 }
 // A shared body can still hang on its chain. Watch for its release on this PC.
 inline void WatchChain(boss_infected::Room room,boss_infected::Row& row,std::uint64_t now){
-    if(row.released||room.sub!=boss_infected::Rattler)return;
+    if((row.released&&row.unchainedAt)||room.sub!=boss_infected::Rattler)return;
     const native_join::native::Handle handle{row.body.handle,row.body.generation};
     const auto actor=native_join::native::Resolve(handle);
+    std::uintptr_t script{},state{};
+    if(!row.unchainedAt&&actor&&guest_combat::Identify(actor).id==row.body.id&&
+       native_join::native::Read(actor+0x220,script)&&script&&native_join::native::Read(script+0x38,state)){
+        row.chain=state;
+        if(chains::Held(state)&&!row.chainedAt)row.chainedAt=now;
+        if(state==chains::Unchained){row.unchainedAt=now;chains::seen.Note(row.body.id,now);}
+    }
+    if(row.released)return;
     if(actor&&guest_combat::Identify(actor).id==row.body.id&&FreeOpening({row.body.id,actor,row.body.generation,row.body.handle},row,now))
         boss_infected::Free(room.scope,row.body,now);
 }

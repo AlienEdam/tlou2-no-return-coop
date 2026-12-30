@@ -53,6 +53,7 @@
 #include "player_shot_surface.hpp"
 #include "breakable_glass_native.hpp"
 #include "door_sync_native.hpp"
+#include "chain_release_native.hpp"
 #include "level_listener.hpp"
 #include "retail_pins.hpp"
 #include "enemies.hpp"
@@ -720,6 +721,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
             }
         }
         if(nj::shared.actorAllowed && doors::enabled)doors::native::Script(context,now);
+        if(nj::shared.actorAllowed && doors::enabled && chains::enabled)chains::native::Script(context,now);
         enemy_shots::Pump(now);
         player_throw_impact::Pump(now);
     }
@@ -1875,6 +1877,7 @@ DWORD WINAPI RunWorker(void* module) {
         player_traversal::mode.store(playback_options::ownerRoot ? player_traversal::Mode::Owner : player_traversal::Mode::Legacy);
 
         doors::enabled=GetPrivateProfileIntW(section,L"DoorSync",1,iniPath.c_str())!=0;
+        chains::enabled=GetPrivateProfileIntW(section,L"ChainRelease",1,iniPath.c_str())!=0;
         partner_input::prefix=folder/(L"NoReturnCoop.partner-input."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(freeze::Birth(GetCurrentProcess())));
         ConfigureDiagnosticTraces(iniPath.c_str());
         if(partner_input::enabled)motion_journal::Start(partner_input::prefix.wstring()+L".motion.bin");

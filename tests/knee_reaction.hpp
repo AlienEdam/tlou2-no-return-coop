@@ -90,7 +90,7 @@ struct Replay {
     Game game{};
     cr::Playback result{};
     double transit;
-    unsigned ordinaryLayers{},ordinaryTimer{},ordinaryCalls{};
+    unsigned ordinaryLayers{},ordinaryTimer{},ordinaryCalls{},layersAtTimer{};
     explicit Replay(Hit hit={},bool positive=true,double delay=70,bool rejoin=false):h(hit),health{{7,h.receiver,32,64},h.before},transit(delay){
         Settle(h,health);
         game.ledger=ledger.get();
@@ -128,7 +128,7 @@ struct Replay {
             cr::ApplyNativeStun(r,lease,tick,float(transit),control,[&](auto window){
                 if(game.proof.general!=0||!game.live||!game.link)return;
                 Check(ledger->ReserveNative(r)&&!ordinaryTimer,"one ordinary request");
-                ordinaryTimer=window.milliseconds;lease.nativeRequested=true;lease.nativeController=game.controller;
+                ordinaryTimer=window.milliseconds;layersAtTimer=game.layers;lease.nativeRequested=true;lease.nativeController=game.controller;
                 lease.stunReceipt.tick=tick;lease.stunReceipt.requested=window;
                 if(!game.fail){lease.nativeDeadline=5300;game.proof=game.reply;}
             });
@@ -221,6 +221,15 @@ inline void Controls(bool shooterHost,bool human){
     Check(!paused.result.knee.confirmed&&paused.game.ends==1,"late first confirmation cannot revive the request");
     Check(kr::HoldAllows(false,false,!human)==!human&&!kr::HoldAllows(true,true,!human),"only infected allow unknown holds");
     if(!shooterHost){
+        // A guest's knee shot that this PC answered with another flinch: the stun is asked for
+        // before our layer, because the stock game refuses it once the layer plays.
+        Replay first(h);first.Step(1016);first.Step(1032,.1f);
+        Check(h.local!=h.clip&&first.ordinaryTimer&&!first.layersAtTimer&&first.game.layers==1&&!first.game.requests&&
+              first.result.nativeDeadline==5300&&first.result.knee.confirmed==1032,"stun before the layer");
+        first.w.endTick=first.w.firstTick+400;first.Send();first.Step(1048,.12f);
+        Check(first.game.ends==1&&!first.result.nativeDeadline,"the shooter's end still ends it");
+        Replay refused(h);refused.game.fail=true;refused.Step(1016);refused.Step(1032,.1f);
+        Check(refused.ordinaryTimer&&!refused.game.requests&&!refused.result.nativeDeadline,"one refusal, no second request");
         Replay prior(h);
         prior.ledger->Evaluate(h.key.scope,995,4,[](const cr::Row&,bool& end,unsigned& stun){
             end=true;stun=2;return std::optional<float>(.01f);

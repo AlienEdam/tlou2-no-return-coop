@@ -177,7 +177,8 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
     }
     out<<",\"doorSync\":{\"enabled\":"<<(doors::enabled?"true":"false")
        <<",\"published\":"<<doors::channel.published.load()<<",\"confirmedOpen\":"<<doors::channel.confirmed.load()
-       <<",\"alreadyOpen\":"<<doors::channel.alreadyOpen.load()<<",\"unconfirmed\":"<<doors::channel.unconfirmed.load()<<'}';
+       <<",\"alreadyOpen\":"<<doors::channel.alreadyOpen.load()<<",\"unconfirmed\":"<<doors::channel.unconfirmed.load()<<'}'
+       <<",\"chainRelease\":"<<chains::Status();
     out<<",\"playerDrawEvidence\":"<<status_writer::History(status_writer::PlayerDraws,[]{return player_draw::journal.Report();})
        <<",\"partnerBlendInputs\":"<<status_writer::History(status_writer::PartnerBlends,[]{return partner_blend::trace.Report();})
        <<",\"meleeTrace\":"<<melee_trace::Status()
@@ -618,6 +619,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
             shotHost?session->PeerBoot():session->Boot(),shotHost,now):player_shots::Context{},now,
             shotPair&&session->SupportsShotPairing(),shotPair&&session->SupportsShotTrails());
         breakables::SetRoom(shotPair,now);
+        if(chains::enabled)chains::channel.Bind(shotPair?breakables::BoundSeat(player_shots::channel.BoundBodies(),now):breakables::Seat{});
         if(doors::enabled)doors::channel.Bind(shotPair?breakables::BoundSeat(player_shots::channel.BoundBodies(),now):breakables::Seat{});
         const bool admitted=readPairing&&view.paired&&signer&&session;
         if(scoreSigner&&!scoreLease.Allows(scoreboard::ledger.View().room,now)){scoreSigner.reset();scoreLease={};}

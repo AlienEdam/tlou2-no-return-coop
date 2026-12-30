@@ -239,6 +239,7 @@ struct Row {
     Registration registration{};
     Motion motion{};
     const char* restraint{"unobserved"};
+    Id chain{},chainedAt{},unchainedAt{}; // The infected's own script state.
     bool ambiguous{};
 };
 struct Snapshot {
@@ -392,7 +393,8 @@ public:
                     ",\"registrationRefused\":"+to_string(r.registration==Registration::Refused)+
                     ",\"ambiguous\":"+to_string(r.ambiguous)+",\"faction\":"+to_string(r.faction)+
                     ",\"playerFaction\":"+to_string(r.playerFaction)+",\"restraint\":\""+r.restraint+
-                    "\",\"heldAt\":"+to_string(r.held)+",\"releasedAt\":"+to_string(r.released)+
+                    "\",\"chainState\":"+to_string(r.chain)+",\"chainedAt\":"+to_string(r.chainedAt)+
+                    ",\"unchainedAt\":"+to_string(r.unchainedAt)+",\"heldAt\":"+to_string(r.held)+",\"releasedAt\":"+to_string(r.released)+
                     ",\"hostRootAt\":"+to_string(m.received)+",\"ageMs\":"+to_string(m.age)+
                     ",\"hostRoot\":"+Position(m.host)+",\"beforeAt\":"+to_string(m.beforeAt)+
                     ",\"before\":"+Position(m.before)+",\"afterAt\":"+to_string(m.afterAt)+
