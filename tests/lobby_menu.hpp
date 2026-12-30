@@ -271,6 +271,28 @@ inline void Pages(){
     Check(shared.flow.State()==Stage::WaitingHost&&s.link.ready&&s.link.character==4&&s.link.look==904,"choice committed once the host launched");
     Frame(3);Check(ui::setupPanel==ui::Panel::None&&s.Active(),"no extra box over the lobby");
     Press(2);Until([]{return pages.size()==1&&!shared.unwindSetup;},"guest left");Check(!s.Active()&&!ui::lobbyUi.ticket,"clean");
+    // The guest keeps its saved run at the overwrite question: that ends the join, as without the lobby.
+    for(bool answered:{false,true}){
+        shared.Apply(shared.flow.EnterAddress(true));ticket=shared.flow.Attempt();
+        Check(shared.BeginJoining(ticket,*setup::Invite::Read(L"127.0.0.1:28771"),GetTickCount64()),"JOIN again");
+        s.link.verified=true;shared.Apply(shared.flow.Available(ticket,true,true));
+        off={};shown={};Check(ui::OpenSelector(Scene::Menu),"lobby again");
+        Until([]{return ui::lobbyUi.page.Get()!=0&&shown[2];},"guest lobby again");
+        Choose(2,selection);Press(0);
+        {std::lock_guard lock(shared.mutex);s.link.theirs={1,9,true,true,true};shared.CommitLobby();}
+        Check(shared.flow.StartTogether(100),"both start");shared.Apply(shared.flow.Rules(shared.flow.Attempt(),true,true,100));
+        Check(shared.flow.State()==Stage::ConfirmingRun,"guest confirms its run");
+        const auto message=[](std::uint64_t id,std::uint64_t first,std::uint64_t second){
+            alignas(16) std::array<std::uint8_t,0x130> m{};
+            Put(m.data(),id,8);Put(m.data()+0x128,2,2);Put(m.data()+0x34,4,2);Put(m.data()+0x44,4,2);
+            Put(m.data()+0x28,first,8);Put(m.data()+0x38,second,8);ui::MessageHook(root.bytes.data(),m.data());
+        };
+        if(answered)message(menu::Sid("messageBoxCancel"),ui::OverwriteRun,0);
+        message(menu::Sid("popped"),ui::RunPromptPage,ui::OverwriteRun);
+        {std::lock_guard lock(shared.mutex);ui::ResolvePromptReturns();}
+        Check(shared.flow.State()==Stage::Solo&&!s.Active(),"declined run ends the join at once");
+        Until([]{return pages.size()==1&&!shared.unwindSetup&&!ui::lobbyUi.ticket;},"back at the menu");
+    }
     // The page never appears.
     Check(shared.flow.State()==Stage::Solo&&shared.BeginHosting(),"HOST again");ui::lobbyUi.Begin(shared.flow.Attempt());
     ui::LobbyOps broken{&Stack,&Free,[](void*){return false;},&Pop,&Find,&Text,&Off,&Show,&Focus};

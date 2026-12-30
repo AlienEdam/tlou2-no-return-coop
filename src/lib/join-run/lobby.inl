@@ -21,9 +21,10 @@ inline bool LobbyCurrent(){ // Under Shared::mutex.
     return setup::lobby&&lobbyUi.ticket&&lobbyUi.ticket==shared.flow.Attempt()&&shared.preRun.ticket==lobbyUi.ticket;
 }
 inline SetupStack& TrackedStack(){return setup::lobby&&lobbyUi.page.Get()?lobbyUi.above:setupStack;}
-// Close the pages above the lobby, keep the lobby.
+// Close the pages above the host's lobby, keep the lobby. A guest only gets run pages
+// after it left the lobby, so declining one of those ends its join.
 inline bool LobbyBack(const char* notice){ // Under Shared::mutex.
-    if(!LobbyCurrent()||shared.preRun.link.started)return false;
+    if(!LobbyCurrent()||shared.preRun.guest||shared.preRun.link.started)return false;
     lobbyUi.back=true;lobbyUi.confirm=false;if(notice)lobbyUi.notice=notice;
     return true;
 }
