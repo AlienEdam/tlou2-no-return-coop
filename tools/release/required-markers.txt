@@ -839,3 +839,6 @@ PASS r608 confirmed second backpack open survives a missed read and resumes plac
 PASS r608 ordinary leave after a missed read keeps the same backpack open until the next display
 PASS r608 failed loose-only second open waits 100 ms of signed time after a missed read
 PASS startup defaults agree for absent and shipped profiles and respect individual overrides
+PASS r836 voice wheel: 12 characters with eight lines, hold and release, mouse kept from the camera, both message forms
+PASS r836 every wheel line said once here and once by the partner's character, on both seats, with refusals
+PASS r836 voice wheel widget functions match the game and reject altered code

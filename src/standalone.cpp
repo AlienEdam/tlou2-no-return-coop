@@ -112,6 +112,7 @@
 #include "active_difficulty.hpp"
 #include "lobby_report.hpp"
 #include "enemy_ping_game.hpp"
+#include "voice_wheel_native.hpp"
 #include "encounter_spawn_native.hpp"
 #include "partner_backpack_service.hpp"
 #include "extra_bench_native.hpp"
@@ -692,6 +693,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     coop_revive_game::Script(context,now,held);
     if(context&&!held&&r15_context::OwnsIdleFrame()){victim_camera::Frame(GetTickCount64());player_feedback::personal::Frame();}
     enemy_ping_game::Script(context,now,held);
+    voice_wheel::native::Tick(context,now,held);
     player_throw_mine::Frame mineFrame(context);
     player_fire_flame::Pump(now,context,!held&&nj::shared.actorAllowed,serial);
     if(context&&!held){
@@ -1280,6 +1282,7 @@ bool VerifyFailedReturn(std::uintptr_t base){
     return true;
 }
 bool VerifyFailedBoard(std::uintptr_t base){return failed_board::retail::Verify(base);}
+bool VerifyVoiceWheel(std::uintptr_t base){return voice_wheel::native::Verify(base);}
 bool VerifyEnemyMarking(std::uintptr_t base){return enemy_ping_hud::Verify(base)&&ping_voice::Verify(base);}
 bool VerifyEnemyShots(std::uintptr_t base){return enemy_shots::Verify(base);}
 bool VerifyThrowableRanges(std::uintptr_t base){
@@ -1648,8 +1651,10 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(!r24_enemy_events::Prepare(base))return start_report::Refused(__LINE__);
     if(!r25_defender_snapshot::Prepare(base))return start_report::Refused(__LINE__);
     if(!r25_partner_probe::Prepare(base))return start_report::Refused(__LINE__);
-    if(!r26_melee_camera::Prepare(base)||!camera_history::Prepare(base)||
-       !game_input::Prepare(base,camera_history::enabled||downed_watch::journal.enabled)||
+    // Without the mouse hook the wheel still works, but the camera moves along with it.
+    const bool recordInput=camera_history::enabled||downed_watch::journal.enabled;
+    const bool inputReady=game_input::Prepare(base,recordInput,voice_wheel::native::Prepare(base));
+    if(!r26_melee_camera::Prepare(base)||!camera_history::Prepare(base)||(recordInput&&!inputReady)||
        (trace_options::wave&&!run_gear::Prepare(base)))return start_report::Refused(__LINE__);
     if(!r22_enemy_candidates::Prepare(base,withPractice))return start_report::Refused(__LINE__);
     if(withPractice&&!r23_enemy_clip_checks::Prepare(base))return start_report::Refused(__LINE__);
@@ -1836,6 +1841,7 @@ DWORD WINAPI RunWorker(void* module) {
         std::ifstream encounterIni(gameDir/L"NoReturnCoopEncounters.ini",std::ios::binary);
         encounter_scaling::configured=encounter_scaling::Parse(encounterIni);
         engaged::enabled=GetPrivateProfileIntW(section,L"EngagedNoInterrupt",1,iniPath.c_str())!=0;
+        voice_wheel::native::key=GetPrivateProfileIntW(section,L"VoiceWheelKey",'O',iniPath.c_str()); // 0 turns the wheel off.
         engaged::reactionGate=&engaged::Reaction;
         engaged::selectionGate=&engaged::Selection;
         speech::soloRecord=&solo_rescue::NativeSpeech;

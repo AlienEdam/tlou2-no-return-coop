@@ -9,6 +9,7 @@ using MaterialData=std::array<std::uint8_t,Data{}.size()+ground_mix::encodedByte
 constexpr unsigned Bytes=static_cast<unsigned>(Data{}.size())+32;
 inline bool Marker(Span p){return p.size()>=4&&p[0]=='N'&&p[1]=='H'&&p[2]=='G'&&(p[3]=='1'||p[3]=='2'||p[3]=='C'||p[3]=='Q');}
 inline bool Valid(const wire::Event& e){
+    if(e.kind==wire::Kind::Line)return wire::LineEvent(e);
     return e.kind==wire::Kind::Spatial&&((e.mode==2&&!e.joint)||(e.mode==3&&e.joint))&&ground::Cue(e.cue)&&wire::Generic(e.cue)&&
            !e.spawner&&!e.ordinal&&e.point==std::array<float,3>{};
 }
@@ -56,6 +57,7 @@ inline bool Open(Span bytes,const HideoutGroundScope& s,Id now,const Verify& ver
     unsigned at=5;const auto get=[&](unsigned n){Id v{};for(unsigned i=0;i<n;++i)v|=Id{bytes[at++]}<<(8*i);return v;};
     p={};p.event.mode=static_cast<std::uint8_t>(get(1));p.age=static_cast<unsigned>(get(2));p.serial=get(8);
     p.event.cue=get(8);p.event.joint=get(8);
+    if(p.event.mode==voice_lines::Mode)p.event.kind=wire::Kind::Line; // This format has no kind field.
     if(material&&(!ground_mix::Eligible(p.event.cue,p.event.joint,p.event.mode)||!ground_mix::Read(p.event.mix,get)))return false;
     return p.serial&&p.age<=wire::Life&&Valid(p.event);
 }

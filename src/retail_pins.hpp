@@ -968,6 +968,16 @@ inline constexpr std::array Pins{
     pin_match::Pin{"game input packet call",0x19e239f,5,0x4410185f07359f86ULL},
     pin_match::Pin{"game input packet",0x19e04e0,223,0xe5572241c7603208ULL}};
 }
+namespace standalone::retail::voice_wheel {
+inline constexpr unsigned PivotAs=0x2003220,ScalePs=0x2003770,ReadPivotSs=0x20025d0,PivotSs=0x20032b0,Tint=0x1e5cbe0;
+inline constexpr std::array Pins{
+    pin_match::Pin{"widget anchored position",PivotAs,48,0x5001d8b8a81bfdd6ULL},
+    pin_match::Pin{"widget scale",ScalePs,48,0xc2e606de0d5b6580ULL},
+    pin_match::Pin{"widget screen position read",ReadPivotSs,48,0x1b697dc235bee2a1ULL},
+    pin_match::Pin{"widget screen position",PivotSs,48,0x2e2de7a1084e6a57ULL},
+    pin_match::Pin{"widget tint",Tint,48,0xd3def8e5c347c616ULL},
+    pin_match::Pin{"widget creation",0x1e4f220,48,0xc68db29a8a0b7441ULL}};
+}
 namespace standalone::retail::run_gear {
 inline constexpr std::array Pins{
     pin_match::Pin{"player item count",0xcb1990,47,0x8dab4cf21b13c99cULL},

@@ -42,7 +42,7 @@ namespace standalone::bench {extern std::atomic<bool> trace;}
 #include <memory>
 #include "../src/off_guard_core.hpp"
 namespace standalone {void ConfigureClickerStrikeTrace(bool);bool EnemyWoundHooksReady();bool PhysicalMeleePlacementReady();bool VerifyEnemyStuns(std::uintptr_t);bool VerifyPlayerMeleeParticipants(std::uintptr_t);bool VerifyEnemyHealthMethods(std::uintptr_t base);bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash);bool VerifyPlayerLocator(std::uintptr_t base);bool VerifyPlayerRootCommit(std::uintptr_t base);bool VerifyEnemyAwareness(std::uintptr_t base);bool VerifyEnemyContinuation(std::uintptr_t base);bool VerifyEnemyDeathPresentation(std::uintptr_t base);bool VerifyPeerDeathDamage(std::uintptr_t base);bool VerifyPlayerDodge(std::uintptr_t base);bool VerifyPlayerFeedback(std::uintptr_t base);bool VerifyAssaultClocks(std::uintptr_t base);bool VerifyAssaultHud(std::uintptr_t base);bool VerifyEnemyWeapons(std::uintptr_t base);bool VerifyEnemyShots(std::uintptr_t base);}
-namespace standalone {bool VerifyRevive(std::uintptr_t);bool VerifyEnemyMarking(std::uintptr_t);bool VerifyThrowableRanges(std::uintptr_t);bool VerifyFlamethrower(std::uintptr_t);bool VerifyStaticBulletSurface(std::uintptr_t);}
+namespace standalone {bool VerifyRevive(std::uintptr_t);bool VerifyEnemyMarking(std::uintptr_t);bool VerifyVoiceWheel(std::uintptr_t);bool VerifyThrowableRanges(std::uintptr_t);bool VerifyFlamethrower(std::uintptr_t);bool VerifyStaticBulletSurface(std::uintptr_t);}
 namespace standalone {bool VerifyFailedReturn(std::uintptr_t);bool VerifyFailedBoard(std::uintptr_t);bool VerifyPartnerSelection(std::uintptr_t);}
 namespace standalone {bool VerifyR15AwarenessBindings(std::uintptr_t);}
 namespace standalone {
@@ -435,6 +435,10 @@ int wmain(int argc,wchar_t** argv) {
     for(const auto& pin:standalone::retail::resource::worldResourcePins)
         if(!RejectAltered(base,pin.rva,&standalone::retail::resource::WorldResourcesVerified))return 146;
     std::puts("PASS r293 archived pickup, retirement and container bindings reject altered retail code");
+    if(!standalone::VerifyVoiceWheel(base))return 147;
+    for(const auto& pin:standalone::retail::voice_wheel::Pins)
+        if(!RejectAltered(base,pin.rva,&standalone::VerifyVoiceWheel))return 147;
+    std::puts("PASS r836 voice wheel widget functions match the game and reject altered code");
     if(!standalone::retail::resource::LootVerified(base))return 149;
     for(const auto& pin:standalone::retail::resource::lootPins)
         if(!RejectAltered(base,pin.rva,&standalone::retail::resource::LootVerified))return 149;

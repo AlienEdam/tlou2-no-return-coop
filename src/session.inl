@@ -196,7 +196,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"partnerCollision\":"<<partner_collision::native::Status()
        <<",\"proneQueries\":"<<prone_query::Json()
        <<",\"downAndRevive\":"<<coop_revive_game::Status(now)
-       <<",\"enemyPings\":"<<enemy_ping_game::counts.Json()<<",\"enemyPingTiming\":";
+       <<",\"enemyPings\":"<<enemy_ping_game::counts.Json()<<",\"voiceWheel\":"<<voice_wheel::native::Status()<<",\"enemyPingTiming\":";
     enemy_ping::channel.Timing().Write(out);
     out<<",\"enemyWeapons\":"<<enemy_weapons::journal.Json()
        <<",\"enemyGunfire\":"<<enemy_shots::journal.Json()

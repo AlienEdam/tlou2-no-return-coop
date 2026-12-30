@@ -322,12 +322,25 @@ bool Pin(const nr_r3_pin::Pin& p){
 }
 #include "player_shot_capture.inl"
 #include "ground_emitter.inl"
+std::atomic<Id> linesSent{},linesPlayed{};
+// One place for both wheels: this mod's own and the separate Emote Wheel.
+void RelayLine(Body who,const voice_lines::Line& line,Id now){
+    history_log::Batch publication;
+    std::lock_guard guard(mutex);
+    if(who&&session.mine==who&&session.AudioReady(now)&&Queue({Kind::Line,voice_lines::Mode,line.event,line.take},now))++linesSent;
+}
 bool __fastcall VoiceHook(void* component,const void* request){
     if(replaying||insideVoice||!active.load(std::memory_order_relaxed))return voice(component,request);
     const auto err=GetLastError();
     const auto c=reinterpret_cast<Ptr>(component),r=reinterpret_cast<Ptr>(request);
     Id cue{};std::uint8_t mode{};
     if(!c||!Read(r,cue)||!Read(r+0x55,mode)){SetLastError(err);return voice(component,request);}
+    if(Id take{};Read(r+8,take)&&take)if(const auto* line=voice_lines::Spoken(cue,take)){
+        const auto who=Handle(c+0x50);
+        SetLastError(err);const bool accepted=voice(component,request);const auto after=GetLastError();
+        RelayLine(who,*line,GetTickCount64());
+        SetLastError(after);return accepted;
+    }
     const auto* effortCue=nr_feedback::VoiceCue(cue);
     const bool exertion=effortCue&&!effortCue->pain;
     if(!exertion&&cue!=voice_rows::InfectedReaction&&!nr_feedback::EnemyPainCue(cue)){SetLastError(err);return voice(component,request);}
@@ -660,6 +673,21 @@ unsigned __fastcall AttachedHook(Id cue,void* bound,Id joint,unsigned mode,const
     return result;
 }
 #include "mark_voice_native.inl"
+// A wheel line is one exact clip. The voice component must belong to its character.
+// The game leaves Ellie's voice name empty, as it does for her enemy marks.
+std::optional<ping_voice::Submission> LineRefusal(const Event& e,Ptr actor,Body who,Ptr component,bool remote){
+    using S=ping_voice::Submission;
+    const auto* line=voice_lines::Find(e.cue,e.joint);
+    if(!line)return S::Take;
+    int queued{};
+    if(!Read(base+ping_voice::MarkQueueCountRva,queued)||!ping_voice::MarkQueueAvailable(queued))return S::Queue;
+    Id type{},speaker{};
+    if(!Read(actor+0x48,type)||!type||type==ping_voice::Sid("NetCharacter"))return S::ProcessType;
+    if(!Read(component+0x660,speaker))return S::Character;
+    if(speaker==voice_lines::Speakers[line->character])return std::nullopt;
+    if(speaker||line->character||!mark_speaker::installed.load())return S::Character;
+    return mark_speaker::Arm(remote,line->take,who,component,GetTickCount64())?std::nullopt:std::optional(S::AudioOwner);
+}
 // Reserve before crossing into stock. A busy observer or a lost callback must
 // never reopen an entered call. A replaced inbox slot cannot claim a start.
 VoiceResult ArmVoice(unsigned slot,Id token,Body who,Ptr component,Id cue,bool room=true,Id* ticket=nullptr){
@@ -702,6 +730,7 @@ bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voic
                 return false;
             }
         }
+        if(e.kind==Kind::Line)if(const auto refusal=LineRefusal(e,actor,who,component,remote||token!=0)){if(check)*check=*refusal;return false;}
         Id event=e.cue;
         const bool infected=e.kind==Kind::EnemyVoice&&event==voice_rows::InfectedMelee;
         if(infected||(e.kind==Kind::Effort&&voice_rows::Alternative(event,e.mode)&&voice_rows::verified.load()==base)){
@@ -714,8 +743,9 @@ bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voic
             if(!event||!Read(component+0x660,current)||current!=speaker||
                Handle(component+0x50)!=who||Resolve(who)!=actor)return false;
         }
-        alignas(16) ping_voice::Request request{event,markTake};
-        request.mode=e.mode;
+        const bool line=e.kind==Kind::Line;
+        alignas(16) ping_voice::Request request{event,line?e.joint:markTake};
+        request.mode=line?std::uint8_t{2}:e.mode;
         if(token){
             if(!outcome)return false;
             if(check)*check=S::QueueUnavailable;
@@ -731,7 +761,7 @@ bool InvokeVoice(Body who,const Event& e,Id markTake=0,Id markerLook=0,ping_voic
             *outcome=combat_voice::Outcome(optionalVoiceOutput,returned,before,QueueDepth());
             return returned;
         }
-        if(check&&!markTake)*check=S::Queue;
+        if(check&&!markTake&&!line)*check=S::Queue;
         return ping_voice::SubmitRequest(request,submittedMark,[&]{
             return voice(reinterpret_cast<void*>(component),&request);
         });
@@ -864,6 +894,17 @@ ping_voice::Submission MarkVoice(Ptr actor,Id look,Id take,bool remote,bool phys
         auto check=S::Getter;
         return InvokeVoice(owner,{Kind::Effort,2,event},take,look,&check,physicalEllie,remote)?S::Submitted:check;
     });
+}
+// The player's own line. It is heard here without a partner, and sent only when it was submitted.
+ping_voice::Submission SpeakLine(Ptr actor,const voice_lines::Line& line,Id now){
+    using S=ping_voice::Submission;
+    Body who{};Ptr slot{};
+    if(!installed.load(std::memory_order_acquire))return S::Audio;
+    if(!actor||!Read(actor+0x80,slot)||!(who=BodyOf(actor)))return S::AudioOwner;
+    auto check=S::Getter;
+    if(!InvokeVoice(who,{Kind::Line,voice_lines::Mode,line.event,line.take},0,0,&check))return check;
+    RelayLine(who,line,now);
+    return S::Submitted;
 }
 
 bool Install(Ptr game){
@@ -1198,7 +1239,7 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
     for(unsigned i=0;i<count;++i){
         const auto& job=batch[i];const auto& e=job.event.e;
         const bool isGround=Ground(e);
-        const bool isVoice=e.kind==Kind::Effort||e.kind==Kind::EnemyVoice;
+        const bool isVoice=e.kind==Kind::Effort||e.kind==Kind::EnemyVoice||e.kind==Kind::Line;
         const bool isEnemy=e.kind==Kind::Impact||e.kind==Kind::EnemyVoice;
         const Body who=isEnemy?(enemy?BodyOf(enemy(context,e.spawner,e.ordinal)):Body{}):s.peer;
         const bool liveBody=who&&(!isEnemy||(who!=s.mine&&who!=s.peer))&&Resolve(who);
@@ -1256,6 +1297,7 @@ static void PresentSounds(void* context,Id now,Enemy enemy,const player_shots::H
                 if(outcome==VoiceResult::Rejected){
                     current.voiceTicket=0;current.wait=Wait::Replay;++counts.voicesRejected;++counts.refused;continue;
                 }
+                if(e.kind==Kind::Line)++linesPlayed;
                 if(outcome==VoiceResult::Accepted)++counts.voicesSubmitted;
                 else ++counts.voicesUncertain;
             }
@@ -1319,6 +1361,7 @@ std::string Status(){
         ",\"spatialPlayed\":"+n(counts.spatialHeard)+",\"voicesPlayed\":"+n(counts.voicesHeard)+
         ",\"voicesSubmitted\":"+n(counts.voicesSubmitted)+",\"voicesUncertain\":"+n(counts.voicesUncertain)+
         ",\"voicesRejected\":"+n(counts.voicesRejected)+",\"impactsPlayed\":"+n(counts.impactsHeard)+",\"lastPlayedCue\":"+n(counts.lastHeard)+
+        ",\"wheelLinesSent\":"+n(linesSent)+",\"wheelLinesPlayed\":"+n(linesPlayed)+
         ",\"duplicates\":"+n(counts.duplicates)+",\"expired\":"+n(counts.expired)+",\"refused\":"+n(counts.refused)+
         ",\"groundJournal\":"+groundLog::journal.Status()+
         ",\"effort\":"+layer(layers[0])+",\"impact\":"+layer(layers[1])+",\"victimVoice\":"+layer(layers[2])+

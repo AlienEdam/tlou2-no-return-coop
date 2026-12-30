@@ -2,6 +2,7 @@
 #include "audio.hpp"
 #include "audio_ground.hpp"
 #include "ground_mix.hpp"
+#include "voice_lines.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -10,7 +11,7 @@
 #include "lib/method6/enemy/combat_voice_cues.hpp"
 
 namespace standalone::r15_audio::wire {
-enum class Kind : std::uint8_t { Spatial=1, Effort, Impact, EnemyVoice };
+enum class Kind : std::uint8_t { Spatial=1, Effort, Impact, EnemyVoice, Line };
 struct Event {
     Kind kind{Kind::Spatial};
     std::uint8_t mode{};
@@ -47,6 +48,11 @@ inline bool Bounded(const std::array<float,3>& point){
 inline bool Generic(Id cue){
     return nr_audio::Allowed(cue)&&!nr_contact_audio::Known(cue)&&!nr_feedback::VoiceCue(cue)&&!nr_feedback::EnemyPainCue(cue);
 }
+// The clip travels in the joint field.
+inline bool LineEvent(const Event& e){
+    return e.kind==Kind::Line&&e.mode==voice_lines::Mode&&!e.spawner&&!e.ordinal&&e.point==std::array<float,3>{}&&
+           voice_lines::Find(e.cue,e.joint);
+}
 inline bool Valid(const Packet& p){
     const auto& e=p.event;
     if(!p.serial||p.age>Life||!p.link.hostBoot||!p.link.joinBoot||p.link.hostBoot==p.link.joinBoot||!p.link.run||!p.link.encounter||!e.cue)return false;
@@ -56,6 +62,7 @@ inline bool Valid(const Packet& p){
                                    : e.mode<=2&&nr_feedback::EnemyPainCue(e.cue);
     }
     if(e.spawner||e.ordinal||e.point!=std::array<float,3>{})return false;
+    if(e.kind==Kind::Line)return LineEvent(e);
     if(e.kind==Kind::Spatial)return ((e.mode==2&&!e.joint)||(e.mode==3&&e.joint))&&Generic(e.cue);
     const auto* voice=nr_feedback::VoiceCue(e.cue);
     return e.kind==Kind::Effort&&voice&&!e.joint&&e.mode<=2; // The sender's own body: exertion or pain.

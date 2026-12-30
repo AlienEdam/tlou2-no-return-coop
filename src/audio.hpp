@@ -7,6 +7,7 @@
 
 namespace standalone::ping_voice {enum class Submission : unsigned char;}
 namespace standalone::exposure_cue {struct Room;}
+namespace standalone::voice_lines {struct Line;}
 namespace standalone::player_fire_twelve_weeks {struct Scope;}
 namespace standalone::player_shots {struct Event;struct Context;struct HideoutGroundScope;struct SoundAttempt;enum class Presentation;}
 namespace standalone::r15_audio {
@@ -23,6 +24,7 @@ void Link(const nr_enemy::Link& link,Id now);
 void Bodies(std::uintptr_t local,std::uintptr_t peer,Id now);
 bool EllieBankReady();
 ping_voice::Submission MarkVoice(std::uintptr_t actor,Id look,Id take,bool remote,bool physicalEllie);
+ping_voice::Submission SpeakLine(std::uintptr_t actor,const voice_lines::Line& line,Id now);
 void VoiceStarted(std::uintptr_t component,Id event,Id now);
 void Swing(std::uintptr_t local,Id move,Id now);
 void PairedSwing(std::uintptr_t local,std::uintptr_t victim,Id move,Id episode,Id now);
