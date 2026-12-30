@@ -332,6 +332,8 @@ try {
     if($LASTEXITCODE){throw 'Crash reporting fixture failed'}
     & "$out\standalone-tests.exe" short-code
     if($LASTEXITCODE){throw 'Short invitation checks failed'}
+    & "$out\standalone-tests.exe" lobby
+    if($LASTEXITCODE){throw 'Lobby checks failed'}
     & "$out\standalone-tests.exe" session-fixes
     if($LASTEXITCODE){throw 'Encounter scope, cloud transport or Hunted checks failed'}
     foreach($adapter in 'encounter_score_section_adapter','spore_cloud_native'){

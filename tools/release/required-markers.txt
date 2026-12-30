@@ -839,3 +839,7 @@ PASS r608 confirmed second backpack open survives a missed read and resumes plac
 PASS r608 ordinary leave after a missed read keeps the same backpack open until the next display
 PASS r608 failed loose-only second open waits 100 ms of signed time after a missed read
 PASS startup defaults agree for absent and shipped profiles and respect individual overrides
+PASS r835 lobby page made from the unused stock page, restored exactly, other documents refused
+PASS r835 lobby messages, taken back ready, start and return, JoinFlow 2 and 3 kept apart
+PASS r835 lobby buttons, names and ready states for both players
+PASS r835 lobby pages: choose, start, back, ready taken back, character page skipped, leave, guest commit

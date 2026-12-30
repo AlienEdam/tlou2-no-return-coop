@@ -771,7 +771,16 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
         now=network.Before(now);
         if(menuSetup&&shared.flow.State()==Stage::Failed&&!leaveAt&&!hubAt)
             throw std::runtime_error(FailureText(shared.flow.Error()));
-        if(guest&&shared.flow.State()==Stage::Selecting){
+        if(setup::lobby&&guest&&shared.flow.State()==Stage::Selecting){
+            // Choose, get ready, take it back, get ready again. Only the network thread's
+            // code may leave this stage, once the host has launched.
+            shared.selectPending=false;
+            static const auto since=now;
+            shared.selectionValid=true;shared.selectedCharacter=ownCharacter;shared.selectedLook=ownLook;
+            const auto spent=now-since;
+            shared.preRun.SetSeat({ownCharacter,ownLook,(spent>=300&&spent<600)||spent>=900});
+        }
+        else if(guest&&shared.flow.State()==Stage::Selecting){
             shared.selectPending=false;
             if(menuSetup){
                 Check(shared.preRun.link.verified&&!shared.preRun.targets.Outside()&&!shared.flow.Paired(),"verified local path before choice");
@@ -783,6 +792,17 @@ static void Endpoint(bool guest,Hub hub,unsigned port,int savedPreset,std::strin
         if(menuSetup&&!guest&&!offer&&shared.flow.State()==Stage::HostSetup){
             auto& link=shared.preRun.link;
             Check(link.verified&&!shared.flow.Paired(),"host menu before gameplay");
+            if(setup::lobby){
+                static unsigned changes{};static bool last{};static std::uint64_t readyAt{};
+                if(!shared.preRun.seat.Chosen())shared.preRun.SetSeat({ownCharacter,ownLook,true});
+                if(link.theirs.ready!=last){last=link.theirs.ready;++changes;readyAt=now;}
+                if(!link.started&&last&&changes==3&&now-readyAt>=200){
+                    Check(link.other.kind==setup::Kind::Lobby&&link.theirs.look==peerLook,"guest ready in the lobby, not committed");
+                    auto seat=shared.preRun.seat;seat.starting=true;shared.preRun.SetSeat(seat);
+                    link.Choose(ownCharacter,ownLook);link.started=true;link.next=0;
+                    std::cout<<"PASS r835 host saw ready, taken back and ready again, then launched\n";
+                }
+            }else
             if(!link.ready)link.Choose(ownCharacter,ownLook);
             if(link.other.kind==setup::Kind::Ready){
                 Check(link.other.character==(hub==Hub::Theater?5u:0u)&&link.other.look==peerLook&&!run.created,"host has guest choice before creating run");
@@ -1390,6 +1410,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "punch_routes.hpp"
 #include "host_reply.hpp"
 #include "setup_menu.hpp"
+#include "lobby_menu.hpp"
 #include "setup_replay.hpp"
 #include "setup_return.hpp"
 #include "combat_decisions.hpp"
@@ -1617,6 +1638,12 @@ int main(int argc,char** argv){
         }
         if(argc==5&&std::string_view(argv[1])=="setup-menu"){
             setup_menu_tests::Run(std::string_view(argv[2])=="guest",unsigned(std::stoul(argv[3])),argv[4]);return 0;
+        }
+        if(argc==2&&std::string_view(argv[1])=="lobby"){lobby_tests::Run();return 0;}
+        if((argc==4||argc==5)&&std::string_view(argv[1])=="host-lobby-loop"){
+            setup::lobby=true;
+            Endpoint(std::string_view(argv[2])=="guest",argc==5?Hub::Theater:Hub::Aquarium,static_cast<unsigned>(std::stoul(argv[3])),2,"haymaker",true,true,true);
+            return 0;
         }
         if((argc==4||argc==5)&&std::string_view(argv[1])=="host-together-loop"){
             Endpoint(std::string_view(argv[2])=="guest",argc==5?Hub::Theater:Hub::Aquarium,static_cast<unsigned>(std::stoul(argv[3])),2,"haymaker",true,true,true);

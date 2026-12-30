@@ -1,3 +1,6 @@
+inline struct SetupStack& TrackedStack();
+inline bool LobbyUnwind(void* (*)(),PopAddress);
+inline void LobbyEnded();
 // Included in native_join::ui. Stock calls run on the UI thread outside
 // Shared::mutex. The worker can withdraw an attempt while a dialog settles.
 inline Page startHostPage{};
@@ -56,10 +59,9 @@ struct SetupStack {
         }
         return false;
     }
-    bool Unwind(){
-        const auto root=rootLife.Get();
+    bool Unwind(std::uintptr_t root,StackGetter current,PopAddress pop){
         if(!root)return true;
-        auto* stack=Stack();const auto top=Foreground(stack).page;
+        auto* stack=current();const auto top=Foreground(stack).page;
         if(!top)return false;
         if(top==root)return true;
         Observe(top,root);
@@ -67,7 +69,7 @@ struct SetupStack {
         if(!native::Read(top+0x128,name)||!Known(top,name))return false;
         if(GetTickCount64()<lastPop+250)return false;
         lastPop=GetTickCount64();
-        reinterpret_cast<void(__fastcall*)(void*,std::uint64_t)>(native::game+pin::PopPage.rva)(stack,name);
+        pop(stack,name);
         return false;
     }
 };
@@ -75,7 +77,7 @@ inline SetupStack setupStack;
 inline void TrackSetupPage(){
     if(!setup::enabled)return;
     std::lock_guard guard(shared.mutex);
-    if(shared.Choosing())setupStack.Request(shared.flow.Attempt());
+    if(shared.Choosing())TrackedStack().Request(shared.flow.Attempt());
 }
 inline const char* PopSetupDialog(bool host,StackGetter current,PopAddress pop){
     auto& prompt=native_address::prompt;
@@ -120,14 +122,15 @@ inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),StackGetter
         ticket=shared.flow.Attempt();root=shared.rogue;
         if(shared.Choosing()){
             if(s.link.verified&&!s.link.promoted&&!s.link.started){
-                expectHost=!s.guest&&!s.hostPage;
+                expectHost=!setup::lobby&&!s.guest&&!s.hostPage;
                 auto& row=shared.setupHistory.Current();
                 const auto now=GetTickCount64();
                 if(!row.menuFrames++){row.firstMenu=now;row.menuThread=GetCurrentThreadId();}
                 row.lastMenu=now;row.pops=shared.modalPops.load()-row.initialPops;
                 row.dialog=modal.page?modalGate:"none";
                 const auto& prompt=native_address::prompt;
-                if(s.guest)row.menu=StageName(stage);
+                if(setup::lobby)row.menu="lobby";
+                else if(s.guest)row.menu=StageName(stage);
                 else if(s.hostPage){
                     if(setupStack.ticket==ticket&&setupStack.leftRoot&&!row.pageSeen)row.pageSeen=now;
                     row.menu=row.pageSeen?"child_observed":"awaiting_child";
@@ -147,6 +150,7 @@ inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),StackGetter
                     s.targets.invite.observed.port||s.targets.invite.MenuExchange()?Panel::TryingDirect:
                     s.targets.Outside()?Panel::TryingPublic:Panel::TryingLocal;
             }
+            else if(setup::lobby){} // LobbyFrame opens and closes the pages and shows the waits.
             else if(stage==Stage::WaitingHost||(s.guest&&stage==Stage::AwaitingRules))wanted=Panel::WaitHost;
             else if(stage==Stage::HostSetup&&!s.link.started){
                 openHost=!s.hostPage;
@@ -155,7 +159,7 @@ inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),StackGetter
                     else wanted=Panel::WaitGuest;
                 }
             }
-            watch=(s.guestPage||s.hostPage)&&!shared.InSetupRun();
+            watch=!setup::lobby&&(s.guestPage||s.hostPage)&&!shared.InSetupRun();
         }
         // The host waits without a box. Stock draws only its cursor and buttons
         // in the hideout, and Back there would end the pairing. BlockBoardStart
@@ -190,9 +194,9 @@ inline void SetupFrameWith(Scene scene,const char* (*blocker)(void*),StackGetter
         return;
     }
     if(unwind){
-        if(scene!=Scene::Menu||setupStack.Unwind()){
+        if(scene!=Scene::Menu||((!setup::lobby||LobbyUnwind(current,pop))&&setupStack.Unwind(rootLife.Get(),current,pop))){
             std::lock_guard guard(shared.mutex);
-            shared.unwindSetup=false;setupStack={};
+            shared.unwindSetup=false;setupStack={};LobbyEnded();
             focusReturn.Request(root,ticket,shared.frames);
         }
         return;

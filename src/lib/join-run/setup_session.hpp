@@ -14,6 +14,9 @@ inline std::uint32_t PathBuild(bool typed,bool outside){
 }
 inline Failure Compatibility(std::uint32_t build){
     if((build^ActiveHandshakeBuild())==0x80000000u)return Failure::ProfileMismatch;
+    // The same version with the other setting of JoinFlow (2 or 3), on any route.
+    const auto mode=(build^ActiveHandshakeBuild())&~(LobbyBuild|0x00030000u);
+    if(mode==0x00500301u||mode==0x00500302u)return Failure::JoinMode;
     return build==ActiveHandshakeBuild()?Failure::JoinMode:Failure::UpdateNeeded;
 }
 
@@ -228,6 +231,8 @@ public:
     bool guest{},hostPage{},guestPage{},confirmPending{},hostArrived{},blockedStart{};
     Targets targets;
     Exchange link;
+    Seat seat; // This player's own choice. It outlives the link: a host can choose before anyone joins.
+    void SetSeat(const Seat& value){if(!(seat==value)){seat=value;link.next=0;}}
     Code code{};
     Failure Warning()const{return warning_;}
     bool Active()const{return ticket!=0;}
@@ -253,7 +258,7 @@ public:
         for(auto& t:trials_)t.Reset();
         discoveryAt=0;tag=0;directStarted=false;
         firstHub=Hub::Unknown;link.Forget();warning_=Failure::None;expires_=loadBy=ticket=0;
-        guest=hostPage=guestPage=confirmPending=hostArrived=blockedStart=false;targets={};code={};tried_=Failure::NoResponse;
+        guest=hostPage=guestPage=confirmPending=hostArrived=blockedStart=false;targets={};code={};seat={};tried_=Failure::NoResponse;
     }
     // The signed peer of this setup must not share the small budget for strangers.
     // Its start hint alone passes that limit, and losing its beats ends the join.
@@ -383,6 +388,8 @@ public:
             if(!link.settings.rules){link.settings=current;link.next=0;}
         }
         if(now>=link.next){
+            link.mine=seat;
+            if(!guest)link.mine.launched=link.started;
             const auto kind=link.Current();
             // A guest can offer Cancel in the hideout only if this host can
             // honor it even after the setup exchange has handed off to control.

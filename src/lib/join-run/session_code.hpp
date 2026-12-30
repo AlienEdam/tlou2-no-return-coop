@@ -14,6 +14,8 @@ using Tick=std::uint64_t;
 
 // Written once before installing the menu hooks and starting network workers.
 inline bool enabled{};
+// JoinFlow=3: the same join, with a lobby page around it. Never set without enabled.
+inline bool lobby{};
 inline bool internetAllowed=true;
 inline const char* OtherMode(){
     // An older version defaults to the other mode, so a code alone cannot tell
@@ -29,9 +31,11 @@ struct GatewayResult {
 inline std::atomic<Tick> requested{};
 inline std::atomic<std::shared_ptr<const GatewayResult>> gateway;
 inline std::atomic<bool> gatewayFailed{};
-inline bool Enabled(const wchar_t* ini) {
-    return GetPrivateProfileIntW(coop_profile::Section(ini),L"JoinFlow",2,ini)==2;
+inline unsigned Flow(const wchar_t* ini) {
+    return GetPrivateProfileIntW(coop_profile::Section(ini),L"JoinFlow",2,ini);
 }
+inline bool Enabled(const wchar_t* ini) {const auto flow=Flow(ini);return flow==2||flow==3;}
+inline bool Lobby(const wchar_t* ini) {return Flow(ini)==3;}
 inline bool Local(Endpoint e) {
     return e.JoinTarget() && (e.Loopback() || e.ip>>24==10 || e.ip>>20==0xac1 || e.ip>>16==0xc0a8);
 }

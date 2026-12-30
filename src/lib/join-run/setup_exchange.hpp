@@ -6,8 +6,10 @@
 namespace native_join::setup {
 // The build discriminator stays in the existing signed handshake transcript.
 // A typed address is a separate, local-only capability, never a public fallback.
+// The lobby exchanges messages the plain flow does not know, so the two never pair.
+inline constexpr std::uint32_t LobbyBuild=0x00000400u;
 inline std::uint32_t Build(bool typed){
-    return ActiveHandshakeBuild()^(typed?0x00530302u:0x00530301u);
+    return ActiveHandshakeBuild()^(typed?0x00530302u:0x00530301u)^(lobby?LobbyBuild:0u);
 }
 inline constexpr Tick AddressMs=2200,RetryMs=250,BeatMs=125;
 // All advertised destinations start in the same pump. Only a successful
@@ -61,7 +63,23 @@ struct Departure {
         return d.Valid()&&d.Pack()==s?d:Departure{};
     }
 };
-enum class Kind : std::uint8_t { Here=1,Ready,Start,Ack,Cancel,Unsupported,Offer,Confirmed,ParallelLoad,ArrivalReturn,Go };
+enum class Kind : std::uint8_t { Here=1,Ready,Start,Ack,Cancel,Unsupported,Offer,Confirmed,ParallelLoad,ArrivalReturn,Go,Lobby };
+// What one player shows in the lobby. The host has no ready button: it is ready
+// once it has a character. Its two extra states tell the guest that it left the
+// lobby for the run settings, and that the game has started loading.
+struct Seat {
+    std::uint32_t character=UINT32_MAX;
+    std::uint64_t look{};
+    bool ready{},starting{},launched{};
+    bool operator==(const Seat&)const=default;
+    bool Chosen()const{return character<=11;}
+    std::uint32_t Flags()const{return (ready?1u:0u)|(starting?2u:0u)|(launched?4u:0u);}
+    static bool Valid(std::uint32_t character,std::uint64_t look,std::uint32_t flags,bool guest){
+        const bool chosen=character<=11;
+        return (chosen||(character==UINT32_MAX&&!look&&!flags))&&flags<=(guest?1u:7u)&&
+            (!(flags&4)||(flags&2))&&(!(flags&2)||(flags&1));
+    }
+};
 struct Message {
     Kind kind=Kind::Here;
     bool guest{};
@@ -82,6 +100,10 @@ struct Message {
         case Kind::Here:case Kind::Cancel:case Kind::Unsupported:
             return (kind!=Kind::Unsupported||!guest)&&character==UINT32_MAX&&!look&&settings==Settings{};
         case Kind::Ready:return guest&&character<=11&&settings==Settings{};
+        case Kind::Lobby:{
+            Settings plain;plain.mode=settings.mode;
+            return settings==plain&&Seat::Valid(character,look,settings.mode,guest);
+        }
         case Kind::Start:case Kind::Ack:
             return guest==(kind==Kind::Ack)&&character<=11&&settings.mode<=1&&settings.rules;
         default:return false;
@@ -129,6 +151,7 @@ struct Exchange {
     Settings settings;
     Departure departure; // The host's own start, or the one it sent to this guest.
     Message other;
+    Seat mine,theirs; // Lobby only.
     bool Bound()const{return peer.port!=0;}
     void Bind(bool client,Endpoint from,std::uint16_t bridge,const Bytes32& session,Tick now){
         guest=client;peer=from;port=bridge;key=session;seen=now;
@@ -139,6 +162,9 @@ struct Exchange {
     Message Snapshot(Kind kind){
         Message m;m.sequence=++sent;m.guest=guest;m.kind=kind;
         if(kind==Kind::Go)m.settings=departure.Pack();
+        if(kind==Kind::Lobby){
+            m.character=mine.character;m.look=mine.look;m.settings.mode=mine.Flags();
+        }
         if(kind==Kind::Ready||kind==Kind::Ack||kind==Kind::Start){
             m.character=character;m.look=look;
             if(kind!=Kind::Ready)m.settings=settings;
@@ -146,8 +172,9 @@ struct Exchange {
         return m;
     }
     Kind Current()const{
-        if(guest)return settings.rules?Kind::Ack:ready?Kind::Ready:verified?Kind::Confirmed:Kind::Here;
-        return settings.rules?Kind::Start:Kind::Here;
+        const auto waiting=lobby&&verified?Kind::Lobby:guest&&verified?Kind::Confirmed:Kind::Here;
+        if(guest)return settings.rules?Kind::Ack:ready?Kind::Ready:waiting;
+        return settings.rules?Kind::Start:waiting;
     }
     Failure Receive(Endpoint from,Span wire,Tick now,join_observation::SetupTraffic* traffic=nullptr){
         const auto drop=[&](const char* reason){
@@ -175,6 +202,7 @@ struct Exchange {
             if(!verified){received=m.sequence;seen=now;next=0;}
             return Failure::None;
         }
+        if(m.kind==Kind::Lobby&&!lobby)return drop("drop_lobby");
         if(m.kind==Kind::Cancel)return Failure::SetupCancelled;
         if(m.kind==Kind::Unsupported)return Failure::UnsupportedRun;
         if(m.kind==Kind::Start){
@@ -183,7 +211,9 @@ struct Exchange {
         }
         if(m.kind==Kind::Ack&&(!settings.rules||settings!=m.settings||m.character!=other.character||m.look!=other.look))
             return Failure::Incompatible;
-        if((other.kind==Kind::Ready||other.kind==Kind::Ack)&&(m.kind==Kind::Here||m.kind==Kind::Confirmed))return Failure::Incompatible;
+        if((other.kind==Kind::Ready||other.kind==Kind::Ack)&&(m.kind==Kind::Here||m.kind==Kind::Confirmed||m.kind==Kind::Lobby))return Failure::Incompatible;
+        if(m.kind==Kind::Lobby)theirs={m.character,m.look,(m.settings.mode&1)!=0,(m.settings.mode&2)!=0,(m.settings.mode&4)!=0};
+        else if(m.kind==Kind::Ready)theirs={m.character,m.look,true};
         received=m.sequence;seen=now;verified=true;other=m;
         return Failure::None;
     }

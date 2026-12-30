@@ -115,6 +115,14 @@ struct Shared {
         if(!preRun.Active()||!selectionValid||selectedCharacter>11||!flow.WaitForHost())return false;
         preRun.link.Choose(selectedCharacter,selectedLook);return true;
     }
+    // The host's game has started loading after it saw this guest ready. From here
+    // the guest follows the ordinary flow with the character it last confirmed.
+    void CommitLobby(){
+        if(!setup::lobby||!preRun.Active()||!preRun.guest||preRun.ticket!=flow.Attempt()||
+           flow.State()!=Stage::Selecting||!preRun.link.theirs.launched)return;
+        if(ChooseGuest()){++characterConfirmed;characterCheck="waiting_for_host";}
+        else Fail(Failure::MenuTransition);
+    }
     Presence local,other;
     // Called under the frame publisher's lock. Worker reads never refresh this sample.
     void PublishFrameScene(Scene scene,Hub hub,std::uint32_t sequence,std::uint64_t now){

@@ -63,25 +63,27 @@ inline bool OpenSetupPanel(Panel p,std::uint64_t ticket){
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 inline std::uint64_t firstCodeAt{};
-inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
-    const auto now=GetTickCount64();
-    if(now<nextDialogRefresh)return;
-    nextDialogRefresh=now+200;
-    const auto result=setup::gateway.load();
+struct Hosting {
     setup::Invite invite;
     Failure warning{};
     internet::Snapshot mapping;
     bool pending{},fallback{};
     unsigned base{};
+    std::string code;
+};
+// False while there is nothing to show. A missing adapter ends the attempt.
+inline bool ReadHosting(std::uint64_t ticket,std::uint64_t now,Hosting& h){
+    const auto result=setup::gateway.load();
+    auto& [invite,warning,mapping,pending,fallback,base,code]=h;
     {
         std::lock_guard guard(shared.mutex);
         auto& s=shared.preRun;
-        if(!s.Active()||s.ticket!=dialogTicket||shared.flow.State()!=Stage::Hosting)return;
+        if(!s.Active()||s.ticket!=ticket||shared.flow.State()!=Stage::Hosting)return false;
         const auto& svc=direct::service;
         const bool current=result&&result->ticket==s.ticket;
-        if(current&&!result->address){shared.Fail(Failure::NoAdapter);return;}
+        if(current&&!result->address){shared.Fail(Failure::NoAdapter);return false;}
         const bool failed=setup::gatewayFailed.load();
-        if(s.code==setup::Code{}||(!current&&!failed))return;
+        if(s.code==setup::Code{}||(!current&&!failed))return false;
         const bool currentDirect=s.directStarted&&svc.guestTicket==s.ticket;
         fallback=currentDirect&&svc.lobby.MenuUnavailable();
         const auto observed=currentDirect?svc.path.advertised:setup::Endpoint{};
@@ -96,14 +98,23 @@ inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
         invite=setup::Advertise(current?result->address:0,s.base,mapping,s.code,observed,s.tag);
         if(!invite.First().port){
             if(!pending)shared.Fail(current?Failure::NoAdapter:Failure::Unavailable);
-            return;
+            return false;
         }
         shared.setupHistory.Current().Ports(invite);
     }
-    const auto code=invite.Text();
+    code=invite.Text();
     if(code.empty()){
-        std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(dialogTicket,Failure::NoAdapter));return;
+        std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(ticket,Failure::NoAdapter));return false;
     }
+    return true;
+}
+inline void RefreshHosting(native_address::Prompt& prompt,std::uintptr_t field){
+    const auto now=GetTickCount64();
+    if(now<nextDialogRefresh)return;
+    nextDialogRefresh=now+200;
+    Hosting hosting;
+    if(!ReadHosting(dialogTicket,now,hosting))return;
+    const auto& [invite,warning,mapping,pending,fallback,base,code]=hosting;
     prompt.hostChecking=pending;
     const bool copy=directCopy.Ready(pending);
     if(code!=displayedCode||copy){

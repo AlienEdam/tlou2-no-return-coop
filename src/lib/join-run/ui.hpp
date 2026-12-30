@@ -5,6 +5,7 @@
 #include "shared.hpp"
 #include "lobby_difficulty.hpp"
 #include "menu_document.hpp"
+#include "lobby_page.hpp"
 #include "native_memory.hpp"
 #include "native_address.hpp"
 #include "internet_join.hpp"
@@ -43,6 +44,7 @@ inline std::string displayedCode,directMessage;
 inline std::uint64_t dialogTicket{},nextDialogRefresh{},fallbackTicket{};
 inline std::mutex documentMutex;
 inline std::unordered_map<void*,std::unique_ptr<menu::PagePatch>> documents;
+inline std::unordered_map<void*,std::unique_ptr<menu::LobbyPatch>> lobbyDocuments;
 struct Modal {
     void* stack{};void* page{};bool closing{};std::uint64_t created{},closeAt{};
     bool setupPopSent{},absentDuringGrace{};
@@ -52,6 +54,8 @@ inline native_address::Weak stockBox;
 inline const char* (*reportLabel)(std::uint64_t){};
 inline bool (*reportDispatch)(void*,const void*){};
 inline void* Stack();
+inline bool LobbyBack(const char* notice=nullptr);
+inline const char* LobbyLabel(std::uint64_t id);
 inline native_address::Weak rootLife;
 inline bool SummaryReady(void* page);
 // A temporary progress page can become the stack's remembered focus owner.
@@ -130,7 +134,7 @@ inline PromptReturns promptReturns;
 inline void ResolvePromptReturns(){
     const bool back=promptReturns.ConsumeBack();
     if(back&&((shared.flow.Client()&&shared.flow.State()==Stage::ConfirmingRun)||
-       (shared.flow.State()==Stage::HostSetup&&!shared.preRun.link.started))){++shared.promptBacks;shared.Cancel();}
+       (shared.flow.State()==Stage::HostSetup&&!shared.preRun.link.started))){++shared.promptBacks;if(!LobbyBack())shared.Cancel();}
 }
 // Only the informational summary is skipped. The native constructor's null
 // return exits page 8 after its pending-settings preparation. On a later frame
@@ -223,6 +227,13 @@ inline bool (*readJoinDifficulty)(std::uint64_t,lobby_difficulty::Values&){};
 inline bool InstallDocument(menu::PagePatch* p,menu::Container* root) {
     __try{return p->Install(root,setup::enabled);}__except(NR_FREEZE_FILTER(98, EXCEPTION_EXECUTE_HANDLER)){return false;}
 }
+inline bool InstallLobby(menu::LobbyPatch* p,menu::Container* root) {
+    __try{return p->Install(root);}__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+inline bool LobbyName(const char* name) {
+    __try{return name&&(std::strcmp(name,menu::LobbyPageName)==0||std::strcmp(name,"menu/page-loadout-select-hands-on.widget")==0);}
+    __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 inline bool RogueName(const char* name) {
     __try{return name&&(std::strcmp(name,"menu/page-rogue")==0||std::strcmp(name,"menu/page-rogue.widget")==0);}
     __except(NR_FREEZE_FILTER(99, EXCEPTION_EXECUTE_HANDLER)){return false;}
@@ -236,6 +247,14 @@ inline void* __fastcall InitHook(void* file,void* result,const char* name,menu::
             else ++shared.menuFaults;
         }catch(...){++shared.menuFaults;}
     }
+    if(setup::lobby&&!shared.ports.active&&LobbyName(name)) {
+        try {
+            auto patch=std::make_unique<menu::LobbyPatch>();
+            std::lock_guard guard(documentMutex);
+            if(!lobbyDocuments.contains(file)&&InstallLobby(patch.get(),root))lobbyDocuments.emplace(file,std::move(patch));
+            else ++shared.menuFaults;
+        }catch(...){++shared.menuFaults;}
+    }
     standalone::coop_pause::Page pause{};
     const bool found=standalone::coop_pause::ReadPage(name,root,pause);
     auto* initialized=originalInit(file,result,name,root,flag);
@@ -244,7 +263,10 @@ inline void* __fastcall InitHook(void* file,void* result,const char* name,menu::
 }
 inline void __fastcall UnloadHook(void* file) {
     std::unique_ptr<menu::PagePatch> keep;
-    {std::lock_guard guard(documentMutex);const auto it=documents.find(file);if(it!=documents.end()){keep=std::move(it->second);documents.erase(it);keep->Restore();internet::menuOpen=!documents.empty();}}
+    std::unique_ptr<menu::LobbyPatch> keepLobby;
+    {std::lock_guard guard(documentMutex);
+     if(const auto it=lobbyDocuments.find(file);it!=lobbyDocuments.end()){keepLobby=std::move(it->second);lobbyDocuments.erase(it);keepLobby->Restore();}
+     const auto it=documents.find(file);if(it!=documents.end()){keep=std::move(it->second);documents.erase(it);keep->Restore();internet::menuOpen=!documents.empty();}}
     // Keep the cloned definitions alive through native destruction; the native
     // document descriptor already points back into its own original allocation.
     standalone::coop_pause::pages.Unloaded(file);
@@ -267,6 +289,7 @@ inline const char* __fastcall LocalizeHook(void* table,std::uint64_t id,bool* fo
     else if(id==HeaderLabel)literal=FailureTitle(shared.displayedError.load());
     else if(id==AddressLabel)literal=setup::enabled?"Paste a HOST code or type a local IP and port.<br><br><br>Use the address shown on HOST.<br>":native_address::Intro;
     else if(id==AddressJoinLabel)literal="JOIN";
+    if(!literal&&setup::lobby)literal=LobbyLabel(id);
     if(!literal&&reportLabel)literal=reportLabel(id);
     if(!literal)return originalLocalize(table,id,found);
     if(found)*found=true;return literal;
@@ -731,6 +754,7 @@ inline bool CaptureSelection() {
     shared.selection=selection;shared.selectedCharacter=character;shared.selectedLook=look;shared.selectionValid=true;return true;
 }
 #include "setup_menu.inl"
+#include "lobby.inl"
 inline std::uint64_t FirstArgument(const void* message) {
     const auto at=reinterpret_cast<std::uintptr_t>(message);std::uint16_t count{},type{};std::uint64_t value{};
     if(!native::Read(at+0x128,count)||!count||count>16||!native::Read(at+0x34,type)||(type!=4&&type!=5&&type!=7)||!native::Read(at+0x28,value))return 0;
@@ -781,9 +805,18 @@ inline void __fastcall MessageHook(void* page,const void* message) {
             rootLife=native_address::Weak::Capture(reinterpret_cast<std::uintptr_t>(page));
             focusReturn={};promptReturns={};characterAdvance={};summaryAdvance={};
         }
+        if(setup::lobby){
+            lobbyUi.Begin(ticket); // LobbyFrame opens the page, outside this message.
+            if(!rootLife.Get()){std::lock_guard guard(shared.mutex);shared.Fail(Failure::PromptUnavailable);}
+            return;
+        }
         if(!rootLife.Get()||!OpenDirect(DirectDialog::SetupHost,ticket,"Checking internet routes...<br>Press COPY again once a code appears.",true)){
             std::lock_guard guard(shared.mutex);shared.Apply(shared.flow.Fail(ticket,Failure::PromptUnavailable));
         }else native_address::prompt.hostClipboardSequence=clipboardSequence;
+        return;
+    }
+    if(const int button=menu::LobbyButton(id);button>=0){
+        if(setup::lobby)LobbyPress(static_cast<unsigned>(button));
         return;
     }
     if(id==menu::DirectButton){
@@ -821,6 +854,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
     }
     if(id==CharacterChosen) {
         std::lock_guard guard(shared.mutex);
+        if(LobbyCurrent()){LobbyChose();return;}
         if(shared.flow.State()==Stage::Selecting) {
             // The native selection manager sends character-chosen two script
             // frames after item-clicked. A preceding Back must win that race.
@@ -852,7 +886,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
     if(id==menu::Sid("messageBoxCancel")) {
         std::lock_guard guard(shared.mutex);
         if(PromptReturns::Bit(FirstArgument(message))&&((shared.flow.Client()&&shared.flow.State()==Stage::ConfirmingRun)||
-           (shared.flow.State()==Stage::HostSetup&&!shared.preRun.link.started))){++shared.promptBacks;shared.Cancel();}
+           (shared.flow.State()==Stage::HostSetup&&!shared.preRun.link.started))){++shared.promptBacks;if(!LobbyBack())shared.Cancel();}
     }
     if(id==menu::Sid("popped")) {
         const auto popped=FirstArgument(message),response=SecondArgument(message);
@@ -862,10 +896,14 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         // Cancel/pop notifications must never cancel the following native run.
         if(popped==menu::Sid("menu/message-box-ok")&&(response==ErrorLabel||response==CopyBody))return;
         std::lock_guard guard(shared.mutex);
+        if(setup::lobby&&popped==menu::Sid(menu::LobbyPageName)){
+            if(LobbyCurrent()&&shared.Choosing()&&!shared.InSetupRun())shared.Cancel();
+            return;
+        }
         // Native summary and overwrite callers both use yes-no_newrun. Their
         // Back action can report only popped; the connection box is unrelated.
         if(popped==RunPromptPage&&(shared.flow.Client()||shared.flow.State()==Stage::HostSetup))promptReturns.Pop(response);
-        if(popped==CharacterPage){
+        if(popped==CharacterPage&&!LobbyCurrent()){
             if(shared.flow.State()==Stage::Selecting)CaptureSelection();
             if(shared.flow.Client()&&shared.rogue==page)++shared.characterExits;
             shared.characterPopped=true;
@@ -950,6 +988,9 @@ inline bool OpenSelector(Scene scene) {
     {std::lock_guard guard(shared.mutex);
      if(setup::enabled){
          if(!shared.preRun.Active()||!shared.preRun.link.verified||!lobby::SelectionReady(shared))return false;
+         if(setup::lobby){
+             shared.selectPending=shared.progressPending=false;lobbyUi.Begin(shared.flow.Attempt());return true;
+         }
          shared.preRun.guestPage=true;setupStack.Request(shared.flow.Attempt());
      }
      shared.selectPending=false;shared.progressPending=false;}
@@ -976,7 +1017,7 @@ inline void Frame(bool (*mainMenuActive)()) {
      if(svc.Hosting())svc.HostScene(scene==Scene::Hub||scene==Scene::Encounter,
          svc.HostEnteredRun()&&scene==Scene::Menu&&mainMenuActive());}
     ModalSettled();AddressFrame(scene);
-    if(setup::enabled)SetupFrame(scene);else HideoutPaste(scene);
+    if(setup::enabled){SetupFrame(scene);LobbyFrame(scene);}else HideoutPaste(scene);
     if(scene==Scene::Hub&&!modal.page&&hostInviteWindow&&native_address::GameWindow()==hostInviteWindow){
         bool notify{};
         {std::lock_guard guard(shared.mutex);

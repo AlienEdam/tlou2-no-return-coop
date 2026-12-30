@@ -379,6 +379,7 @@ void __fastcall Page(int page) {
         if(nj::shared.flow.State()!=nj::Stage::HostSetup)nj::shared.NewRun();
         joinRole=Role::Host;activeRules.store({});hooks.latch.Cancel();
     }
+    if(page==5&&nj::ui::LobbySkipsSelector())return;
     nj::ui::TrackSetupPage();
     originalPage(page);
 }
@@ -391,12 +392,16 @@ void __fastcall Step(int step) {
             std::uint32_t mode{};
             if(s.link.started)return;
             if(!nj::native::Read(gameBase+0x4144614,mode)||mode>1){
+                if(nj::ui::LobbyBack(nj::FailureText(nj::Failure::UnsupportedRun)))return;
                 nj::shared.Fail(nj::Failure::UnsupportedRun);return;
             }
-            if(!s.link.ready||s.link.other.kind!=nj::setup::Kind::Ready){
+            const bool partner=nj::setup::lobby?s.link.theirs.ready:s.link.other.kind==nj::setup::Kind::Ready;
+            if(!s.link.ready||!partner){
+                if(nj::ui::LobbyBack("Your partner is no longer ready."))return;
                 nj::shared.Fail(nj::Failure::MenuTransition);return;
             }
             s.link.started=true;s.loadBy=GetTickCount64()+nj::Flow::LoadMs;
+            if(nj::setup::lobby)s.link.next=0; // The guest commits its choice on this.
         }
         if(nj::shared.flow.Client()) {
             const auto mode=nj::shared.hostType;
@@ -1935,6 +1940,7 @@ DWORD WINAPI RunWorker(void* module) {
         nj::practiceProfile=withPractice;
         boss_test::requested=withPractice?0:boss_test::Option(iniPath.c_str());
         nj::setup::enabled=nj::setup::Enabled(iniPath.c_str());
+        nj::setup::lobby=nj::setup::Lobby(iniPath.c_str());
         nr_netsim::Configure(GetPrivateProfileIntW(section,L"NetDelayMs",0,iniPath.c_str()),
             GetPrivateProfileIntW(section,L"NetJitterMs",0,iniPath.c_str()),
             GetPrivateProfileIntW(section,L"NetLossPct",0,iniPath.c_str()));

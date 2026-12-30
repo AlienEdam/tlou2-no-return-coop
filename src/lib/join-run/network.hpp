@@ -476,6 +476,8 @@ public:
         if(shared.flow.State()==Stage::Hosting)shared.flow.OpenSetup();
         if(shared.flow.State()==Stage::CheckingHost)shared.Apply(shared.flow.Available(session.ticket,true,true));
         if(!link.promoted)shared.setupHistory.Current().stage=shared.flow.State();
+        shared.CommitLobby();
+        if(!session.Active())return;
         if(!link.punched&&session.directStarted){
             direct::service.Clear();directInbox_.clear();session.directStarted=false;
         }

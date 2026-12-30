@@ -1,0 +1,282 @@
+#pragma once
+#include "setup_menu.hpp"
+#include <set>
+
+namespace lobby_tests {
+using namespace native_join;
+using setup::Seat;using setup::Kind;using setup::Message;using setup::Encode;using setup::Bytes32;
+
+// The page document, with only the fields the patch reads.
+struct Node {
+    std::vector<std::uint64_t> keys,values;std::vector<std::uint8_t> types;menu::Container node{};
+    void Put(std::uint64_t k,std::uint8_t t,std::uint64_t v){keys.push_back(k);values.push_back(v);types.push_back(t);
+        node.kind=6;node.count=static_cast<std::uint32_t>(keys.size());node.keys=keys.data();node.values=values.data();node.types=types.data();}
+    void Text(const char* k,const char* v){Put(menu::Sid(k),4,reinterpret_cast<std::uint64_t>(v));}
+    void Number(const char* k,float v){Put(menu::Sid(k),2,std::bit_cast<std::uint32_t>(v));}
+};
+inline void Document(){
+    using namespace menu;
+    constexpr std::array<const char*,11> names{"root","container","mask","border","title","buttonLaunchDemo2Balanced","buttonLaunchDemo2Stealth",
+        "buttonLaunchDemo2Aggressive","buttonLaunchDemo2Crafty","description","text0"};
+    constexpr std::array<const char*,11> guids{"4962212070eb2940a49c318a2dc794f5","11765c1864ac5240967ff890d4d6a508","b0df0dd82f3b4740a391ae3d9d6965d5",
+        "3c04f8092b94134b91e29586a7eb26a5","e346404915cd6d499fda96c6648c6ef2","87b915886694c5479d9a889176d4400b","7ae5fbd0775adb429dcd1fe730e32092",
+        "1eca402baffb7d44b55fc7bd12bd6a83","286f22b0c8d1984a807f0b444d193ac7","3648fc46d198cf419de6942deee5c973","460639ebeba4234cab938fd9da7c7262"};
+    std::array<Node,11> node;
+    std::array<std::uint64_t,11> entries{};std::array<std::uint8_t,11> types;types.fill(6);
+    for(unsigned i=0;i<11;++i){
+        auto& n=node[i];
+        n.Text("name",names[i]);n.Text("guid",guids[i]);
+        const bool button=i>=5&&i<9;
+        n.Text("class",button?"Reference":i==4||i==10?"Text":"Group");
+        n.Text("parent",i==10?guids[9]:guids[1]);
+        if(button){n.Text("source","menu/components/button-large.widget");n.Put(LabelKey,4,reinterpret_cast<std::uint64_t>("MENU_DEMO_LOADOUT"));}
+        if(i==4||i==10)n.Text("text","Select Your Loadout");
+        for(auto key:{"pivotAs.x","pivotAs.y","rectSizeDelta.width","rectSizeDelta.height","anchorMaxN.x","anchorMaxN.y"})n.Number(key,1);
+        entries[i]=reinterpret_cast<std::uint64_t>(&n.node);
+    }
+    Container nodes{};nodes.kind=5;nodes.count=11;nodes.values=entries.data();nodes.types=types.data();
+    Node page;page.Put(NodesKey,5,reinterpret_cast<std::uint64_t>(&nodes));
+    std::uint64_t rootAt=reinterpret_cast<std::uint64_t>(&page.node);std::uint8_t type=6;
+    Container doc{};doc.kind=5;doc.count=1;doc.values=&rootAt;doc.types=&type;
+    const auto original=entries;
+    {
+        LobbyPatch patch;
+        Check(ui::InstallLobby(&patch,&doc)&&!patch.Install(&doc)&&nodes.count==4+4+LobbyTexts,"lobby page rebuilt once");
+        const auto at=[&](unsigned i){return reinterpret_cast<Container*>(nodes.values[i]);};
+        unsigned buttons{},texts{};std::set<std::string> ids;
+        for(unsigned i=0;i<nodes.count;++i){
+            const auto* n=at(i);
+            Check(nodes.types[i]==6&&ids.insert(reinterpret_cast<const char*>(n->values[Field(n,Sid("guid"))])).second,"unique nodes");
+            for(auto name:LobbyButtons)if(IsString(n,Sid("name"),name)){
+                Check(IsString(n,Sid("source"),"menu/components/button-large.widget")&&IsString(n,Sid("parent"),guids[1])&&
+                      IsString(n,LabelKey,LobbyLabels[buttons])&&name==LobbyButtons[buttons],"native buttons in order");
+                ++buttons;
+            }
+            for(auto name:LobbyTextNames)if(IsString(n,Sid("name"),name)){
+                Check(IsString(n,Sid("parent"),guids[1])&&IsString(n,Sid("text"),""),"empty text in the button group");++texts;
+            }
+            Check(!IsString(n,Sid("name"),"mask")&&!IsString(n,Sid("name"),"description")&&!IsString(n,Sid("name"),"text0"),"demo parts left out");
+        }
+        Check(buttons==4&&texts==LobbyTexts,"four buttons and every text");
+        patch.Restore();
+        Check(nodes.count==11&&nodes.values==entries.data()&&entries==original&&IsString(&node[5].node,Sid("name"),names[5])&&
+              IsString(&node[4].node,Sid("text"),"Select Your Loadout"),"stock document untouched");
+    }
+    for(unsigned bad=0;bad<11;++bad){
+        const auto keep=node[bad].values[1];node[bad].values[1]=reinterpret_cast<std::uint64_t>("another page");
+        LobbyPatch patch;Check(!patch.Install(&doc)&&!patch.Installed()&&nodes.count==11,"any other document refused");
+        node[bad].values[1]=keep;
+    }
+    std::cout<<"PASS r835 lobby page made from the unused stock page, restored exactly, other documents refused\n";
+}
+inline Message Round(const Bytes32& key,setup::Exchange& from,setup::Exchange& to,Failure expected=Failure::None){
+    const auto wire=Encode(key,from.Snapshot(from.Current()));
+    Check(!wire.empty()&&to.Receive({0x7f000001,28773},wire,1000)==expected,"lobby message");
+    return to.other;
+}
+inline void Messages(){
+    const auto keep=setup::lobby;
+    Bytes32 key{};key[0]=7;
+    const auto bound=[&](bool guest){setup::Exchange x;x.Bind(guest,{0x7f000001,28773},28771,key,1);return x;};
+    setup::lobby=true;
+    auto host=bound(false),guest=bound(true);
+    Check(Round(key,host,guest).kind==Kind::Here&&guest.Current()==Kind::Lobby,"guest enters the lobby once the host is verified");
+    Round(key,guest,host);
+    Check(host.verified&&!host.theirs.Chosen()&&host.Current()==Kind::Lobby,"host sees an undecided guest");
+    guest.mine={5,77,false};Round(key,guest,host);
+    Check(host.theirs==Seat{5,77,false},"character without ready");
+    guest.mine.ready=true;Round(key,guest,host);Check(host.theirs.ready,"ready");
+    guest.mine={3,78,false};Round(key,guest,host);Check(host.theirs==Seat{3,78,false},"ready taken back with another character");
+    guest.mine.ready=true;Round(key,guest,host);
+    host.mine={1,9,true,true};Round(key,host,guest);
+    Check(guest.theirs.starting&&!guest.theirs.launched,"guest knows that the host is starting");
+    host.mine.starting=false;Round(key,host,guest);Check(!guest.theirs.starting,"host came back");
+    host.mine.starting=true;host.started=host.mine.launched=true;Round(key,host,guest);Check(guest.theirs.launched,"host launched");
+    guest.Choose(3,78);
+    Check(Round(key,guest,host).kind==Kind::Ready&&host.theirs==Seat{3,78,true},"launched guest commits through the ordinary message");
+    // The plain flow continues from here. A guest cannot fall back into the lobby.
+    guest.ready=false;Round(key,guest,host,Failure::Incompatible);
+    // Refuse impossible seats, whoever signs them.
+    const auto valid=[&](bool fromGuest,std::uint32_t character,std::uint64_t look,std::uint32_t flags){
+        Message m;m.sequence=1;m.guest=fromGuest;m.kind=Kind::Lobby;m.character=character;m.look=look;m.settings.mode=flags;return m.Valid();
+    };
+    Check(valid(true,UINT32_MAX,0,0)&&valid(true,11,1,1)&&valid(false,0,1,1)&&valid(false,0,1,7),"possible seats");
+    Check(!valid(true,UINT32_MAX,0,1)&&!valid(true,12,1,0)&&!valid(true,UINT32_MAX,3,0)&&!valid(true,1,1,2)&&!valid(false,1,1,8)&&
+          !valid(false,1,1,2)&&!valid(false,1,1,5),"impossible seats refused");
+    Message extra;extra.sequence=1;extra.kind=Kind::Lobby;extra.settings.rules=1;Check(!extra.Valid(),"no settings in a lobby message");
+    // JoinFlow=2 and 3 must never pair, and must say why.
+    const auto with=[&](bool on,bool typed,bool outside){setup::lobby=on;return setup::PathBuild(typed,outside);};
+    for(bool typed:{false,true})for(bool outside:{false,true}){
+        const auto two=with(false,typed,outside),three=with(true,typed,outside);
+        setup::lobby=false;Check(two!=three&&setup::Compatibility(three)==Failure::JoinMode,"JoinFlow 2 meets 3");
+        setup::lobby=true;Check(setup::Compatibility(two)==Failure::JoinMode,"JoinFlow 3 meets 2");
+    }
+    Check(setup::Compatibility(ActiveHandshakeBuild()^0x12345678u)==Failure::UpdateNeeded,"another version is still reported as one");
+    setup::lobby=false;
+    auto plain=bound(true);plain.verified=true;
+    Check(plain.Current()==Kind::Confirmed,"JoinFlow=2 messages unchanged");
+    host=bound(false);host.verified=true;Check(host.Current()==Kind::Here,"JoinFlow=2 host unchanged");
+    setup::lobby=true;host.mine={1,9,true};const auto wire=Encode(key,host.Snapshot(Kind::Lobby));setup::lobby=false;
+    Check(plain.Receive({0x7f000001,28773},wire,1000)==Failure::None&&!plain.theirs.Chosen()&&plain.other.kind!=Kind::Lobby,"lobby message ignored outside the lobby");
+    setup::lobby=keep;
+    std::cout<<"PASS r835 lobby messages, taken back ready, start and return, JoinFlow 2 and 3 kept apart\n";
+}
+inline void Views(){
+    setup::LobbyInput in;
+    const auto text=[&](unsigned i){return setup::DescribeLobby(in).text[i];};
+    const auto view=[&]{return setup::DescribeLobby(in);};
+    auto v=view();
+    Check(std::string_view(v.label[0])=="START RUN"&&std::string_view(v.label[1])=="SELECT CHARACTER"&&std::string_view(v.label[2])=="COPY CODE"&&
+          std::string_view(v.label[3])=="LEAVE"&&!v.usable[0]&&v.usable[1]&&!v.usable[2]&&v.usable[3],"host alone, no code yet");
+    in.codeReady=true;Check(view().usable[2],"code can be copied");
+    in.mine={0,1,true};Check(!view().usable[0]&&text(menu::HostName)=="ELLIE"&&text(menu::HostState)=="READY","no start alone");
+    in.joined=true;in.theirs={11,1,false};
+    Check(!view().usable[0]&&!view().usable[2]&&text(menu::GuestName)=="BILL"&&text(menu::GuestState)=="NOT READY","start greyed until the guest is ready");
+    in.theirs.ready=true;Check(view().usable[0]&&text(menu::GuestState)=="READY","start available");
+    in.mine={};Check(!view().usable[0],"the host needs a character too");
+    in.mine={1,1,true};in.busy=true;Check(!view().usable[0]&&view().usable[3],"only LEAVE while another page is open");
+    in={};in.guest=in.joined=true;v=view();
+    Check(std::string_view(v.label[0])=="READY"&&std::string_view(v.label[2])=="LEAVE"&&!v.shown[3]&&!v.usable[3]&&!v.usable[0]&&v.usable[2],
+          "guest buttons, READY needs a character");
+    in.mine={4,1,false};Check(view().usable[0]&&text(menu::GuestName)=="LEV"&&text(menu::GuestTitle)=="GUEST (YOU)","guest can get ready");
+    in.mine.ready=true;in.theirs={1,1,true,true};v=view();
+    Check(!v.usable[0]&&!v.usable[1]&&v.usable[2]&&v.text[menu::HostName]=="ABBY","guest is held while the host starts, LEAVE stays");
+    std::cout<<"PASS r835 lobby buttons, names and ready states for both players\n";
+}
+
+// The page flow. Substitute only the stack, the widgets and the stock calls.
+using setup_menu_tests::Widget;
+inline Widget root,lobbyPage,selector,newRun,settings;
+inline std::vector<Widget*> pages;
+inline std::array<std::uint8_t,0x1650> stack{};
+inline unsigned pushes{},selectors{},runs{},pops{},replays{},focuses{};
+inline std::array<bool,4> off{},shown{};
+inline std::array<std::string,menu::LobbyTexts> drawn{};
+inline void Name(Widget& w,std::uint64_t name){Put(w.bytes.data()+0x128,name,8);}
+inline void* Stack(){return stack.data();}
+inline void* __fastcall Front(void*){return pages.back()->bytes.data();}
+inline const char* Free(void*){return nullptr;}
+inline bool Push(void*){++pushes;pages.push_back(&lobbyPage);return true;}
+inline void __fastcall Pop(void*,std::uint64_t name){
+    std::uint64_t at{};Check(pages.size()>1&&native::Read(pages.back()->Address()+0x128,at)&&at==name,"pop only the page on top");
+    ++pops;pages.pop_back();
+}
+inline std::uintptr_t Find(std::uintptr_t page,const char* name){
+    if(page!=lobbyPage.Address())return 0;
+    for(unsigned i=0;i<4;++i)if(!std::strcmp(name,menu::LobbyButtons[i]))return 0x100+i;
+    for(unsigned i=0;i<menu::LobbyTexts;++i)if(!std::strcmp(name,menu::LobbyTextNames[i]))return 0x200+i;
+    return 0;
+}
+inline bool Text(std::uintptr_t at,const char* text){Check(at>=0x200&&at<0x200+menu::LobbyTexts,"known text");drawn[at-0x200]=text;return true;}
+inline bool Off(std::uintptr_t at,bool value){off[at-0x100]=value;return true;}
+inline void Show(std::uintptr_t at,bool value){shown[at-0x100]=value;}
+inline bool Focus(std::uintptr_t at){Check(at==0x101,"start on SELECT CHARACTER");++focuses;return true;}
+inline void __fastcall Selector(int page){Check(page==5&&shared.flow.Attempt(),"selector page");++selectors;pages.push_back(&selector);}
+inline void __fastcall NewRun(int page){Check(page==1,"run type page");++runs;pages.push_back(&newRun);}
+inline void __fastcall Stock(void*,const void* message){
+    std::uint64_t id{};std::memcpy(&id,message,8);if(id==ui::CharacterChosen)++replays;
+}
+inline void Frame(unsigned count=1){
+    ui::LobbyOps ops{&Stack,&Free,&Push,&Pop,&Find,&Text,&Off,&Show,&Focus};
+    while(count--){
+        ++shared.frames;ui::SetupFrameWith(Scene::Menu,&Free,&Stack,&Pop,[](ui::Panel,std::uint64_t){return false;});
+        ui::LobbyFrameWith(Scene::Menu,ops);
+    }
+}
+template<class Done> void Until(Done done,const char* what){
+    for(const auto from=GetTickCount64();!done();Sleep(5)){Check(GetTickCount64()-from<3000,what);Frame();}
+}
+inline void Send(std::uint64_t id){
+    std::array<std::uint8_t,0x130> message{};Put(message.data(),id,8);ui::MessageHook(root.bytes.data(),message.data());
+}
+inline void Press(unsigned button){Send(menu::Sid(menu::LobbyButtons[button]));}
+inline void Choose(std::uint32_t character,std::uint8_t* selection){
+    Press(1);Until([&]{return pages.back()==&selector;},"selector opens");Frame(3);
+    const auto before=replays;
+    Put(selection,character,4);Put(selection+4,900+character,8);Send(ui::CharacterChosen);
+    Check(replays==before,"stock never sees the lobby's choice");
+    Until([&]{return pages.back()==&lobbyPage&&!ui::lobbyUi.Busy();},"back in the lobby");
+    Check(shared.preRun.seat.character==character&&shared.preRun.seat.look==900u+character,"choice kept");
+}
+inline void Pages(){
+    setup::enabled=setup::lobby=true;
+    static std::array<std::uint8_t,0x4162cec-0x4144614+28> memory{};
+    native::game=reinterpret_cast<std::uintptr_t>(memory.data())-0x4144614;
+    auto* selection=memory.data()+memory.size()-28;
+    shared.menuHooks=shared.ready=true;shared.local.scene=Scene::Menu;
+    root.Init(1);lobbyPage.Init(2);selector.Init(3);newRun.Init(4);settings.Init(5);
+    Name(lobbyPage,menu::Sid(menu::LobbyPageName));Name(selector,ui::CharacterPage);Name(newRun,menu::Sid("menu/page-new-run"));
+    Name(settings,menu::Sid("menu/page-new-run-difficulty"));
+    pages={&root};shared.rogue=root.bytes.data();ui::rootLife=native_address::Weak::Capture(root.Address());
+    ui::setupForeground=&Front;ui::originalMessage=&Stock;ui::pageFunction=&Selector;ui::startHostPage=&NewRun;
+    auto& s=shared.preRun;
+    // Host.
+    Check(shared.BeginHosting(),"HOST");ui::lobbyUi.Begin(shared.flow.Attempt());
+    Until([]{return ui::lobbyUi.page.Get()!=0;},"lobby opens");
+    Frame(4);Check(pushes==1&&focuses==1&&s.hostPage,"one lobby page");
+    Until([]{return shown[3];},"buttons drawn");Check(off[0]&&!off[1]&&off[2]&&!off[3],"no start and no code yet");
+    Press(0);Frame(4);Check(!runs,"START RUN refused alone");
+    // Back out of the selector, then choose.
+    Press(1);Until([]{return pages.back()==&selector;},"selector opens");Frame(3);pages.pop_back();
+    Until([]{return !ui::lobbyUi.Busy();},"selector closed with Back");Check(!s.seat.Chosen()&&!pops,"nothing chosen");
+    Send(ui::CharacterChosen);Check(!s.seat.Chosen()&&!replays,"a late choice after Back is dropped");
+    Choose(1,selection);Check(s.seat.ready&&pops==1,"the host is ready with its character");
+    // A partner arrives.
+    Check(shared.flow.OpenSetup(),"partner verified");
+    {std::lock_guard lock(shared.mutex);s.link.verified=true;s.link.theirs={0,5,false};}
+    Press(0);Frame(6);Check(!runs,"START RUN refused until the partner is ready");
+    {std::lock_guard lock(shared.mutex);s.link.theirs.ready=true;}
+    Until([]{return !off[0]&&drawn[menu::GuestState]=="READY";},"start available");
+    Press(0);Until([]{return pages.back()==&newRun;},"run settings");Frame(3);Check(runs==1&&s.seat.starting,"guest is told");
+    // Back to the lobby.
+    pages.pop_back();Until([]{return !ui::lobbyUi.Busy();},"back from the run settings");Frame();Check(!s.seat.starting&&s.Active(),"lobby kept");
+    // Back from the summary closes the settings but not the lobby.
+    Press(0);Until([]{return pages.back()==&newRun;},"run settings again");Frame(3);
+    ui::TrackSetupPage();pages.push_back(&settings);Frame(3);
+    {std::lock_guard lock(shared.mutex);Check(ui::LobbyBack(),"summary Back");}
+    Until([]{return pages.back()==&lobbyPage&&!ui::lobbyUi.Busy();},"settings closed");Check(pops==3&&s.Active()&&!replays,"both settings pages closed");
+    // The partner takes ready back while the host is in the settings.
+    Press(0);Until([]{return pages.back()==&newRun;},"third start");Frame(3);
+    {std::lock_guard lock(shared.mutex);s.link.theirs.ready=false;}
+    Until([]{return pages.back()==&lobbyPage&&!ui::lobbyUi.Busy();},"returned");
+    Until([]{return drawn[menu::Status].starts_with("Your partner is no longer ready.");},"reason shown");
+    Check(!ui::LobbySkipsSelector(),"no start from the lobby itself");
+    // The character page is answered from the lobby.
+    {std::lock_guard lock(shared.mutex);s.link.theirs.ready=true;}
+    Until([]{return !off[0];},"start available again");
+    Press(0);Until([]{return pages.back()==&newRun;},"last start");Frame(3);
+    std::memset(selection,0,28);
+    Check(ui::LobbySkipsSelector(),"character page skipped");Frame(3);
+    Check(replays==1&&s.link.ready&&s.link.character==1&&Get(selection,4)==1&&Get(selection+4,8)==901,"saved choice confirmed once");
+    // LEAVE closes everything the lobby opened.
+    {std::lock_guard lock(shared.mutex);shared.Cancel();}
+    Until([]{return pages.size()==1&&!shared.unwindSetup;},"all pages closed");
+    Check(!s.Active()&&!ui::lobbyUi.ticket&&shared.flow.State()==Stage::Solo,"left");
+    // Guest.
+    shared.Apply(shared.flow.EnterAddress(true));auto ticket=shared.flow.Attempt();
+    Check(shared.BeginJoining(ticket,*setup::Invite::Read(L"127.0.0.1:28771"),GetTickCount64()),"JOIN");
+    s.link.verified=true;shared.Apply(shared.flow.Available(ticket,true,true));
+    off={};shown={};pushes=pops=0;
+    Check(ui::OpenSelector(Scene::Menu)&&selectors==2,"lobby instead of the selector");
+    Until([]{return ui::lobbyUi.page.Get()!=0&&shown[2];},"guest lobby");
+    Check(pushes==1&&s.guestPage&&off[0]&&!off[1]&&!off[2]&&!shown[3],"guest buttons");
+    Press(0);Check(!s.seat.ready,"READY needs a character");
+    Choose(4,selection);Check(!s.seat.ready,"choosing is not ready");
+    Press(0);Check(s.seat.ready,"READY");Press(0);Check(!s.seat.ready,"taken back");Press(0);
+    Press(3);Check(s.Active(),"hidden button does nothing");
+    {std::lock_guard lock(shared.mutex);s.link.theirs={1,5,true,true};}
+    Press(0);Press(1);Frame(4);Check(s.seat.ready&&selectors==3,"held while the host starts");
+    {std::lock_guard lock(shared.mutex);shared.CommitLobby();Check(shared.flow.State()==Stage::Selecting,"not before the launch");
+     s.link.theirs.launched=true;shared.CommitLobby();}
+    Check(shared.flow.State()==Stage::WaitingHost&&s.link.ready&&s.link.character==4&&s.link.look==904,"choice committed once the host launched");
+    Frame(3);Check(ui::setupPanel==ui::Panel::None&&s.Active(),"no extra box over the lobby");
+    Press(2);Until([]{return pages.size()==1&&!shared.unwindSetup;},"guest left");Check(!s.Active()&&!ui::lobbyUi.ticket,"clean");
+    // The page never appears.
+    Check(shared.flow.State()==Stage::Solo&&shared.BeginHosting(),"HOST again");ui::lobbyUi.Begin(shared.flow.Attempt());
+    ui::LobbyOps broken{&Stack,&Free,[](void*){return false;},&Pop,&Find,&Text,&Off,&Show,&Focus};
+    ui::LobbyFrameWith(Scene::Menu,broken);
+    Check(shared.flow.State()==Stage::Failed&&shared.flow.Error()==Failure::MenuTransition,"reported when the page cannot open");
+    std::cout<<"PASS r835 lobby pages: choose, start, back, ready taken back, character page skipped, leave, guest commit\n";
+}
+inline void Run(){Document();Messages();Views();Pages();}
+}
