@@ -139,7 +139,11 @@ struct Game {
     }
     void SpawnRoot(){Spawn(stock::Canvas,Resource,Name);}
     void SpawnCursor(){Spawn(Ring,Cursor,PointerName);}
-    void Show(bool on){native::Show(native::Root,on);if(on)native::Show(Ring,true);}
+    void Show(){native::Show(native::Root,true);native::Show(Ring,true);}
+    bool Hide(){
+        native::Show(native::Root,false);
+        bool on{};return partner_hud::Visible(stock::Widget(native::Root),on)&&!on;
+    }
     void Layout(unsigned character){native::Layout(character);}
     void Mark(unsigned character,unsigned hover){
         for(unsigned i=0;i<voice_lines::Slots;++i)Tint(Numbered(".radial.textSliceCount",i),hover==i+1);

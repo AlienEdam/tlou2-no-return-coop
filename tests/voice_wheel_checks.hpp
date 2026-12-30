@@ -107,7 +107,7 @@ inline void Wire(){
     packet[5]=2;Check(!hideout::Open(packet,guest,now,[](auto,auto){return true;},q),"a clip is never taken for a footstep");
 }
 struct Screen {
-    bool available=true,key{},cancel{},playing=true,paused{},window=true,page{},other{},root{},loaded=true,shown{},fails{};
+    bool available=true,key{},cancel{},playing=true,paused{},window=true,page{},other{},root{},loaded=true,shown{},fails{},stuck{};
     unsigned scene=1,character=3,life=1,roots{},cursors{},calls{},faults{},layouts{},said{};
     wheel::Id steer{},now=1000;long dy{};wheel::Block block{};
     bool Available()const{return available;}bool Key()const{return key;}bool Cancel()const{return cancel;}
@@ -120,7 +120,8 @@ struct Screen {
     bool Loaded(){++calls;return loaded;}
     void SpawnRoot(){++calls;++roots;}
     void SpawnCursor(){++calls;++cursors;}
-    void Show(bool on){++calls;shown=on;}
+    void Show(){++calls;shown=true;}
+    bool Hide(){++calls;if(!stuck)shown=false;return !shown;}
     void Layout(unsigned){++calls;++layouts;}
     void Mark(unsigned,unsigned){++calls;}void Aim(float,float){++calls;}
     bool Visible(){++calls;return shown;}
@@ -167,8 +168,28 @@ inline void Frames(){
     {
         Play p;p.w.root=true;p.Open();p.w.fails=true;p.Step(true);
         Check(p.w.faults>=1&&!p.w.available&&!p.w.steer,"a fault turns it off");
-        p.w.fails=false;const auto calls=p.w.calls;for(unsigned i=0;i<20;++i)p.Step(true);
-        Check(!p.w.said&&p.w.calls==calls&&!p.w.steer,"nothing after a fault");
+        for(unsigned i=0;i<3;++i)p.Step(true);
+        p.w.fails=false;p.Step(true);Check(!p.w.shown,"hidden as soon as the menu answers again");
+        const auto calls=p.w.calls;for(unsigned i=0;i<20;++i)p.Step(true);
+        Check(!p.w.said&&p.w.calls==calls&&!p.w.steer,"nothing more after a fault");
+    }
+    // Closing meets a menu that cannot be found, does not obey, or faults: once, for a while, or for good.
+    for(unsigned kind=0;kind<3;++kind)for(unsigned updates:{1u,2u,4u,1000u})for(bool paused:{false,true}){
+        Play p;p.w.root=true;p.Open();Check(p.w.shown,"shown before closing");
+        const auto broken=[&](bool on){if(kind==0)p.w.root=!on;else if(kind==1)p.w.stuck=on;else p.w.fails=on;};
+        if(paused){p.w.paused=true;p.Step(true);p.Step(false);p.w.paused=false;}
+        broken(true);for(unsigned i=0;i<updates;++i)p.Step(false);Check(p.w.shown,"still there");
+        const auto calls=p.w.calls;
+        if(updates==1000){for(unsigned i=0;i<50;++i)p.Step(false);Check(p.w.calls==calls,"the tries end");continue;}
+        broken(false);p.Step(false);Check(!p.w.shown,"hidden on the next good update");
+        const auto after=p.w.calls;for(unsigned i=0;i<50;++i)p.Step(false);Check(p.w.calls==after,"and then left alone");
+        if(kind==2)continue;
+        p.w.now+=1000;p.Open();Check(p.w.shown&&p.w.cursors==1,"opens again with the same menu");p.Step(false);Check(!p.w.shown,"and closes");
+    }
+    {
+        // Opened again while an old one still waits to be hidden.
+        Play p;p.w.root=true;p.Open();p.w.stuck=true;p.Step(false);p.w.now+=1000;p.Open();p.w.stuck=false;
+        Check(p.w.shown,"open");p.Step(false);Check(!p.w.shown,"closed");
     }
     {
         // The drawing fails, hiding still works.
