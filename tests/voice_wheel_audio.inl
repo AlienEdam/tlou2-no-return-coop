@@ -14,7 +14,7 @@ int WheelLines(){
     for(auto* actor:{&mine,&remote}){actor->Put(0,actorTable.at);actor->Put(0x48,ping_voice::Sid("player"));}
     const auto owner=[&](Fake& who,Id speaker){component.Put(0x50,who.who.entry);component.Put(0x58,who.who.generation);component.Put(0x660,speaker);};
     const auto reset=[&](bool host){
-        ClearBodyEvents();window={};heardLines.clear();lastSerial=0;
+        ClearBodyEvents();session.hub={};window={};heardLines.clear();lastSerial=0;
         session.link={111,333,1,1,now,true,true,true};session.link.host=host;session.mine=mine.who;session.peer=remote.who;
         session.version=1;session.boundAt=now-10;session.bodyAt=now;
     };
@@ -38,6 +38,29 @@ int WheelLines(){
         NEED(heardLines.size()==1&&heardLines[0].event==line.event&&heardLines[0].take==line.take&&heardLines[0].mode==2);
         NEED(!incoming[0].version&&!queued());
     }
+    // The same in the hideout, through its own check of the scene and both bodies.
+    const auto hideoutRoom=[&](bool host){
+        reset(host);auto& h=session.hub;h.context.link=session.link;h.context.scene=native_join::Scene::Hub;
+        h.context.place={0x39ac2,0x125bb,0};h.context.rules=172;h.context.localLook=host?8:9;h.context.remoteLook=host?9:8;
+        h.context.peerIncarnation=host?22:21;h.incarnation=host?21:22;h.bodies={mine.who,remote.who};h.bodyAt=now;
+    };
+    const auto clock=[&](Id t){session.link.at=session.bodyAt=session.hub.context.link.at=session.hub.bodyAt=presentationNow=t;};
+    for(bool host:{true,false})for(const auto& line:voice_lines::Lines){
+        hideoutRoom(host);owner(mine,voice_lines::Speakers[line.character]);NEED(!session.Ready(now)&&session.AudioReady(now));
+        NEED(SpeakLine(mine.at,line,now)==S::Submitted&&heardLines.size()==1&&queued()==1);
+        std::vector<std::vector<std::uint8_t>> packets;
+        for(Id t:{now,now+60,now+120}){
+            clock(t);Send(t,[](Span){return Mac{};},[&](Span b){if(b[3]=='1')packets.emplace_back(b.begin(),b.end());return true;});
+        }
+        NEED(packets.size()==3);
+        hideoutRoom(!host);owner(remote,voice_lines::Speakers[line.character]);
+        for(Id step=0;step<3;++step){
+            const Id t=now+60*step+20;clock(t);NEED(Receive(packets[step],t,[](Span,Span){return true;}));
+            clock(t+30);const auto room=session.hub;PresentHideout(&target,t+30,room);
+        }
+        NEED(heardLines.size()==1&&heardLines[0].event==line.event&&heardLines[0].take==line.take&&!HideoutPending());
+    }
+    presentationNow=now;
     const auto& joel=*voice_lines::First(3,0);const auto& ellie=*voice_lines::First(0,0);
     reset(true);owner(mine,voice_lines::Speakers[4]);NEED(SpeakLine(mine.at,joel,now)==S::Character&&heardLines.empty()&&!queued());
     owner(mine,voice_lines::Speakers[3]);depth=96;NEED(SpeakLine(mine.at,joel,now)==S::Queue&&heardLines.empty()&&!queued());depth=0;
@@ -66,7 +89,7 @@ int WheelLines(){
     reset(true);owner(remote,voice_lines::Speakers[4]);NEED(In({Kind::Line,voice_lines::Mode,joel.event,joel.take},now,now,9));
     for(Id at=now+47;at<now+700;at+=47){session.bodyAt=at;session.link.at=at;Present(&target,at,&EnemyTest);}
     NEED(heardLines.empty()&&!incoming[0].version);
-    std::puts("PASS r836 every wheel line said once here and once by the partner's character, on both seats, with refusals");
+    std::puts("PASS r836 every wheel line said once here and once by the partner's character, in the hideout and in encounters, on both seats, with refusals");
     return 0;
 }
 #undef NEED

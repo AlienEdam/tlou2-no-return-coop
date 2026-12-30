@@ -106,8 +106,88 @@ inline void Wire(){
     Check(hideout::Open(packet,guest,now,verify,q)&&q.event.kind==wire::Kind::Line&&q.event.joint==p.event.joint,"hideout message");
     packet[5]=2;Check(!hideout::Open(packet,guest,now,[](auto,auto){return true;},q),"a clip is never taken for a footstep");
 }
+struct Screen {
+    bool available=true,key{},cancel{},playing=true,paused{},window=true,page{},other{},root{},loaded=true,shown{},fails{};
+    unsigned scene=1,character=3,life=1,roots{},cursors{},calls{},faults{},layouts{},said{};
+    wheel::Id steer{},now=1000;long dy{};wheel::Block block{};
+    bool Available()const{return available;}bool Key()const{return key;}bool Cancel()const{return cancel;}
+    unsigned Scene()const{return scene;}bool Playing()const{return playing;}bool Paused()const{return paused;}
+    bool Window()const{return window;}bool PageOpen()const{return page;}bool OtherWheel()const{return other;}
+    unsigned Character()const{return character;}
+    void Mouse(bool,long& x,long& y){x=0;y=std::exchange(dy,0);}
+    void Steer(wheel::Id until){steer=until;}
+    wheel::Id Root(){++calls;if(fails)RaiseException(0xe0000001,0,0,nullptr);return root?life:0;}
+    bool Loaded(){++calls;return loaded;}
+    void SpawnRoot(){++calls;++roots;}
+    void SpawnCursor(){++calls;++cursors;}
+    void Show(bool on){++calls;shown=on;}
+    void Layout(unsigned){++calls;++layouts;}
+    void Mark(unsigned,unsigned){++calls;}void Aim(float,float){++calls;}
+    bool Visible(){++calls;return shown;}
+    void Fault(){++faults;available=false;}
+    void Opened(){}void Refused(wheel::Block why){block=why;}
+    bool Speak(const lines::Line& l,unsigned slot,wheel::Id){Check(l.character==character&&l.slot+1u==slot,"the chosen line");++said;return true;}
+};
+struct Play {
+    Screen w;wheel::Frame<Screen> frame;bool held{};
+    void Step(bool key,wheel::Id ms=16){w.key=key;frame.Step(w,w.now+=ms,held);}
+    void Open(){Step(false);for(unsigned i=0;i<18;++i)Step(true);w.dy=-40;Step(true);Step(true);}
+};
+inline void Frames(){
+    {
+        Play p;p.Open();Check(p.w.roots==1&&!p.w.shown,"one request while the menu loads");
+        p.w.root=true;p.Step(true);Check(p.w.shown&&p.w.steer==p.w.now+100&&p.w.cursors==1&&p.w.layouts==1,"shown once it is there");
+        p.Step(true);p.Step(false);Check(p.w.said==1&&!p.w.shown&&!p.w.steer,"spoken and gone");
+        for(unsigned i=0;i<10;++i){p.w.now+=1000;p.Open();Check(p.w.shown,"open again");p.Step(false);}
+        Check(p.w.roots==1&&p.w.cursors==1&&p.w.said==11,"the menu and its cursor are used again");
+        p.w.life=2;p.w.now+=1000;p.Open();p.Step(false);Check(p.w.cursors==2,"a new menu gets its own cursor");
+    }
+    {
+        Play p;p.Open();p.Step(false);Check(!p.w.shown&&p.w.roots==1,"let go before it loaded");
+        p.w.root=p.w.shown=true;p.Step(false);Check(!p.w.shown,"a late menu is hidden");
+        const auto calls=p.w.calls;for(unsigned i=0;i<50;++i)p.Step(false);Check(p.w.calls==calls,"no game call while the key is up");
+    }
+    const auto interrupted=[&](auto change,auto back,bool touches,wheel::Block why,const char* what){
+        Play p;p.w.root=true;p.Open();Check(p.w.shown,"shown before");
+        const auto calls=p.w.calls;change(p);p.Step(true);
+        Check(!p.w.steer&&p.w.block==why&&(touches?!p.w.shown:p.w.calls==calls),what);
+        p.Step(false);Check(!p.w.said&&(touches||p.w.calls==calls),what);
+        back(p);p.Step(false);Check(!p.w.shown&&!p.w.said,"hidden after it");
+        change(p);p.Open();Check(!p.w.shown&&!p.w.steer,"cannot open");
+    };
+    interrupted([](Play& p){p.w.paused=true;},[](Play& p){p.w.paused=false;},false,wheel::Block::Paused,"pause");
+    interrupted([](Play& p){p.w.playing=false;},[](Play& p){p.w.playing=true;},false,wheel::Block::Scene,"load or menu");
+    interrupted([](Play& p){p.held=true;},[](Play& p){p.held=false;},false,wheel::Block::Held,"held script");
+    interrupted([](Play& p){p.w.page=true;},[](Play& p){p.w.page=false;},true,wheel::Block::Page,"results, box or text field");
+    interrupted([](Play& p){p.w.window=false;},[](Play& p){p.w.window=true;},true,wheel::Block::Window,"another window");
+    interrupted([](Play& p){p.w.other=true;},[](Play& p){p.w.other=false;},true,wheel::Block::OtherWheel,"the separate wheel");
+    {
+        Play p;p.w.root=true;p.Open();p.w.scene=2;p.Step(false);Check(!p.w.said&&!p.w.shown,"another place ends the choice");
+    }
+    {
+        Play p;p.w.root=true;p.Open();p.w.fails=true;p.Step(true);
+        Check(p.w.faults>=1&&!p.w.available&&!p.w.steer,"a fault turns it off");
+        p.w.fails=false;const auto calls=p.w.calls;for(unsigned i=0;i<20;++i)p.Step(true);
+        Check(!p.w.said&&p.w.calls==calls&&!p.w.steer,"nothing after a fault");
+    }
+    {
+        // The drawing fails, hiding still works.
+        Play p;p.w.root=true;p.Open();p.w.available=false;p.Step(true);Check(!p.w.shown&&!p.w.steer,"hidden when it turns off");
+    }
+}
+inline void Optional(){
+    namespace pm=standalone::pin_match;
+    static unsigned failures;failures=0;
+    const auto before=pm::startup;
+    pm::startup=[](std::uintptr_t,pm::Pin){++failures;return false;};
+    Check(!wheel::native::Prepare(1)&&!wheel::native::available&&!failures,"a changed menu function only turns off the wheel");
+    Check(!gi::Prepare(1,false,true)&&!failures,"so does a changed input function");
+    Check(!gi::Prepare(1,true,true)&&failures==1,"a recorder still reports it");
+    pm::startup=before;
+}
 inline void Run(){
-    Table();Choice();Mouse();Wire();
-    std::cout<<"PASS r836 voice wheel: 12 characters with eight lines, hold and release, mouse kept from the camera, both message forms\n";
+    Table();Choice();Mouse();Frames();Optional();Wire();
+    std::cout<<"PASS r836 voice wheel: 12 characters with eight lines, hold and release, mouse kept from the camera, both message forms\n"
+        "PASS r837 voice wheel closes for pauses, loads, open pages and faults, uses its menu again and never stops the co-op start\n";
 }
 }

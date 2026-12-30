@@ -844,5 +844,6 @@ PASS r835 lobby messages, taken back ready, start and return, JoinFlow 2 and 3 k
 PASS r835 lobby buttons, names and ready states for both players
 PASS r835 lobby pages: choose, start, back, ready taken back, character page skipped, leave, guest commit
 PASS r836 voice wheel: 12 characters with eight lines, hold and release, mouse kept from the camera, both message forms
-PASS r836 every wheel line said once here and once by the partner's character, on both seats, with refusals
+PASS r836 every wheel line said once here and once by the partner's character, in the hideout and in encounters, on both seats, with refusals
 PASS r836 voice wheel widget functions match the game and reject altered code
+PASS r837 voice wheel closes for pauses, loads, open pages and faults, uses its menu again and never stops the co-op start

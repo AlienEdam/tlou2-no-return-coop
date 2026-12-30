@@ -1,5 +1,5 @@
 #pragma once
-#include "voice_wheel.hpp"
+#include "voice_wheel_frame.hpp"
 #include "audio.hpp"
 #include "enemy_ping_voice.hpp"
 #include "enemy_ping_stock.hpp"
@@ -29,7 +29,7 @@ constexpr Id Numbered(std::string_view name,unsigned i){
 }
 inline std::atomic<bool> available{};
 inline std::atomic<Id> opened{},spoken{},refused{},faults{};
-inline std::atomic<unsigned> lastSlot{},lastResult{};
+inline std::atomic<unsigned> lastSlot{},lastResult{},lastBlock{};
 inline int key='O';
 
 inline bool Verify(Ptr base){
@@ -38,6 +38,7 @@ inline bool Verify(Ptr base){
     return true;
 }
 inline bool Prepare(Ptr base){
+    const pin_match::Optional only; // A changed function turns off the wheel, not the co-op.
     available=key>0&&key<256&&Verify(base);return available;
 }
 // The separate Emote Wheel can hold the same menu. Its lines are shared by the sound
@@ -100,79 +101,80 @@ inline void Layout(unsigned character){
     }
     Show(Middle,true);
 }
-struct Page {bool requested{},laid{},shown{};unsigned hover{~0u};};
-// True while the ring is really on the screen.
-inline bool Draw(Page& page,unsigned character,const Output& out){
-    __try{
-        if(!stock::Widget(Root)){
-            page.laid=false;
-            if(page.requested||!Spawn(stock::Canvas,Resource,Name))return false;
-            page.requested=true;
-        }
-        for(const auto child:{Numbered(".radial.quarterSlice",0),Numbered(".radial.slice",7),Numbered(".radial.textSliceCount",7),Middle})
-            if(!stock::Widget(child))return false; // The menu can take a few frames to load.
-        page.shown=true;Show(Root,true);Show(Ring,true);
-        if(!page.laid){Layout(character);page.laid=true;page.hover=~0u;Spawn(Ring,Cursor,PointerName);}
-        if(page.hover!=out.hover){
-            page.hover=out.hover;
-            for(unsigned i=0;i<voice_lines::Slots;++i)Tint(Numbered(".radial.textSliceCount",i),out.hover==i+1);
-            native_join::native_address::SetText(stock::Widget(Middle),out.hover?voice_lines::Label(character,out.hover-1):"Voice lines");
-        }
-        // The cursor picture hangs from another anchor, so it copies the screen position.
-        const auto aim=stock::Widget(Aim),cursor=stock::Widget(PointerImage);
-        if(aim&&cursor){
-            Transform(Aim,retail::voice_wheel::PivotAs,out.x*4.48f,out.y*4.48f);
-            Show(Pointer,true);Show(PointerImage,true);
-            alignas(16) float screen[4]{};
-            reinterpret_cast<void*(__fastcall*)(Ptr,float*)>(mem::game+retail::voice_wheel::ReadPivotSs)(aim+0x188,screen);
-            reinterpret_cast<void(__fastcall*)(Ptr,const float*)>(mem::game+retail::voice_wheel::PivotSs)(cursor+0x188,screen);
-        }
-        bool visible{};
-        return partner_hud::Visible(stock::Widget(Ring),visible)&&visible;
-    }__except(EXCEPTION_EXECUTE_HANDLER){++faults;available=false;return false;}
-}
-inline void Hide(Page& page){
-    if(page.shown){__try{Show(Root,false);}__except(EXCEPTION_EXECUTE_HANDLER){++faults;available=false;}}
-    page={};
-}
 inline bool Down(int vk){return (GetAsyncKeyState(vk)&0x8000)!=0;}
 inline unsigned Character(){
     unsigned id{};
     return mem::Player(0)&&mem::Read(mem::game+0x4162d0c,id)&&id<voice_lines::Characters?id:voice_lines::Characters;
 }
-inline void Tick(void* vm,Id now,bool held){
-    static Control control;static Page page;static bool visible{};static Id last{};static POINT cursor{};
-    if(!vm||!available)return;
-    const auto scene=native_join::shared.local.scene;
-    Input in;in.now=now;in.key=Down(key)&&!Down(VK_CONTROL)&&!Down(VK_MENU);
-    if(!in.key&&!control.Open()){control.Step(in);if(page.shown)Hide(page);game_input::steeringUntil=0;return;}
-    in.usable=!held&&!mem::Paused()&&native_join::native_address::GameWindow()&&
-        (scene==native_join::Scene::Hub||scene==native_join::Scene::Encounter)&&!OtherWheel();
-    in.cancel=Down(VK_ESCAPE);in.character=Character();in.visible=visible;
-    const bool wasOpen=control.Open();
-    const auto moved=game_input::Take(game_input::wheel);
-    POINT at{};GetCursorPos(&at);
-    // The game reads the mouse itself. The screen cursor is the fallback.
-    in.dx=moved.moves?moved.x:wasOpen?at.x-cursor.x:0;in.dy=moved.moves?moved.y:wasOpen?at.y-cursor.y:0;cursor=at;
-    const auto out=control.Step(in);
-    if(out.open){
-        if(!wasOpen)++opened;
-        game_input::steeringUntil=now+100; // Keeps the camera still, and lets go by itself.
-        visible=Draw(page,in.character,out);return;
+struct Game {
+    POINT cursor{};
+    bool Available()const{return available;}
+    bool Key()const{return Down(key)&&!Down(VK_CONTROL)&&!Down(VK_MENU);}
+    bool Cancel()const{return Down(VK_ESCAPE);}
+    unsigned Scene()const{return static_cast<unsigned>(native_join::shared.local.scene);}
+    bool Playing()const{
+        const auto s=native_join::shared.local.scene;
+        return s==native_join::Scene::Hub||s==native_join::Scene::Encounter;
     }
-    game_input::steeringUntil=0;visible=false;Hide(page);
-    if(!out.speak)return;
-    const auto* line=voice_lines::Choose(in.character,out.speak-1,static_cast<unsigned>(now*2654435761u>>7),last);
-    if(!line)return;
-    const auto result=r15_audio::SpeakLine(mem::Player(0),*line,now);
-    lastSlot=out.speak;lastResult=static_cast<unsigned>(result);
-    if(result==ping_voice::Submission::Submitted){last=line->take;++spoken;}else ++refused;
+    bool Paused()const{return mem::Paused();}
+    bool Window()const{return native_join::native_address::GameWindow()!=nullptr;}
+    // Results, boards, boxes and text fields own the focus. Plain play has none.
+    bool PageOpen()const{Ptr focus{};return !mem::TryFocusedWidget(focus)||focus;}
+    bool OtherWheel()const{return native::OtherWheel();}
+    unsigned Character()const{return native::Character();}
+    // The game reads the mouse itself. The screen cursor is the fallback.
+    void Mouse(bool open,long& x,long& y){
+        const auto moved=game_input::Take(game_input::wheel);
+        POINT at{};GetCursorPos(&at);
+        if(moved.moves){x=moved.x;y=moved.y;}else if(open){x=at.x-cursor.x;y=at.y-cursor.y;}
+        cursor=at;
+    }
+    void Steer(Id until){game_input::steeringUntil=until;}
+    // Names one life of the menu, so a new level asks for its own cursor once.
+    Id Root()const{const auto life=stock::Weak(stock::Widget(native::Root));return life.slot?life.slot^(Id(life.generation)<<40):0;}
+    bool Loaded()const{
+        for(const auto child:{Numbered(".radial.quarterSlice",0),Numbered(".radial.slice",7),Numbered(".radial.textSliceCount",7),Middle})
+            if(!stock::Widget(child))return false;
+        return true;
+    }
+    void SpawnRoot(){Spawn(stock::Canvas,Resource,Name);}
+    void SpawnCursor(){Spawn(Ring,Cursor,PointerName);}
+    void Show(bool on){native::Show(native::Root,on);if(on)native::Show(Ring,true);}
+    void Layout(unsigned character){native::Layout(character);}
+    void Mark(unsigned character,unsigned hover){
+        for(unsigned i=0;i<voice_lines::Slots;++i)Tint(Numbered(".radial.textSliceCount",i),hover==i+1);
+        native_join::native_address::SetText(stock::Widget(Middle),hover?voice_lines::Label(character,hover-1):"Voice lines");
+    }
+    void Aim(float x,float y){
+        // The cursor picture hangs from another anchor, so it copies the screen position.
+        const auto aim=stock::Widget(native::Aim),picture=stock::Widget(PointerImage);
+        if(!aim||!picture)return;
+        Transform(native::Aim,retail::voice_wheel::PivotAs,x*4.48f,y*4.48f);
+        native::Show(Pointer,true);native::Show(PointerImage,true);
+        alignas(16) float screen[4]{};
+        reinterpret_cast<void*(__fastcall*)(Ptr,float*)>(mem::game+retail::voice_wheel::ReadPivotSs)(aim+0x188,screen);
+        reinterpret_cast<void(__fastcall*)(Ptr,const float*)>(mem::game+retail::voice_wheel::PivotSs)(picture+0x188,screen);
+    }
+    bool Visible()const{bool on{};return partner_hud::Visible(stock::Widget(Ring),on)&&on;}
+    void Fault(){++faults;available=false;}
+    void Opened(){++opened;}
+    void Refused(Block why){lastBlock=static_cast<unsigned>(why);}
+    bool Speak(const voice_lines::Line& line,unsigned slot,Id now){
+        const auto result=r15_audio::SpeakLine(mem::Player(0),line,now);
+        lastSlot=slot;lastResult=static_cast<unsigned>(result);
+        const bool said=result==ping_voice::Submission::Submitted;
+        ++(said?spoken:refused);return said;
+    }
+};
+inline void Tick(void* vm,Id now,bool held){
+    static Game game;static Frame<Game> frame;
+    if(vm)frame.Step(game,now,held);
 }
 inline std::string Status(){
     const auto result=lastResult.load();
     return "{\"available\":"+std::string(available?"true":"false")+",\"opened\":"+std::to_string(opened.load())+
         ",\"spoken\":"+std::to_string(spoken.load())+",\"refused\":"+std::to_string(refused.load())+
-        ",\"faults\":"+std::to_string(faults.load())+",\"lastSlot\":"+std::to_string(lastSlot.load())+
+        ",\"faults\":"+std::to_string(faults.load())+",\"lastBlock\":\""+BlockNames[lastBlock.load()]+"\",\"lastSlot\":"+std::to_string(lastSlot.load())+
         ",\"lastResult\":\""+std::string(lastSlot.load()?ping_voice::SubmissionNames[result]:"none")+"\"}";
 }
 }

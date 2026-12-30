@@ -1656,9 +1656,9 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
     if(!r24_enemy_events::Prepare(base))return start_report::Refused(__LINE__);
     if(!r25_defender_snapshot::Prepare(base))return start_report::Refused(__LINE__);
     if(!r25_partner_probe::Prepare(base))return start_report::Refused(__LINE__);
-    // Without the mouse hook the wheel still works, but the camera moves along with it.
     const bool recordInput=camera_history::enabled||downed_watch::journal.enabled;
     const bool inputReady=game_input::Prepare(base,recordInput,voice_wheel::native::Prepare(base));
+    if(!inputReady)voice_wheel::native::available=false; // The mouse would turn the camera too.
     if(!r26_melee_camera::Prepare(base)||!camera_history::Prepare(base)||(recordInput&&!inputReady)||
        (trace_options::wave&&!run_gear::Prepare(base)))return start_report::Refused(__LINE__);
     if(!r22_enemy_candidates::Prepare(base,withPractice))return start_report::Refused(__LINE__);

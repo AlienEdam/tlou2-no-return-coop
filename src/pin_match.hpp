@@ -23,6 +23,16 @@ inline bool Strict(std::uintptr_t address, std::size_t size, std::uint64_t expec
     __try { return Hash({reinterpret_cast<const std::uint8_t*>(address), size}) == expected; }
     __except (1) { return false; }
 }
+// For a feature that may simply stay off: a changed function is not recorded as a failed start.
+struct Optional {
+    Matcher before = startup;
+    Optional() {
+        startup = [](std::uintptr_t base, Pin pin) {return base && pin.size && Strict(base+pin.rva, pin.size, pin.expected);};
+    }
+    ~Optional() { startup = before; }
+    Optional(const Optional&) = delete;
+    Optional& operator=(const Optional&) = delete;
+};
 inline bool Matches(std::uintptr_t base, Pin pin) {
     if (startup) return startup(base, pin);
     if (base && pin.size && pin.rva <= UINTPTR_MAX-base && pin.size-1 <= UINTPTR_MAX-base-pin.rva &&

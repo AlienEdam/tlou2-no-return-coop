@@ -695,7 +695,8 @@ VoiceResult ArmVoice(unsigned slot,Id token,Body who,Ptr component,Id cue,bool r
     if(!guard||!token||slot>=incoming.size())return VoiceResult::Waiting;
     auto& q=incoming[slot];
     if(q.token!=token||q.version!=session.version||q.voiceTicket||who==session.mine||
-       !session.Ready(q.last)||!Recent(q.born,q.last,wire::Life))return VoiceResult::Waiting;
+       !(q.e.kind==Kind::Line?session.AudioReady(q.last):session.Ready(q.last))|| // Lines are also said in the hideout.
+       !Recent(q.born,q.last,wire::Life))return VoiceResult::Waiting;
     if(q.voiceStarted)return VoiceResult::Covered;
     q.resolvedVoice={who,component,cue};
     const auto* line=q.e.kind==Kind::Effort?nr_feedback::VoiceCue(q.e.cue):nullptr;

@@ -3,6 +3,7 @@
 #include "retail_pins.hpp"
 #include "third_party/minhook/include/MinHook.h"
 #include <atomic>
+#include <optional>
 
 // Counts the keyboard and mouse packets the game itself receives. They arrive on
 // the game's own input thread, so listening on the window's thread saw none.
@@ -61,6 +62,8 @@ inline void __fastcall Hook(void* self,HWND window,unsigned message,WPARAM w,LPA
 // Without the recorders and the voice wheel there is no hook at all.
 inline bool Prepare(Ptr base,bool record,bool steer=false){
     if(!record&&!steer)return true;
+    std::optional<pin_match::Optional> wheelOnly;
+    if(!record)wheelOnly.emplace();
     for(const auto& pin:retail::game_input::Pins)if(!pin_match::Matches(base,pin))return false;
     if(MH_CreateCallHook(reinterpret_cast<void*>(base+PacketCall),reinterpret_cast<void*>(base+Packet),
                          reinterpret_cast<void*>(&Hook))!=MH_OK)return false;
