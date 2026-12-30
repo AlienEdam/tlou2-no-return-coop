@@ -148,6 +148,7 @@ int VoiceSchedules(const Event& e,Id now){
     return 0;
 }
 #include "combat_audio_schedules.inl"
+#include "voice_wheel_audio.inl"
 int Presentation(){
     const auto now=GetTickCount64();
     base=0x140000000;active=true;voice=&VoiceTest;
@@ -313,4 +314,5 @@ int Run(bool on,const char* file){
 }
 int main(int argc,char** argv){
     if(argc==2&&std::string_view(argv[1])=="presentation")return standalone::r15_audio::test::Presentation();
+    if(argc==2&&std::string_view(argv[1])=="wheel")return standalone::r15_audio::test::WheelLines();
     return argc==3?standalone::r15_audio::test::Run(argv[1][0]=='1',argv[2]):1;}

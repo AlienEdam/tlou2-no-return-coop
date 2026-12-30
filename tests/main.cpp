@@ -1411,6 +1411,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "host_reply.hpp"
 #include "setup_menu.hpp"
 #include "lobby_menu.hpp"
+#include "voice_wheel_checks.hpp"
 #include "setup_replay.hpp"
 #include "setup_return.hpp"
 #include "combat_decisions.hpp"
@@ -1645,6 +1646,7 @@ int main(int argc,char** argv){
             Endpoint(std::string_view(argv[2])=="guest",argc==5?Hub::Theater:Hub::Aquarium,static_cast<unsigned>(std::stoul(argv[3])),2,"haymaker",true,true,true);
             return 0;
         }
+        if(argc==2&&std::string_view(argv[1])=="voice-wheel"){voice_wheel_tests::Run();return 0;}
         if((argc==4||argc==5)&&std::string_view(argv[1])=="host-together-loop"){
             Endpoint(std::string_view(argv[2])=="guest",argc==5?Hub::Theater:Hub::Aquarium,static_cast<unsigned>(std::stoul(argv[3])),2,"haymaker",true,true,true);
             return 0;

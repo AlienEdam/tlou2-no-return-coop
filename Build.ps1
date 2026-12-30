@@ -345,6 +345,16 @@ try {
         & "$out\$adapter.exe"
         if($LASTEXITCODE){throw "Checks failed for $adapter"}
     }
+    # The real sound code with a forced memory probe, for the voice wheel's lines.
+    WaitForCompiler 'combat-audio'
+    & $cl @common /std:c++20 /EHsc /bigobj /Gy /Gw /W4 /WX /utf-8 /permissive- /DNR_LIMB_READ_TEST "/FI$src\freeze_telemetry.hpp" "/FI$root\tests\limb_read_probe.hpp" "/Fo$out\combat-audio.obj" "$root\tests\combat_audio.cpp"
+    if($LASTEXITCODE){throw 'Compile failed for combat-audio'}
+    & $link /nologo /INCREMENTAL:NO /OPT:REF "/OUT:$out\combat-audio.exe" "$out\combat-audio.obj" "$out\cloud-spawn.obj" "$out\mark-voice.obj" "$out\hook.obj" "$out\buffer.obj" "$out\trampoline.obj" "$out\hde64.obj" @libs
+    if($LASTEXITCODE){throw 'Link failed for combat-audio'}
+    & "$out\combat-audio.exe" wheel
+    if($LASTEXITCODE){throw 'Voice wheel sound checks failed'}
+    & "$out\standalone-tests.exe" voice-wheel
+    if($LASTEXITCODE){throw 'Voice wheel checks failed'}
     & "$out\standalone-tests.exe" infected-matcher
     if($LASTEXITCODE){throw 'Infected matcher fixture failed'}
     & "$out\standalone-tests.exe" r347-controls

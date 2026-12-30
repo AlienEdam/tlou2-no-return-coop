@@ -1,0 +1,113 @@
+#pragma once
+#include "../src/voice_wheel_native.hpp"
+#include "../src/audio_hideout.hpp"
+#include <set>
+
+namespace voice_wheel_tests {
+using Id=std::uint64_t;
+namespace lines=standalone::voice_lines;
+namespace wheel=standalone::voice_wheel;
+namespace gi=standalone::game_input;
+namespace wire=standalone::r15_audio::wire;
+namespace hideout=standalone::r15_audio::hideout;
+
+inline void Table(){
+    std::set<std::pair<Id,Id>> seen;std::set<Id> takes;
+    for(const auto& l:lines::Lines){
+        Check(l.character<lines::Characters&&l.slot<lines::Slots&&l.event&&seen.insert({l.event,l.take}).second,"every line once");
+        Check(takes.insert(l.take).second,"a clip has one event");
+        Check(std::string_view(l.label)==lines::Label(l.character,l.slot),"one label for a slot");
+        Check(std::string_view(l.label).size()<10,"label fits its place");
+    }
+    for(unsigned c=0;c<lines::Characters;++c)for(unsigned s=0;s<lines::Slots;++s){
+        const auto* a=lines::Choose(c,s,0,0);Check(a&&a->character==c&&a->slot==s,"every character has all eight");
+        unsigned count{};for(const auto& l:lines::Lines)count+=l.character==c&&l.slot==s;
+        for(unsigned r=0;r<12;++r)Check((lines::Choose(c,s,r,a->take)==a)==(count==1),"no clip twice in a row");
+    }
+    const auto extra=lines::Sid("ell-gam-joe-school-fight-corridor-sp-002");
+    Check(!lines::Find(0x3d0b059d647f11d3ULL,extra)&&lines::Spoken(0x3d0b059d647f11d3ULL,extra)==lines::First(0,3),"extra archive clip becomes a stock one");
+    Check(lines::Spoken(0x3d0b059d647f11d3ULL,lines::Sid("joe-gen-check-in-plyr-wounded-wh-002"))->character==3,"the same event for Joel stays Joel's");
+    // Marks and wheel lines share the grants that let Ellie speak.
+    for(const auto& l:lines::Lines)if(!l.character)
+        Check(!standalone::ping_voice::EventFor(standalone::ping_voice::Voices.front(),l.take),"no clip is both a mark and a wheel line");
+}
+struct Drive {
+    wheel::Control control;wheel::Input in{};
+    Drive(){in.usable=true;in.visible=true;in.character=3;in.now=1000;}
+    wheel::Output Step(bool key,long dx=0,long dy=0,Id ms=16){in.now+=ms;in.key=key;in.dx=dx;in.dy=dy;return control.Step(in);}
+    void Open(){Step(false);for(unsigned i=0;i<16;++i)Step(true);Check(control.Open(),"wheel open");}
+};
+inline void Choice(){
+    Drive d;d.Step(false);
+    for(unsigned i=0;i<14;++i)Check(!d.Step(true).open,"a tap opens nothing");
+    Check(!d.Step(false).speak,"a tap says nothing");
+    d.Open();Check(!d.Step(false).speak,"middle says nothing");
+    // Up, then clockwise: the same directions as the labels.
+    constexpr std::array<std::pair<long,long>,8> way{{{0,-40},{30,-30},{40,0},{30,30},{0,40},{-30,30},{-40,0},{-30,-30}}};
+    for(unsigned i=0;i<8;++i){
+        d.in.now+=1000;d.Step(false);d.Open();const auto o=d.Step(true,way[i].first,way[i].second);
+        const auto at=wheel::LabelAt(i,"");
+        Check(o.open&&o.hover==i+1&&(at.x>10)==(way[i].first>0)&&(at.y<-10)==(way[i].second<0),"mouse and label point the same way");
+        const auto out=d.Step(false);Check(out.speak==i+1&&!out.open&&!d.Step(false).speak,"released once");
+    }
+    d.Open();d.Step(true,0,-40);Check(!d.Step(false).speak,"no second line within the gap");
+    d.in.now+=1000;d.Step(false);
+    d.Open();d.Step(true,4000,0);auto o=d.Step(true,-150,0);Check(o.hover==7&&o.x==-50,"the pointer stays on the wheel");d.Step(false);
+    const auto ends=[&](auto change,const char* what){
+        d=Drive{};d.Open();d.Step(true,0,-40);const auto keep=d.in;change();
+        const auto out=d.Step(true);Check(!out.open&&!out.speak,what);
+        d.in.usable=keep.usable;d.in.cancel=false;d.in.character=keep.character;
+        for(unsigned i=0;i<30;++i)Check(!d.Step(true).open,"a held key does not open it again");
+        Check(!d.Step(false).speak,what);d.Open();
+    };
+    ends([&]{d.in.usable=false;},"menu, pause or other window");ends([&]{d.in.cancel=true;},"Escape");
+    ends([&]{d.in.character=4;},"another character");ends([&]{d.in.now+=400;},"a pause without frames");
+    ends([&]{d.in.character=12;},"no player");
+    d=Drive{};d.in.visible=false;d.Open();d.Step(true,0,-40);Check(!d.Step(false).speak,"nothing is said while the wheel cannot be seen");
+}
+inline void Mouse(){
+    RAWINPUT m{};m.header.dwType=RIM_TYPEMOUSE;m.data.mouse.lLastX=9;m.data.mouse.lLastY=-4;
+    gi::Take(gi::wheel);gi::steeringUntil=0;
+    Check(!gi::Steer(m,1000)&&!gi::Take(gi::wheel).moves,"the camera keeps the mouse");
+    gi::steeringUntil=1100;Check(gi::Steer(m,1000)&&gi::Steer(m,1099),"the open wheel takes it");
+    const auto t=gi::Take(gi::wheel);Check(t.x==18&&t.y==-8&&t.moves==2,"whole movement");
+    Check(!gi::Steer(m,1100),"the camera gets it back by itself");
+    m.data.mouse.usButtonFlags=RI_MOUSE_LEFT_BUTTON_UP;Check(!gi::Steer(m,1000),"a button always reaches the game");
+    m.data.mouse.usButtonFlags=0;m.data.mouse.usFlags=MOUSE_MOVE_ABSOLUTE;Check(!gi::Steer(m,1000),"a screen position is not a movement");
+    m.header.dwType=RIM_TYPEKEYBOARD;Check(!gi::Steer(m,1000),"keys always reach the game");
+    gi::steeringUntil=0;
+}
+inline void Wire(){
+    const auto now=GetTickCount64();
+    wire::Packet p{};p.link={41,94,5,6,now,true,true,true};p.serial=8;p.age=12;
+    for(const auto& l:lines::Lines){
+        p.event={wire::Kind::Line,lines::Mode,l.event,l.take};
+        wire::Packet q{};
+        Check(wire::Decode(wire::Encode(p),q)&&q.event.kind==wire::Kind::Line&&q.event.cue==l.event&&q.event.joint==l.take,"encounter message");
+    }
+    const auto refused=[&](auto change,const char* what){
+        auto bad=p;change(bad.event);wire::Packet q{};Check(!wire::Decode(wire::Encode(bad),q)&&!hideout::Valid(bad.event),what);
+    };
+    refused([](auto& e){++e.joint;},"unknown clip");refused([](auto& e){++e.cue;},"clip of another event");
+    refused([](auto& e){e.mode=2;},"another mode");refused([](auto& e){e.spawner=3;},"no enemy");
+    refused([](auto& e){e.point[0]=1;},"no place");refused([](auto& e){e.kind=wire::Kind::Effort;},"not an effort");
+    standalone::player_shots::HideoutGroundScope host{};
+    host.context.link=p.link;host.context.scene=native_join::Scene::Hub;host.context.place={0x39ac2,0x125bb,0};
+    host.context.rules=172;host.context.localLook=8;host.context.remoteLook=9;host.context.peerIncarnation=22;host.incarnation=21;
+    host.bodies.local={1,2,3};host.bodies.remote={4,5,6};host.bodyAt=now;
+    auto guest=host;guest.context.link.host=false;std::swap(guest.context.localLook,guest.context.remoteLook);
+    std::swap(guest.incarnation,guest.context.peerIncarnation);std::swap(guest.bodies.local,guest.bodies.remote);
+    Check(host.Ready(now)&&guest.Ready(now),"both in the hideout");
+    const auto payload=hideout::Encode(p,true);
+    std::array<std::uint8_t,hideout::Bytes> packet{};std::copy(payload.begin(),payload.end(),packet.begin());
+    const auto sent=hideout::Authenticate(payload,host,true);
+    const auto verify=[&](standalone::r15_audio::Span data,standalone::r15_audio::Span){return std::equal(data.begin(),data.end(),sent.begin(),sent.end());};
+    wire::Packet q{};
+    Check(hideout::Open(packet,guest,now,verify,q)&&q.event.kind==wire::Kind::Line&&q.event.joint==p.event.joint,"hideout message");
+    packet[5]=2;Check(!hideout::Open(packet,guest,now,[](auto,auto){return true;},q),"a clip is never taken for a footstep");
+}
+inline void Run(){
+    Table();Choice();Mouse();Wire();
+    std::cout<<"PASS r836 voice wheel: 12 characters with eight lines, hold and release, mouse kept from the camera, both message forms\n";
+}
+}

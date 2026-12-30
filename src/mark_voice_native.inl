@@ -4,7 +4,10 @@ using namespace retail::mark_voice;
 struct Grant {
     std::atomic<Id> version{}, epoch{}, until{}, entry{}, generation{}, actorId{}, component{};
 };
-inline std::array<std::array<Grant,2+ping_voice::Imported.size()>,2> grants{};
+// Ellie's marks, their directions, then her wheel lines.
+inline constexpr size_t WheelLines=[]{size_t n{};for(const auto& l:voice_lines::Lines)n+=l.character==0;return n;}();
+inline std::array<std::array<Grant,2+ping_voice::Imported.size()+WheelLines>,2> grants{};
+inline std::atomic<bool> armed{};
 inline std::atomic<Id> epoch{1};
 inline std::atomic<bool> installed{};
 inline std::atomic<unsigned> overrides{},captionMatches{};
@@ -16,7 +19,14 @@ inline size_t Slot(Id take){
     const auto& generic=ping_voice::Voices.front().takes;
     for(size_t i=0;i<generic.size();++i)if(generic[i]==take)return i;
     for(size_t i=0;i<ping_voice::Imported.size();++i)if(ping_voice::Imported[i].stream==take)return generic.size()+i;
+    size_t at=generic.size()+ping_voice::Imported.size();
+    for(const auto& line:voice_lines::Lines)if(!line.character){if(line.take==take)return at;++at;}
     return grants.front().size();
+}
+inline Id EllieEvent(Id take){
+    if(const auto event=ping_voice::EventFor(ping_voice::Voices.front(),take))return event;
+    for(const auto& line:voice_lines::Lines)if(!line.character&&line.take==take)return line.event;
+    return 0;
 }
 bool Arm(bool remote,Id take,Body who,Ptr component,Id now){
     const size_t slot=Slot(take);
@@ -25,12 +35,12 @@ bool Arm(bool remote,Id take,Body who,Ptr component,Id now){
     auto prior=row.version.load();
     if((prior&1)||!row.version.compare_exchange_strong(prior,prior+1))return false;
     row.epoch=epoch.load();row.entry=who.entry;row.actorId=who.id;row.generation=who.generation;
-    row.component=component;row.until=now+5000;row.version=prior+2;
+    row.component=component;row.until=now+5000;row.version=prior+2;armed=true;
     return true;
 }
 bool Granted(Ptr component,Id event,Id take,Id now){
     const auto slot=Slot(take);
-    if(slot==grants.front().size()||ping_voice::EventFor(ping_voice::Voices.front(),take)!=event)return false;
+    if(slot==grants.front().size()||EllieEvent(take)!=event)return false;
     const auto scope=epoch.load();
     for(const auto& seat:grants){
         const auto& row=seat[slot];const auto first=row.version.load();
@@ -46,7 +56,7 @@ void NrMarkGuard(); void NrMarkTable();
 void* NrMarkGuardStock{}; void* NrMarkGuardYes{};
 void* NrMarkTableStock{}; void* NrMarkTableNext{};
 bool NrMarkedEllieRequest(Ptr component,Ptr request){
-    if(!installed.load(std::memory_order_relaxed)||!active.load(std::memory_order_relaxed))return false;
+    if(!installed.load(std::memory_order_relaxed)||!armed.load(std::memory_order_relaxed))return false;
     const auto saved=GetLastError();
     Id event{},take{};
     const bool use=Read(request+8,take)&&Slot(take)!=grants.front().size()&&Read(request,event)&&
