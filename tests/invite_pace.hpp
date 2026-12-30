@@ -28,12 +28,13 @@ struct Servers {
 struct Line { // One PC's connection to the servers.
     Servers& servers;unsigned address;std::mt19937& random;
     Time now{},slow{};
-    bool limited[2]{},up[2]{true,true};
+    bool limited[2]{},up[2]{true,true},refusesAtOnce{}; // Otherwise a server that is down times out.
     Time Now()const{return now;}
     bool Limited(unsigned i)const{return limited[i];}
     bool Ask(unsigned i,Time until){
         limited[i]=false;
         const Time end=now+120+random()%300+slow;
+        if(!up[i]&&refusesAtOnce&&end<until){now=end;return false;}
         if(!up[i]||end>=until){now=(std::max)(now,until);return false;}
         now=end;
         if(servers.Admit(address,i,now))return true;
@@ -65,6 +66,7 @@ struct Case {
     int down=-1;Time slow{};
     bool drained{}; // Something else behind the same address has used everything up.
     int guestDown=-1; // Only the guest cannot reach this one.
+    bool atOnce{}; // The host's failing server answers with an error instead of not at all.
     int back=-1; // The host could not reach this one until the guest pressed JOIN.
 };
 struct Outcome {bool joined{},warned{};Time took{};unsigned refused{};};
@@ -84,6 +86,7 @@ inline Outcome Play(const Case& c,unsigned seed){
         listen(begin);BeginMenuDirect(s,host->svc,begin);listen(begin+10);
         host->svc.path.advertised=net::hostEp;host->due=begin+10;host->line.slow=c.slow;
         if(c.down>=0)host->line.up[c.down]=false;
+        host->line.refusesAtOnce=c.atOnce;
         if(c.back>=0)host->line.up[c.back]=false;
     };
     open();
@@ -162,7 +165,9 @@ inline void Run(){
     all(Many("slow connection",{0,false,false,-1,500},{0,5,90},3),7500,9900);
     for(int i:{0,1}){
         all(Many(i?"guest reaches only ntfy.sh":"guest reaches only the second",{0,false,false,-1,0,false,i},{0,1,5,30,90},3),6500,9900);
-        all(Many("its only server was just down",{0,false,false,-1,500,false,1-i,i},{1,2,5,30,90},3),9900,13000);
+        all(Many("its only server was just down",{0,false,false,-1,500,false,1-i,false,i},{1,2,5,30,90},3),9900,13000);
+        Case slow{0,false,false,i,850};slow.atOnce=true;
+        all(Many("very slow, one server for both",slow,{12,16,18,20},4),10000,10800); // 11 s when the failing one delays the answer.
     }
     const auto empty=Many("allowance used up by others",{0,false,false,-1,0,true},{15,40,90},4);
     Check(empty.joined==empty.runs,"a shared address that ran out recovers while the HOST waits");

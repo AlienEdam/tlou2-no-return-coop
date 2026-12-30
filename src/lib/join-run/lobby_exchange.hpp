@@ -91,6 +91,13 @@ class Exchange {
     bool Expecting(std::uint64_t now)const{
         return offer_&&!offer_->delivery.wire.empty()&&now+90000<offer_->expires+AnswerMs;
     }
+    // A guest is waiting for our offer, or its reply is due, on the server that works.
+    // Trying the failing one again now would only delay it.
+    bool Hold(unsigned i,std::uint64_t now)const{
+        if(!failsInRow_[i]||!offer_||now>=offer_->expires)return false;
+        const auto& d=offer_->delivery;
+        return d.wire.empty()||(Expecting(now)&&!d.posted[i]&&!d.confirmed[i]);
+    }
     bool Due(unsigned i,std::uint64_t now){
         const auto left=allowance_->Left(i,now);
         if(left>Plenty||(Expecting(now)&&left>=Least))return true;
@@ -365,7 +372,7 @@ public:
         for(unsigned n=0;n<2&&!result.remote;++n){
             const unsigned i=first^n;
             if(clock()<retry_[i])continue;
-            if(waiting&&((online&&!both&&!failsInRow_[i])||!Due(i,clock())))continue;
+            if(waiting&&((online&&((!both&&!failsInRow_[i])||Hold(i,clock())))||!Due(i,clock())))continue;
             if(clock()+budget_>state.deadline)break;
             const auto until=offer_?(std::min)(pollBy,offer_->Retry(clock(),budget_)):pollBy;
             const auto begin=clock();
