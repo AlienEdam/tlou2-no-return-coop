@@ -54,6 +54,15 @@ struct OwnedObject {
         const int i=Field(&node,key);if(i<0)return false;
         types[i]=4;values[i]=reinterpret_cast<std::uint64_t>(value);return true;
     }
+    bool Set(std::uint64_t key,std::uint8_t type,std::uint64_t value) { // Only a field that exists with this type.
+        const int i=Field(&node,key);if(i<0||types[i]!=type)return false;
+        values[i]=value;return true;
+    }
+    bool Number(std::uint64_t key,float value) {return Set(key,2,std::bit_cast<std::uint32_t>(value));}
+    bool Only(std::uint64_t key) { // Keep one field, drop the others.
+        const int i=Field(&node,key);if(i<0)return false;
+        values={values[i]};keys={keys[i]};types={types[i]};Bind();return true;
+    }
     bool Shift(std::uint64_t key,float amount) {
         const int i=Field(&node,key);if(i<0||types[i]!=2)return false;
         const auto value=std::bit_cast<float>(static_cast<std::uint32_t>(values[i]));

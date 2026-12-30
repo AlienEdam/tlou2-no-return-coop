@@ -93,7 +93,6 @@ inline void LobbyCode(std::uint64_t now){
     const bool quiet=now>=lobbyUi.codeAt+setup::NoContactMs;
     lobbyUi.advice=h.pending?"Checking internet routes...":
         h.fallback?"Invite service unavailable. Listening for direct connections.":setup::HostAdvice(h.mapping,h.invite,h.base,quiet);
-    if(h.invite.inside.port)lobbyUi.advice+="<br>Local address "+setup::Display(h.invite.inside);
     if(h.warning!=Failure::None)lobbyUi.advice+="<br>"+std::string(FailureText(h.warning));
 }
 inline void DrawLobby(const LobbyOps& ops,std::uintptr_t page,std::uint64_t now){
@@ -120,6 +119,7 @@ inline void DrawLobby(const LobbyOps& ops,std::uintptr_t page,std::uint64_t now)
         std::array<char,65> current{};
         // Stock can write its own label again after a language or state change.
         if(label&&(!native_address::ReadWidgetText(label,current)||std::strcmp(current.data(),view.label[i])))ops.text(label,view.label[i]);
+        if(const auto lock=ops.find(button,"lock"))ops.show(lock,false); // Greyed is enough.
         ops.show(button,view.shown[i]);
         ops.off(button,!view.usable[i]);
     }

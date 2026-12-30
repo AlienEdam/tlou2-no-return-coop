@@ -10,23 +10,30 @@ namespace native_join::menu {
 inline constexpr const char* LobbyPageName="menu/page-loadout-select-hands-on";
 inline constexpr std::array LobbyButtons{"buttonCoopLobby0","buttonCoopLobby1","buttonCoopLobby2","buttonCoopLobby3"};
 inline constexpr std::array LobbyLabels{"NATIVE_COOP_LOBBY_0","NATIVE_COOP_LOBBY_1","NATIVE_COOP_LOBBY_2","NATIVE_COOP_LOBBY_3"};
-enum LobbyText:unsigned {HostTitle,HostName,HostState,GuestTitle,GuestName,GuestState,Status,LobbyTexts};
+enum LobbyText:unsigned {HostTitle,HostName,HostState,GuestTitle,GuestName,GuestState,Party,Status,LobbyTexts};
 inline constexpr std::array<const char*,LobbyTexts> LobbyTextNames{"coopLobbyHostTitle","coopLobbyHostName","coopLobbyHostState",
-    "coopLobbyGuestTitle","coopLobbyGuestName","coopLobbyGuestState","coopLobbyStatus"};
+    "coopLobbyGuestTitle","coopLobbyGuestName","coopLobbyGuestState","coopLobbyParty","coopLobbyStatus"};
 inline int LobbyButton(std::uint64_t id){
     for(unsigned i=0;i<LobbyButtons.size();++i)if(id==Sid(LobbyButtons[i]))return static_cast<int>(i);
     return -1;
 }
 class LobbyPatch {
     Container* array_{};Container before_{};
-    std::vector<std::unique_ptr<OwnedObject>> nodes_;
+    std::vector<std::unique_ptr<OwnedObject>> nodes_,parts_; // parts_: tags and animations of the nodes.
     std::vector<std::uint64_t> entries_;
     std::vector<std::uint8_t> types_;
-    static bool Number(OwnedObject& node,std::uint64_t key,float value){
-        const int i=Field(&node.node,key);if(i<0||node.types[i]!=2)return false;
-        node.values[i]=std::bit_cast<std::uint32_t>(value);return true;
+    struct Box {float x,y,width,height;}; // From the top left of a 3840 by 2160 page.
+    static constexpr auto X=Sid("pivotAs.x"),Y=OffsetYKey,Width=Sid("rectSizeDelta.width"),Guid=Sid("guid"),Name=Sid("name"),
+        Parent=Sid("parent"),Tags=Sid("tags"),Animation=Sid("animation"),Alpha=Sid("color.a"),Style=Sid("style");
+    static bool Place(OwnedObject& node,const Box& at){
+        for(const char* key:{"anchorMinN.x","anchorMinN.y","anchorMaxN.x","anchorMaxN.y","pivotN.x","pivotN.y"})if(!node.Number(Sid(key),0))return false;
+        return node.Number(X,at.x)&&node.Number(Y,at.y)&&node.Number(Width,at.width)&&node.Number(HeightKey,at.height);
     }
-    static constexpr auto X=Sid("pivotAs.x"),Y=OffsetYKey,Width=Sid("rectSizeDelta.width");
+    static bool Tint(OwnedObject& node,const char* color){return node.String(Sid("tint.start"),color)&&node.String(Sid("tint.end"),color);}
+    static const Container* Child(const Container* node,std::uint64_t key){
+        const int i=Field(node,key);return i>=0&&node->types[i]==6?reinterpret_cast<const Container*>(node->values[i]):nullptr;
+    }
+    static std::uint64_t At(const std::unique_ptr<OwnedObject>& part){return reinterpret_cast<std::uint64_t>(&part->node);}
 public:
     LobbyPatch()=default;
     LobbyPatch(const LobbyPatch&)=delete;
@@ -52,48 +59,96 @@ public:
             {"buttonLaunchDemo2Crafty","286f22b0c8d1984a807f0b444d193ac7"},{"description","3648fc46d198cf419de6942deee5c973"},
             {"text0","460639ebeba4234cab938fd9da7c7262"}}};
         for(unsigned i=0;i<known.size();++i)
-            if(!IsString(at(i),Sid("name"),known[i].name)||!IsString(at(i),Sid("guid"),known[i].guid))return false;
+            if(!IsString(at(i),Name,known[i].name)||!IsString(at(i),Guid,known[i].guid))return false;
         for(unsigned i=5;i<9;++i)
             if(!IsString(at(i),Sid("class"),"Reference")||!IsString(at(i),Sid("source"),"menu/components/button-large.widget")||
-               !IsString(at(i),Sid("parent"),Group))return false;
-        std::vector<std::unique_ptr<OwnedObject>> made;
+               !IsString(at(i),Parent,Group))return false;
+        const auto* pageTags=Child(at(0),Tags);const auto* groupTags=Child(at(1),Tags);
+        const auto* still=Child(at(4),Animation);const auto* moves=Child(at(1),Animation);
+        const auto* frames=moves?Child(moves,Sid("keyframes")):nullptr;
+        if(!pageTags||!groupTags||!still||!frames)return false;
+        std::vector<std::unique_ptr<OwnedObject>> made,parts;
         std::vector<std::uint64_t> entries;
-        const auto keep=[&](unsigned i){entries.push_back(nodes->values[i]);};
+        unsigned depth{};
         const auto add=[&](unsigned from)->OwnedObject&{
             made.push_back(std::make_unique<OwnedObject>(*at(from)));
             entries.push_back(reinterpret_cast<std::uint64_t>(&made.back()->node));
             return *made.back();
         };
-        // A transition mask that covers the left side, and the demo's description,
-        // stay out. Nothing in the document refers to them.
-        keep(0);
-        auto& group=add(1);
-        if(!Number(group,X,460)||!Number(group,Y,720))return false;
-        keep(3);
-        auto& title=add(4);
-        if(!title.String(Sid("text"),"CO-OP LOBBY")||!Number(title,Width,859))return false;
+        const auto part=[&](const Container* from){parts.push_back(std::make_unique<OwnedObject>(*from));return parts.back().get();};
+        // The page is centred like every other full page. Only the demo asked for the blurred, dark
+        // background. Its one tag now names the prompts, or those of the page below would stay.
+        auto& root=add(0);
+        auto* tags=part(pageTags);
+        if(tags->node.count!=1||tags->keys[0]!=Sid("blurScreen")||tags->types[0]!=4)return false;
+        tags->keys[0]=Sid("legendContents");tags->values[0]=reinterpret_cast<std::uint64_t>("[menu-back]MENU_BACK");
+        for(const char* key:{"anchorMinN.x","anchorMinN.y","anchorMaxN.x","anchorMaxN.y"})if(!root.Number(Sid(key),.5f))return false;
+        if(!root.Number(X,0)||!root.Number(Y,0)||!root.Set(Tags,6,At(parts.back())))return false;
+        // One group for the whole page. It keeps the stock fade for pages that open on top,
+        // but not the animated position, and it does not stack its children.
+        auto& all=add(1);
+        if(!part(groupTags)->Only(Sid("concealBelowDepth"))||!all.Set(Tags,6,At(parts.back())))return false;
+        if(!part(frames)->Only(Sid("fcolor.a")))return false;
+        const auto fade=At(parts.back());
+        if(!part(moves)->Set(Sid("keyframes"),6,fade)||!all.Set(Animation,6,At(parts.back()))||
+           !all.String(Sid("flowDirection"),"NoFlow")||!Place(all,{0,0,3840,2160}))return false;
+        // The buttons stand in a stacked group of their own, spaced as in the game's menus.
+        constexpr auto Buttons="5b0e7e1fd1c14f3b9d5a6cf3f2a81c40";
+        constexpr float Row=126,ButtonHeight=56,Left=230,First=522; // First: the middle of the first row.
+        auto& stack=add(1);
+        if(!part(groupTags)->Only(Sid("focusDirection"))||!stack.Set(Tags,6,At(parts.back()))||
+           !stack.Set(Animation,6,reinterpret_cast<std::uint64_t>(still))||!stack.String(Name,"coopLobbyButtons")||
+           !stack.String(Guid,Buttons)||!stack.String(Parent,Group)||!stack.Number(Sid("flowSpacing"),Row-ButtonHeight)||
+           !Place(stack,{Left,First-ButtonHeight/2,915,LobbyButtons.size()*Row}))return false;
         for(unsigned i=0;i<LobbyButtons.size();++i){
             auto& button=add(5+i);
-            if(!button.String(Sid("name"),LobbyButtons[i])||!button.String(LabelKey,LobbyLabels[i]))return false;
+            if(!button.String(Name,LobbyButtons[i])||!button.String(LabelKey,LobbyLabels[i])||!button.String(Parent,Buttons)||
+               !button.String(Sid("source"),"menu/components/button-default.widget")||
+               !button.Number(HeightKey,ButtonHeight)||!button.Number(Y,i*Row))return false;
         }
-        struct Place {const char* guid;float x,y,width;};
-        constexpr float Right=1060,RightWidth=1700;
-        // The title's pivot is its lower edge.
-        constexpr std::array<Place,LobbyTexts> places{{
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c01",Right,56,RightWidth},{"5b0e7e1fd1c14f3b9d5a6cf3f2a81c02",Right,130,RightWidth},
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c03",Right,204,RightWidth},{"5b0e7e1fd1c14f3b9d5a6cf3f2a81c04",Right,334,RightWidth},
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c05",Right,408,RightWidth},{"5b0e7e1fd1c14f3b9d5a6cf3f2a81c06",Right,482,RightWidth},
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c07",0,600,2760}}};
-        for(unsigned i=0;i<LobbyTexts;++i){
-            const bool status=i==Status;
-            auto& text=add(status?10u:4u);
-            if(!text.String(Sid("name"),LobbyTextNames[i])||!text.String(Sid("guid"),places[i].guid)||!text.String(Sid("text"),"")||
-               !text.String(Sid("parent"),Group)||!Number(text,X,places[i].x)||!Number(text,Y,places[i].y)||
-               !Number(text,Width,places[i].width))return false;
-            // The multi-line text fills its group. Give it a fixed box instead.
-            if(status&&(!Number(text,HeightKey,420)||!Number(text,Sid("anchorMaxN.x"),0)||!Number(text,Sid("anchorMaxN.y"),0)))return false;
-        }
-        nodes_=std::move(made);entries_=std::move(entries);types_.assign(entries_.size(),6);
+        const auto free=[&](OwnedObject& node,const char* name,const char* guid,const Box& where){
+            return node.String(Name,name)&&node.String(Guid,guid)&&node.String(Parent,Group)&&node.Number(Sid("depth"),static_cast<float>(++depth))&&Place(node,where);
+        };
+        const auto fill=[&](const char* guid,const Box& where,const char* color,unsigned alpha){
+            auto& image=add(3);
+            if(!free(image,"coopLobbyFill",guid,where)||!image.String(Sid("path"),"general-textures/square-32px.png")||
+               !image.String(Sid("scaleMode"),"Stretch")||!image.Set(Alpha,1,alpha))return false;
+            return color?Tint(image,color):image.Set(Sid("tint.start"),1,0xff000000)&&image.Set(Sid("tint.end"),1,0xff000000);
+        };
+        const auto write=[&](const char* name,const char* guid,const char* text,const Box& where,bool centred,const char* color,const char* style,bool outline){
+            auto& label=add(4);
+            return free(label,name,guid,where)&&label.String(Sid("text"),text)&&label.Set(Sid("alignH"),1,centred)&&label.Set(Sid("alignV"),1,1)&&
+                label.String(Style,style)&&Tint(label,color)&&(!outline||label.String(Sid("effect"),"SoftOutline"));
+        };
+        constexpr auto Body="menu-large",Head="menu-header",White="t2-white",Grey="t2-med-grey",Line="t2-menu-line";
+        constexpr float PanelX=2490,PanelWidth=1230,RowX=PanelX+30,RowWidth=PanelWidth-60,Second=First+Row;
+        constexpr float NameX=RowX+64,CharacterX=2920,StateX=3340,TextHeight=70;
+        const auto row=[&](float x,float middle,float width){return Box{x,middle-TextHeight/2,width,TextHeight};};
+        if(!fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c10",{PanelX,332,PanelWidth,404},nullptr,0xb0)||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c11",{RowX,First-60,RowWidth,120},nullptr,0x78)||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c12",{RowX,Second-60,RowWidth,120},nullptr,0x78)||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c13",{RowX,First-66,RowWidth,3},Line,0xff)||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c14",{RowX,First+62,RowWidth,3},Line,0xff)||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c15",{RowX,Second+62,RowWidth,3},Line,0xff)||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c16",{585,143,3,50},Line,0xff)||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c17",{920,167,2780,3},Line,0xff)||
+           !write("coopLobbyHead0","5b0e7e1fd1c14f3b9d5a6cf3f2a81c20","NO RETURN",row(150,168,420),false,Grey,Head,true)||
+           !write("coopLobbyHead1","5b0e7e1fd1c14f3b9d5a6cf3f2a81c21","CO-OP",row(652,168,250),false,White,Head,true)||
+           !write("coopLobbyHead2","5b0e7e1fd1c14f3b9d5a6cf3f2a81c22","PARTY",row(RowX+14,394,500),false,Grey,Body,false))return false;
+        struct Spot {const char* guid;Box where;bool centred;const char* color;};
+        constexpr auto cell=[](float x,float middle,float width){return Box{x,middle-TextHeight/2,width,TextHeight};};
+        constexpr std::array<Spot,Status> spots{{
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c01",cell(NameX,First,700),false,White},{"5b0e7e1fd1c14f3b9d5a6cf3f2a81c02",cell(CharacterX,First,400),true,White},
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c03",cell(StateX,First,340),true,White},{"5b0e7e1fd1c14f3b9d5a6cf3f2a81c04",cell(NameX,Second,700),false,White},
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c05",cell(CharacterX,Second,400),true,White},{"5b0e7e1fd1c14f3b9d5a6cf3f2a81c06",cell(StateX,Second,340),true,White},
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c07",cell(3560,394,130),true,White}}};
+        for(unsigned i=0;i<spots.size();++i)
+            if(!write(LobbyTextNames[i],spots[i].guid,"",spots[i].where,spots[i].centred,spots[i].color,Body,false))return false;
+        // What to do next, below the buttons, where the game's menus put their descriptions.
+        auto& status=add(10);
+        if(!free(status,LobbyTextNames[Status],"5b0e7e1fd1c14f3b9d5a6cf3f2a81c08",{Left,1180,1700,600})||!status.String(Sid("text"),"")||
+           !status.String(Style,"menu-tooltip")||!Tint(status,White)||!status.String(Sid("effect"),"SoftOutline"))return false;
+        nodes_=std::move(made);parts_=std::move(parts);entries_=std::move(entries);types_.assign(entries_.size(),6);
         before_=*nodes;array_=nodes;
         nodes->values=entries_.data();nodes->types=types_.data();nodes->count=static_cast<std::uint32_t>(entries_.size());
         return true;
@@ -123,11 +178,12 @@ inline LobbyView DescribeLobby(const LobbyInput& in){
     using namespace menu;
     LobbyView v;
     const auto& host=in.guest?in.theirs:in.mine;const auto& guest=in.guest?in.mine:in.theirs;
-    v.text[HostTitle]=in.guest?"HOST":"HOST (YOU)";v.text[GuestTitle]=in.guest?"GUEST (YOU)":"GUEST";
-    const auto name=[](const Seat& s){return s.Chosen()?CharacterNames[s.character]:"CHOOSING A CHARACTER";};
+    v.text[HostTitle]=in.guest?"HOST":"HOST (YOU)";
+    v.text[GuestTitle]=!in.joined?"WAITING FOR A PLAYER":in.guest?"GUEST (YOU)":"GUEST";
+    v.text[Party]=in.joined?"2 / 2":"1 / 2";
+    const auto name=[](const Seat& s){return s.Chosen()?CharacterNames[s.character]:"CHOOSING";};
     v.text[HostName]=name(host);v.text[HostState]=host.Chosen()?"READY":"NOT READY";
     if(in.joined){v.text[GuestName]=name(guest);v.text[GuestState]=guest.ready?"READY":"NOT READY";}
-    else {v.text[GuestName]="WAITING FOR A PLAYER";v.text[GuestState]="";}
     const bool leaving=in.guest&&(in.theirs.starting||in.theirs.launched);
     if(in.guest){
         v.label={in.mine.ready?"CANCEL READY":"READY","SELECT CHARACTER","LEAVE",""};

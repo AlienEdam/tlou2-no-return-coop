@@ -22,16 +22,30 @@ inline void Document(){
         "3c04f8092b94134b91e29586a7eb26a5","e346404915cd6d499fda96c6648c6ef2","87b915886694c5479d9a889176d4400b","7ae5fbd0775adb429dcd1fe730e32092",
         "1eca402baffb7d44b55fc7bd12bd6a83","286f22b0c8d1984a807f0b444d193ac7","3648fc46d198cf419de6942deee5c973","460639ebeba4234cab938fd9da7c7262"};
     std::array<Node,11> node;
+    Node blur,conceal,still,keys,frames,moves;
+    blur.Text("blurScreen","1");conceal.Text("concealBelowDepth","2");conceal.Text("focusDirection","vertical");
+    still.Put(menu::Sid("keyframes"),6,0);
+    keys.Number("type",0);
+    for(auto key:{"fcolor.a","pivotAs.x","pivotAs.y"})frames.Put(menu::Sid(key),6,reinterpret_cast<std::uint64_t>(&keys.node));
+    moves.Put(menu::Sid("keyframes"),6,reinterpret_cast<std::uint64_t>(&frames.node));
     std::array<std::uint64_t,11> entries{};std::array<std::uint8_t,11> types;types.fill(6);
     for(unsigned i=0;i<11;++i){
         auto& n=node[i];
         n.Text("name",names[i]);n.Text("guid",guids[i]);
         const bool button=i>=5&&i<9;
-        n.Text("class",button?"Reference":i==4||i==10?"Text":"Group");
+        const bool text=i==4||i==10,group=i<2;
+        n.Text("class",button?"Reference":text?"Text":"Group");
         n.Text("parent",i==10?guids[9]:guids[1]);
         if(button){n.Text("source","menu/components/button-large.widget");n.Put(LabelKey,4,reinterpret_cast<std::uint64_t>("MENU_DEMO_LOADOUT"));}
-        if(i==4||i==10)n.Text("text","Select Your Loadout");
-        for(auto key:{"pivotAs.x","pivotAs.y","rectSizeDelta.width","rectSizeDelta.height","anchorMaxN.x","anchorMaxN.y"})n.Number(key,1);
+        if(text){n.Text("text","Select Your Loadout");n.Text("style","menu-large");n.Text("effect","Regular");
+            n.Put(Sid("alignH"),1,0);n.Put(Sid("alignV"),1,0);}
+        if(i==3){n.Text("path","menu/border-default");n.Text("scaleMode","Slice");}
+        if(group){n.Text("flowDirection","Vertical");n.Number("flowSpacing",0);
+            n.Put(Sid("tags"),6,reinterpret_cast<std::uint64_t>(i?&conceal.node:&blur.node));}
+        n.Put(Sid("animation"),6,reinterpret_cast<std::uint64_t>(i==1?&moves.node:&still.node));
+        for(auto key:{"color.a","tint.start","tint.end"})n.Put(Sid(key),1,0xff);
+        for(auto key:{"pivotAs.x","pivotAs.y","rectSizeDelta.width","rectSizeDelta.height","anchorMinN.x","anchorMinN.y",
+            "anchorMaxN.x","anchorMaxN.y","pivotN.x","pivotN.y","depth"})n.Number(key,1);
         entries[i]=reinterpret_cast<std::uint64_t>(&n.node);
     }
     Container nodes{};nodes.kind=5;nodes.count=11;nodes.values=entries.data();nodes.types=types.data();
@@ -41,23 +55,50 @@ inline void Document(){
     const auto original=entries;
     {
         LobbyPatch patch;
-        Check(ui::InstallLobby(&patch,&doc)&&!patch.Install(&doc)&&nodes.count==4+4+LobbyTexts,"lobby page rebuilt once");
+        Check(ui::InstallLobby(&patch,&doc)&&!patch.Install(&doc)&&nodes.count==3+4+8+3+LobbyTexts,"lobby page rebuilt once");
         const auto at=[&](unsigned i){return reinterpret_cast<Container*>(nodes.values[i]);};
+        const auto number=[&](const Container* n,const char* key){const int f=Field(n,Sid(key));Check(f>=0&&n->types[f]==2,"number");
+            return std::bit_cast<float>(static_cast<std::uint32_t>(n->values[f]));};
+        const auto child=[&](const Container* n,const char* key){const int f=Field(n,Sid(key));Check(f>=0&&n->types[f]==6,"part");
+            return reinterpret_cast<const Container*>(n->values[f]);};
+        // No blur, the page's own prompts, the stock fade without the moving position, and only the buttons are stacked.
+        Check(child(at(0),"tags")->count==1&&IsString(child(at(0),"tags"),Sid("legendContents"),"[menu-back]MENU_BACK"),"clear background");
+        const auto* fade=child(child(at(1),"animation"),"keyframes");
+        Check(fade->count==1&&Field(fade,Sid("fcolor.a"))==0&&IsString(at(1),Sid("flowDirection"),"NoFlow")&&child(at(1),"tags")->count==1,"page group");
+        Check(IsString(at(2),Sid("flowDirection"),"Vertical")&&IsString(child(at(2),"tags"),Sid("focusDirection"),"vertical")&&
+              child(at(2),"animation")==&still.node&&number(at(2),"flowSpacing")==70,"button group");
+        // Nothing that can hold text may cover something else that can.
+        struct Area {float left,top,right,bottom;};std::vector<Area> areas;
+        const auto area=[&](const Container* n,float x,float y,float width){
+            const float left=x+number(n,"pivotAs.x"),top=y+number(n,"pivotAs.y");
+            areas.push_back({left,top,left+(width?width:number(n,"rectSizeDelta.width")),top+number(n,"rectSizeDelta.height")});
+        };
         unsigned buttons{},texts{};std::set<std::string> ids;
         for(unsigned i=0;i<nodes.count;++i){
             const auto* n=at(i);
             Check(nodes.types[i]==6&&ids.insert(reinterpret_cast<const char*>(n->values[Field(n,Sid("guid"))])).second,"unique nodes");
             for(auto name:LobbyButtons)if(IsString(n,Sid("name"),name)){
-                Check(IsString(n,Sid("source"),"menu/components/button-large.widget")&&IsString(n,Sid("parent"),guids[1])&&
+                area(n,number(at(2),"pivotAs.x"),number(at(2),"pivotAs.y"),number(at(2),"rectSizeDelta.width"));
+                Check(IsString(n,Sid("source"),"menu/components/button-default.widget")&&IsString(n,Sid("parent"),reinterpret_cast<const char*>(at(2)->values[Field(at(2),Sid("guid"))]))&&
                       IsString(n,LabelKey,LobbyLabels[buttons])&&name==LobbyButtons[buttons],"native buttons in order");
                 ++buttons;
             }
             for(auto name:LobbyTextNames)if(IsString(n,Sid("name"),name)){
-                Check(IsString(n,Sid("parent"),guids[1])&&IsString(n,Sid("text"),""),"empty text in the button group");++texts;
+                Check(IsString(n,Sid("parent"),guids[1])&&IsString(n,Sid("text"),""),"empty text in the page group");++texts;
             }
-            Check(!IsString(n,Sid("name"),"mask")&&!IsString(n,Sid("name"),"description")&&!IsString(n,Sid("name"),"text0"),"demo parts left out");
+            if(IsString(n,Sid("class"),"Text"))area(n,0,0,0);
+            Check(!IsString(n,Sid("name"),"border")&&!IsString(n,Sid("name"),"mask")&&!IsString(n,Sid("name"),"description")&&!IsString(n,Sid("name"),"text0"),"demo parts left out");
         }
-        Check(buttons==4&&texts==LobbyTexts,"four buttons and every text");
+        Check(buttons==4&&texts==LobbyTexts&&areas.size()==4+3+LobbyTexts,"four buttons and every text");
+        for(std::size_t a=0;a<areas.size();++a){
+            const auto& p=areas[a];Check(p.left>=0&&p.top>=0&&p.right<=3840&&p.bottom<=1950,"inside the page, above the prompts");
+            for(std::size_t b=0;b<a;++b){
+                const auto& q=areas[b];
+                // An empty row's first cell may run on into the next two: they are empty then.
+                const bool row=p.top==q.top&&p.left>q.left&&q.left>2490;
+                Check(row||p.left>=q.right||q.left>=p.right||p.top>=q.bottom||q.top>=p.bottom,"no text over another");
+            }
+        }
         patch.Restore();
         Check(nodes.count==11&&nodes.values==entries.data()&&entries==original&&IsString(&node[5].node,Sid("name"),names[5])&&
               IsString(&node[4].node,Sid("text"),"Select Your Loadout"),"stock document untouched");
@@ -128,6 +169,8 @@ inline void Views(){
     auto v=view();
     Check(std::string_view(v.label[0])=="START RUN"&&std::string_view(v.label[1])=="SELECT CHARACTER"&&std::string_view(v.label[2])=="COPY CODE"&&
           std::string_view(v.label[3])=="LEAVE"&&!v.usable[0]&&v.usable[1]&&!v.usable[2]&&v.usable[3],"host alone, no code yet");
+    Check(v.text[menu::GuestTitle]=="WAITING FOR A PLAYER"&&v.text[menu::GuestName].empty()&&v.text[menu::GuestState].empty()&&v.text[menu::Party]=="1 / 2",
+          "the waiting text has its row to itself");
     in.codeReady=true;Check(view().usable[2],"code can be copied");
     in.mine={0,1,true};Check(!view().usable[0]&&text(menu::HostName)=="ELLIE"&&text(menu::HostState)=="READY","no start alone");
     in.joined=true;in.theirs={11,1,false};
@@ -138,7 +181,7 @@ inline void Views(){
     in={};in.guest=in.joined=true;v=view();
     Check(std::string_view(v.label[0])=="READY"&&std::string_view(v.label[2])=="LEAVE"&&!v.shown[3]&&!v.usable[3]&&!v.usable[0]&&v.usable[2],
           "guest buttons, READY needs a character");
-    in.mine={4,1,false};Check(view().usable[0]&&text(menu::GuestName)=="LEV"&&text(menu::GuestTitle)=="GUEST (YOU)","guest can get ready");
+    in.mine={4,1,false};Check(view().usable[0]&&text(menu::GuestName)=="LEV"&&text(menu::GuestTitle)=="GUEST (YOU)"&&text(menu::Party)=="2 / 2","guest can get ready");
     in.mine.ready=true;in.theirs={1,1,true,true};v=view();
     Check(!v.usable[0]&&!v.usable[1]&&v.usable[2]&&v.text[menu::HostName]=="ABBY","guest is held while the host starts, LEAVE stays");
     std::cout<<"PASS r835 lobby buttons, names and ready states for both players\n";
