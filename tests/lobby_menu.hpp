@@ -14,6 +14,20 @@ struct Node {
     void Text(const char* k,const char* v){Put(menu::Sid(k),4,reinterpret_cast<std::uint64_t>(v));}
     void Number(const char* k,float v){Put(menu::Sid(k),2,std::bit_cast<std::uint32_t>(v));}
 };
+inline void AddedField(){
+    using namespace menu;
+    for(bool sorted:{false,true}){
+        Node n;n.Put(10,1,1);n.Put(30,4,3);n.Put(50,2,5);n.node.pad[0]=sorted;
+        for(std::uint64_t key:{5ull,20ull,60ull,30ull}){
+            OwnedObject o(n.node);o.Add(key,1,7);
+            const int at=Field(&o.node,key);
+            Check(at>=0&&o.node.types[at]==1&&o.node.values[at]==7&&o.node.count==(key==30?3u:4u),"field added or replaced");
+            for(std::uint64_t old:{10ull,30ull,50ull})if(old!=key){const int i=Field(&o.node,old);Check(i>=0&&o.node.values[i]==old/10,"other fields kept");}
+            if(sorted)Check(std::is_sorted(o.node.keys,o.node.keys+o.node.count),"still in the order that the game searches");
+        }
+        Check(n.node.count==3,"source untouched");
+    }
+}
 inline void Document(){
     using namespace menu;
     constexpr std::array<const char*,11> names{"root","container","mask","border","title","buttonLaunchDemo2Balanced","buttonLaunchDemo2Stealth",
@@ -55,7 +69,7 @@ inline void Document(){
     const auto original=entries;
     {
         LobbyPatch patch;
-        Check(ui::InstallLobby(&patch,&doc)&&!patch.Install(&doc)&&nodes.count==3+4+8+2+LobbyTexts,"lobby page rebuilt once");
+        Check(ui::InstallLobby(&patch,&doc)&&!patch.Install(&doc)&&nodes.count==3+4+8+4+2+2+LobbyTexts,"lobby page rebuilt once");
         const auto at=[&](unsigned i){return reinterpret_cast<Container*>(nodes.values[i]);};
         const auto number=[&](const Container* n,const char* key){const int f=Field(n,Sid(key));Check(f>=0&&n->types[f]==2,"number");
             return std::bit_cast<float>(static_cast<std::uint32_t>(n->values[f]));};
@@ -73,7 +87,7 @@ inline void Document(){
             const float left=x+number(n,"pivotAs.x"),top=y+number(n,"pivotAs.y");
             areas.push_back({left,top,left+(width?width:number(n,"rectSizeDelta.width")),top+number(n,"rectSizeDelta.height")});
         };
-        unsigned buttons{},texts{};std::set<std::string> ids;
+        unsigned buttons{},texts{},words{},pictures{};std::set<std::string> ids;
         for(unsigned i=0;i<nodes.count;++i){
             const auto* n=at(i);
             Check(nodes.types[i]==6&&ids.insert(reinterpret_cast<const char*>(n->values[Field(n,Sid("guid"))])).second,"unique nodes");
@@ -81,15 +95,25 @@ inline void Document(){
                 area(n,number(at(2),"pivotAs.x"),number(at(2),"pivotAs.y"),number(at(2),"rectSizeDelta.width"));
                 Check(IsString(n,Sid("source"),"menu/components/button-default.widget")&&IsString(n,Sid("parent"),reinterpret_cast<const char*>(at(2)->values[Field(at(2),Sid("guid"))]))&&
                       IsString(n,LabelKey,LobbyLabels[buttons])&&name==LobbyButtons[buttons],"native buttons in order");
+                const int hover=Field(n,Sid("isHoverable"));
+                Check(hover>=0&&n->types[hover]==1&&n->values[hover]==1&&Field(&node[5].node,Sid("isHoverable"))<0,"the mouse can reach every button");
                 ++buttons;
             }
             for(auto name:LobbyTextNames)if(IsString(n,Sid("name"),name)){
                 Check(IsString(n,Sid("parent"),guids[1])&&IsString(n,Sid("text"),""),"empty text in the page group");++texts;
             }
-            if(IsString(n,Sid("class"),"Text"))area(n,0,0,0);
+            bool word{};
+            for(const auto& card:LobbyReady)if(IsString(n,Sid("name"),card[1])){Check(IsString(n,Sid("text"),"READY"),"READY");word=true;++words;}
+            for(const auto& card:LobbyPictures)for(unsigned low=0;low<2;++low)if(IsString(n,Sid("name"),card[low])){
+                Check(IsString(n,Sid("path"),NoPicture)&&IsString(n,Sid("scaleMode"),"StretchAspect"),"empty picture");++pictures;
+                if(!low)area(n,0,0,0); // The lower one takes its place, never beside it.
+                else Check(number(n,"pivotAs.x")+number(n,"rectSizeDelta.width")<=3020&&number(n,"pivotAs.x")>2502,"lower picture inside its half");
+            }
+            // READY stands where NOT READY does. Only one of them ever shows.
+            if(IsString(n,Sid("class"),"Text")&&!word)area(n,0,0,0);
             Check(!IsString(n,Sid("name"),"border")&&!IsString(n,Sid("name"),"mask")&&!IsString(n,Sid("name"),"description")&&!IsString(n,Sid("name"),"text0"),"demo parts left out");
         }
-        Check(buttons==4&&texts==LobbyTexts&&areas.size()==4+2+LobbyTexts,"four buttons and every text");
+        Check(buttons==4&&texts==LobbyTexts&&words==2&&pictures==4&&areas.size()==4+2+2+LobbyTexts,"four buttons, two pictures and every text");
         for(std::size_t a=0;a<areas.size();++a){
             const auto& p=areas[a];Check(p.left>=0&&p.top>=0&&p.right<=3840&&p.bottom<=1950,"inside the page, above the prompts");
             for(std::size_t b=0;b<a;++b){
@@ -170,10 +194,10 @@ inline void Views(){
     Check(v.text[menu::GuestTitle]=="GUEST"&&v.text[menu::GuestName]=="WAITING..."&&v.text[menu::GuestState].empty()&&!v.ready[0]&&!v.ready[1],
           "an empty guest card");
     in.codeReady=true;Check(view().usable[2],"code can be copied");
-    in.mine={0,1,true};Check(!view().usable[0]&&text(menu::HostName)=="ELLIE"&&text(menu::HostState)=="READY","no start alone");
+    in.mine={0,1,true};Check(!view().usable[0]&&text(menu::HostName)=="ELLIE"&&text(menu::HostState).empty()&&view().ready[0],"no start alone");
     in.joined=true;in.theirs={11,1,false};
     Check(!view().usable[0]&&!view().usable[2]&&text(menu::GuestName)=="BILL"&&text(menu::GuestState)=="NOT READY","start greyed until the guest is ready");
-    in.theirs.ready=true;Check(view().usable[0]&&text(menu::GuestState)=="READY"&&view().ready[0]&&view().ready[1],"start available");
+    in.theirs.ready=true;Check(view().usable[0]&&text(menu::GuestState).empty()&&view().ready[0]&&view().ready[1],"start available");
     in.mine={};Check(!view().usable[0],"the host needs a character too");
     in.mine={1,1,true};in.busy=true;Check(!view().usable[0]&&view().usable[3],"only LEAVE while another page is open");
     in={};in.guest=in.joined=true;v=view();
@@ -182,6 +206,23 @@ inline void Views(){
     in.mine={4,1,false};Check(view().usable[0]&&text(menu::GuestName)=="LEV"&&text(menu::GuestTitle)=="GUEST (YOU)","guest can get ready");
     in.mine.ready=true;in.theirs={1,1,true,true};v=view();
     Check(!v.usable[0]&&!v.usable[1]&&v.usable[2]&&v.text[menu::HostName]=="ABBY","guest is held while the host starts, LEAVE stays");
+    // Every character has its own picture, in the place that fits it, on the right card.
+    in={};in.joined=true;
+    const std::string_view none=menu::NoPicture;
+    Check(view().picture[0][0]==none&&view().picture[1][1]==none,"no picture before a choice");
+    for(std::uint32_t c=0;c<setup::CharacterNames.size();++c){
+        std::string name=setup::CharacterNames[c];for(char& x:name)x=static_cast<char>(x+32);
+        const auto path="streaming/character-select/"+name+"/"+name+"-icon.png";
+        const unsigned low=name=="lev"||name=="yara";
+        for(bool guest:{false,true}){
+            in.guest=guest;in.mine={c,1,false};in.theirs={};v=view();
+            Check(v.picture[guest][low]==path&&v.picture[guest][!low]==none&&v.picture[!guest][0]==none&&v.picture[!guest][1]==none,"own picture");
+            in.mine={};in.theirs={c,1,false};v=view();
+            Check(v.picture[!guest][low]==path&&v.picture[!guest][!low]==none,"partner's picture");
+        }
+    }
+    in.guest=in.joined=false;v=view();Check(v.picture[1][0]==none&&v.picture[1][1]==none,"no picture of a partner who is not here");
+    std::cout<<"PASS r842 lobby pictures for all characters\n";
     std::cout<<"PASS r835 lobby buttons, names and ready states for both players\n";
 }
 
@@ -206,21 +247,25 @@ inline std::uintptr_t Find(std::uintptr_t page,const char* name){
     if(page!=lobbyPage.Address())return 0;
     for(unsigned i=0;i<4;++i)if(!std::strcmp(name,menu::LobbyButtons[i]))return 0x100+i;
     for(unsigned i=0;i<menu::LobbyTexts;++i)if(!std::strcmp(name,menu::LobbyTextNames[i]))return 0x200+i;
-    for(unsigned i=0;i<2;++i)if(!std::strcmp(name,menu::LobbyReady[i]))return 0x300+i;
+    for(unsigned i=0;i<4;++i){
+        if(!std::strcmp(name,menu::LobbyReady[i/2][i%2]))return 0x300+i;
+        if(!std::strcmp(name,menu::LobbyPictures[i/2][i%2]))return 0x400+i;
+    }
     return 0;
 }
 inline bool Text(std::uintptr_t at,const char* text){Check(at>=0x200&&at<0x200+menu::LobbyTexts,"known text");drawn[at-0x200]=text;return true;}
 inline bool Off(std::uintptr_t at,bool value){off[at-0x100]=value;return true;}
-inline std::array<bool,2> edges{};
-inline void Show(std::uintptr_t at,bool value){if(at>=0x300)edges[at-0x300]=value;else shown[at-0x100]=value;}
+inline std::array<bool,4> marks{};inline std::array<std::string,4> pictured{};inline unsigned pictureCalls{};
+inline void Show(std::uintptr_t at,bool value){if(at>=0x300)marks[at-0x300]=value;else shown[at-0x100]=value;}
 inline bool Focus(std::uintptr_t at){Check(at==0x101,"start on SELECT CHARACTER");++focuses;return true;}
+inline bool Picture(std::uintptr_t at,const char* path){Check(at>=0x400&&at<0x404,"known picture");pictured[at-0x400]=path;++pictureCalls;return true;}
 inline void __fastcall Selector(int page){Check(page==5&&shared.flow.Attempt(),"selector page");++selectors;pages.push_back(&selector);}
 inline void __fastcall NewRun(int page){Check(page==1,"run type page");++runs;pages.push_back(&newRun);}
 inline void __fastcall Stock(void*,const void* message){
     std::uint64_t id{};std::memcpy(&id,message,8);if(id==ui::CharacterChosen)++replays;
 }
 inline void Frame(unsigned count=1){
-    ui::LobbyOps ops{&Stack,&Free,&Push,&Pop,&Find,&Text,&Off,&Show,&Focus};
+    ui::LobbyOps ops{&Stack,&Free,&Push,&Pop,&Find,&Text,&Off,&Show,&Focus,&Picture};
     while(count--){
         ++shared.frames;ui::SetupFrameWith(Scene::Menu,&Free,&Stack,&Pop,[](ui::Panel,std::uint64_t){return false;});
         ui::LobbyFrameWith(Scene::Menu,ops);
@@ -276,7 +321,9 @@ inline void Pages(){
     {std::lock_guard lock(shared.mutex);s.link.verified=true;s.link.theirs={0,5,false};}
     Press(0);Frame(6);Check(!runs,"START RUN refused until the partner is ready");
     {std::lock_guard lock(shared.mutex);s.link.theirs.ready=true;}
-    Until([]{return !off[0]&&drawn[menu::GuestState]=="READY";},"start available");
+    Until([]{return !off[0]&&marks[2]&&marks[3];},"start available");
+    Check(marks[0]&&marks[1]&&drawn[menu::GuestState].empty()&&pictured[0].ends_with("abby-icon.png")&&pictured[2].ends_with("ellie-icon.png")&&
+          pictured[1]==menu::NoPicture&&pictured[3]==menu::NoPicture&&pictureCalls==6,"both cards, each picture set once");
     Press(0);Until([]{return pages.back()==&newRun;},"run settings");Frame(3);Check(runs==1&&s.seat.starting,"guest is told");
     // Back to the lobby.
     pages.pop_back();Until([]{return !ui::lobbyUi.Busy();},"back from the run settings");Frame();Check(!s.seat.starting&&s.Active(),"lobby kept");
@@ -345,10 +392,10 @@ inline void Pages(){
     }
     // The page never appears.
     Check(shared.flow.State()==Stage::Solo&&shared.BeginHosting(),"HOST again");ui::lobbyUi.Begin(shared.flow.Attempt());
-    ui::LobbyOps broken{&Stack,&Free,[](void*){return false;},&Pop,&Find,&Text,&Off,&Show,&Focus};
+    ui::LobbyOps broken{&Stack,&Free,[](void*){return false;},&Pop,&Find,&Text,&Off,&Show,&Focus,&Picture};
     ui::LobbyFrameWith(Scene::Menu,broken);
     Check(shared.flow.State()==Stage::Failed&&shared.flow.Error()==Failure::MenuTransition,"reported when the page cannot open");
     std::cout<<"PASS r835 lobby pages: choose, start, back, ready taken back, character page skipped, leave, guest commit\n";
 }
-inline void Run(){Document();Messages();Views();Pages();}
+inline void Run(){AddedField();Document();Messages();Views();Pages();}
 }

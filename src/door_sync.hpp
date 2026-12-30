@@ -114,7 +114,7 @@ public:
         if(!opening.door||!Paired(now)||seat!=seat_||outgoing_.size()>=32||next_==UINT64_MAX)return;
         Sent event{++next_,now,opening};
         outgoing_.push_back(event);sendAt_=0;
-        while(!localAttempts_.empty()&&(now-localAttempts_.front().at>=2000||localAttempts_.size()>=32))localAttempts_.pop_front();
+        while(!localAttempts_.empty()&&((now>=localAttempts_.front().at&&now-localAttempts_.front().at>=2000)||localAttempts_.size()>=32))localAttempts_.pop_front();
         localAttempts_.push_back(event);watchLocal_=true;++published;
         if(incoming_ && incoming_->opening.door==opening.door && !incoming_->submitted)incoming_->localFirst=true;
     }
@@ -144,7 +144,8 @@ public:
             std::lock_guard lock(mutex_);
             if(!bound_||now<sendAt_)return;
             p.from=seat_;p.ack=received_;
-            while(!outgoing_.empty()&&now-outgoing_.front().at>=2500)outgoing_.pop_front();
+            // Send can hold a clock read just before the publish it now sees.
+            while(!outgoing_.empty()&&now>=outgoing_.front().at&&now-outgoing_.front().at>=2500)outgoing_.pop_front();
             if(Paired(now)&&!outgoing_.empty()){
                 p.serial=outgoing_.front().serial;p.opening=outgoing_.front().opening;
             }

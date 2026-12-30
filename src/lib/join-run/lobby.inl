@@ -12,6 +12,7 @@ struct LobbyUi {
     const char* notice{};
     std::string code,advice;
     std::array<std::string,menu::LobbyTexts> text;
+    std::array<std::array<const char*,2>,2> picture{};
     bool Busy()const{return selecting||starting||back||want!=Want::None;}
     void Begin(std::uint64_t attempt){*this={};ticket=attempt;}
     void Closed(){above={};selecting=starting=confirm=back=false;atPage=0;}
@@ -77,6 +78,17 @@ inline void ShowWidget(std::uintptr_t widget,bool show) {
     __try {reinterpret_cast<void(__fastcall*)(std::uintptr_t,bool)>(native::game+pin::WidgetVisible.rva)(widget,show);}
     __except(EXCEPTION_EXECUTE_HANDLER){}
 }
+inline bool SetPicture(std::uintptr_t widget,const char* path) {
+    if(!widget)return false;
+    __try {
+        // Only the stock image widget owns this setter. It loads the picture by itself and ignores a repeat.
+        const auto source=widget+0x4c0;
+        const auto set=*reinterpret_cast<const std::uintptr_t*>(*reinterpret_cast<const std::uintptr_t*>(source)+8);
+        if(set!=native::game+pin::ImagePath.rva)return false;
+        reinterpret_cast<void(__fastcall*)(std::uintptr_t,const char*)>(set)(source,path);
+        return true;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 struct LobbyOps {
     StackGetter stack=&Stack;
     const char* (*blocker)(void*)=&MenuBlocker;
@@ -87,6 +99,7 @@ struct LobbyOps {
     bool (*off)(std::uintptr_t,bool)=&WidgetOff;
     void (*show)(std::uintptr_t,bool)=&ShowWidget;
     bool (*focus)(std::uintptr_t)=&native::TakeFocus;
+    bool (*picture)(std::uintptr_t,const char*)=&SetPicture;
 };
 inline const char* LobbyLabel(std::uint64_t id){
     for(unsigned i=0;i<menu::LobbyLabels.size();++i)if(id==menu::Sid(menu::LobbyLabels[i])){
@@ -125,8 +138,13 @@ inline void DrawLobby(const LobbyOps& ops,std::uintptr_t page,std::uint64_t now)
         if(ops.text(ops.find(page,menu::LobbyTextNames[i]),view.text[i].c_str()))lobbyUi.text[i]=view.text[i];
         else ++shared.progressLabelFailures;
     }
-    for(unsigned i=0;i<menu::LobbyReady.size();++i)
-        if(const auto edge=ops.find(page,menu::LobbyReady[i]))ops.show(edge,view.ready[i]);
+    for(unsigned card=0;card<2;++card)for(unsigned i=0;i<2;++i){
+        if(const auto mark=ops.find(page,menu::LobbyReady[card][i]))ops.show(mark,view.ready[card]);
+        const auto path=view.picture[card][i];
+        if(path==lobbyUi.picture[card][i])continue;
+        if(ops.picture(ops.find(page,menu::LobbyPictures[card][i]),path))lobbyUi.picture[card][i]=path;
+        else ++shared.progressLabelFailures;
+    }
     for(unsigned i=0;i<menu::LobbyButtons.size();++i){
         const auto button=ops.find(page,menu::LobbyButtons[i]);
         if(!button)continue;

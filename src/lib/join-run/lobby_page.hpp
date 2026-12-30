@@ -13,7 +13,11 @@ inline constexpr std::array LobbyLabels{"NATIVE_COOP_LOBBY_0","NATIVE_COOP_LOBBY
 enum LobbyText:unsigned {HostTitle,HostName,HostState,GuestTitle,GuestName,GuestState,Status,LobbyTexts};
 inline constexpr std::array<const char*,LobbyTexts> LobbyTextNames{"coopLobbyHostTitle","coopLobbyHostName","coopLobbyHostState",
     "coopLobbyGuestTitle","coopLobbyGuestName","coopLobbyGuestState","coopLobbyStatus"};
-inline constexpr std::array LobbyReady{"coopLobbyHostReady","coopLobbyGuestReady"}; // The bright edge of a ready player's card.
+// Shown only on a ready player's card: its bright edge and the word itself.
+inline constexpr std::array<std::array<const char*,2>,2> LobbyReady{{{"coopLobbyHostReady","coopLobbyHostReadyText"},{"coopLobbyGuestReady","coopLobbyGuestReadyText"}}};
+// Two places for each player's picture: the game's pictures of Lev and Yara are lower than the others.
+inline constexpr std::array<std::array<const char*,2>,2> LobbyPictures{{{"coopLobbyHostPicture","coopLobbyHostPictureLow"},{"coopLobbyGuestPicture","coopLobbyGuestPictureLow"}}};
+inline constexpr const char* NoPicture="general-textures/transparent.png"; // What stock shows for an empty path.
 inline int LobbyButton(std::uint64_t id){
     for(unsigned i=0;i<LobbyButtons.size();++i)if(id==Sid(LobbyButtons[i]))return static_cast<int>(i);
     return -1;
@@ -106,6 +110,8 @@ public:
             if(!button.String(Name,LobbyButtons[i])||!button.String(LabelKey,LobbyLabels[i])||!button.String(Parent,Buttons)||
                !button.String(Sid("source"),"menu/components/button-default.widget")||
                !button.Number(HeightKey,ButtonHeight)||!button.Number(Y,i*Row))return false;
+            // The demo page is older than mouse support. Without this field a button never gets its hover area.
+            button.Add(Sid("isHoverable"),1,1);
         }
         const auto free=[&](OwnedObject& node,const char* name,const char* guid,const Box& where){
             return node.String(Name,name)&&node.String(Guid,guid)&&node.String(Parent,Group)&&node.Number(Sid("depth"),static_cast<float>(++depth))&&Place(node,where);
@@ -122,31 +128,46 @@ public:
                 label.String(Style,style)&&Tint(label,color)&&(!outline||label.String(Sid("effect"),"SoftOutline"));
         };
         constexpr auto Head="menu-header",Small="menu-tooltip",White="t2-white",Grey="t2-med-grey",Line="t2-menu-line",Bright="t2-yellow";
-        // One card for each player: who it is, the character in large letters, and ready or not.
-        constexpr float CardX=2490,CardWidth=1230,CardHeight=300,TopCard=440,NextCard=TopCard+CardHeight+36,Edge=12;
-        constexpr float TextX=CardX+70,StateX=CardX+780,StateWidth=390;
+        // One card for each player: the picture on the left, then who it is, the character and ready or not.
+        constexpr float CardX=2490,CardWidth=1230,CardHeight=420,TopCard=360,NextCard=TopCard+CardHeight+36,Edge=12;
+        constexpr float TextX=CardX+530,TextWidth=660;
         constexpr auto row=[](float x,float middle,float width){return Box{x,middle-35,width,70};};
         if(!fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c10",{CardX,TopCard,CardWidth,CardHeight},nullptr,0xb0)||
            !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c11",{CardX,NextCard,CardWidth,CardHeight},nullptr,0xb0)||
            !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c12",{CardX,TopCard,Edge,CardHeight},Line,0xff)||
            !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c13",{CardX,NextCard,Edge,CardHeight},Line,0xff)||
-           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c14",{CardX,TopCard,Edge,CardHeight},Bright,0xff,LobbyReady[0])||
-           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c15",{CardX,NextCard,Edge,CardHeight},Bright,0xff,LobbyReady[1])||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c14",{CardX,TopCard,Edge,CardHeight},Bright,0xff,LobbyReady[0][0])||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c15",{CardX,NextCard,Edge,CardHeight},Bright,0xff,LobbyReady[1][0])||
            !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c16",{585,143,3,50},Line,0xff)||
            !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c17",{920,167,2780,3},Line,0xff)||
            !write("coopLobbyHead0","5b0e7e1fd1c14f3b9d5a6cf3f2a81c20","NO RETURN",row(150,168,420),false,Grey,Head,true)||
            !write("coopLobbyHead1","5b0e7e1fd1c14f3b9d5a6cf3f2a81c21","CO-OP",row(652,168,250),false,White,Head,true))return false;
+        const auto picture=[&](const char* name,const char* guid,const Box& where){
+            auto& image=add(3);
+            return free(image,name,guid,where)&&image.String(Sid("path"),NoPicture)&&image.String(Sid("scaleMode"),"StretchAspect")&&
+                image.Set(Alpha,1,0xff)&&image.Set(Sid("tint.start"),1,0xffffffff)&&image.Set(Sid("tint.end"),1,0xffffffff);
+        };
+        // The pictures are 600 wide and 662 high, those of Lev and Yara 386 and 360. All are cut off at
+        // the bottom, so they stand on the bottom of the card.
+        constexpr float Tall=400,Low=288,Centre=CardX+262;
+        for(unsigned i=0;i<2;++i){
+            const float bottom=(i?NextCard:TopCard)+CardHeight;
+            if(!picture(LobbyPictures[i][0],i?"5b0e7e1fd1c14f3b9d5a6cf3f2a81c52":"5b0e7e1fd1c14f3b9d5a6cf3f2a81c50",{Centre-182,bottom-Tall,364,Tall})||
+               !picture(LobbyPictures[i][1],i?"5b0e7e1fd1c14f3b9d5a6cf3f2a81c53":"5b0e7e1fd1c14f3b9d5a6cf3f2a81c51",{Centre-240,bottom-Low,480,Low}))return false;
+        }
         struct Spot {const char* guid;Box where;bool centred;const char* color;const char* style;};
-        constexpr float Role=78,Who=182,Middle=CardHeight/2; // From the top of a card.
+        constexpr float Role=110,Who=205,State=312; // From the top of a card.
         constexpr std::array<Spot,Status> spots{{
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c01",row(TextX,TopCard+Role,690),false,Grey,Small},
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c02",row(TextX,TopCard+Who,690),false,White,Head},
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c03",row(StateX,TopCard+Middle,StateWidth),true,White,"menu-large"},
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c04",row(TextX,NextCard+Role,690),false,Grey,Small},
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c05",row(TextX,NextCard+Who,690),false,White,Head},
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c06",row(StateX,NextCard+Middle,StateWidth),true,White,"menu-large"}}};
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c01",row(TextX,TopCard+Role,TextWidth),false,Grey,Small},
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c02",row(TextX,TopCard+Who,TextWidth),false,White,Head},
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c03",row(TextX,TopCard+State,TextWidth),false,Grey,"menu-large"},
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c04",row(TextX,NextCard+Role,TextWidth),false,Grey,Small},
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c05",row(TextX,NextCard+Who,TextWidth),false,White,Head},
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c06",row(TextX,NextCard+State,TextWidth),false,Grey,"menu-large"}}};
         for(unsigned i=0;i<spots.size();++i)
             if(!write(LobbyTextNames[i],spots[i].guid,"",spots[i].where,spots[i].centred,spots[i].color,spots[i].style,false))return false;
+        if(!write(LobbyReady[0][1],"5b0e7e1fd1c14f3b9d5a6cf3f2a81c24","READY",row(TextX,TopCard+State,TextWidth),false,Bright,"menu-large",false)||
+           !write(LobbyReady[1][1],"5b0e7e1fd1c14f3b9d5a6cf3f2a81c25","READY",row(TextX,NextCard+State,TextWidth),false,Bright,"menu-large",false))return false;
         // What to do next, below the buttons, where the game's menus put their descriptions.
         auto& status=add(10);
         if(!free(status,LobbyTextNames[Status],"5b0e7e1fd1c14f3b9d5a6cf3f2a81c08",{Left,1180,1700,600})||!status.String(Sid("text"),"")||
@@ -162,12 +183,20 @@ public:
 namespace native_join::setup {
 // The game's own order of its characters.
 inline constexpr std::array<const char*,12> CharacterNames{"ELLIE","ABBY","DINA","JOEL","LEV","TOMMY","YARA","JESSE","MANNY","MEL","MARLENE","BILL"};
+// The game's own small picture of each character in its default outfit.
+inline constexpr std::array<const char*,12> CharacterPictures{
+    "streaming/character-select/ellie/ellie-icon.png","streaming/character-select/abby/abby-icon.png","streaming/character-select/dina/dina-icon.png",
+    "streaming/character-select/joel/joel-icon.png","streaming/character-select/lev/lev-icon.png","streaming/character-select/tommy/tommy-icon.png",
+    "streaming/character-select/yara/yara-icon.png","streaming/character-select/jesse/jesse-icon.png","streaming/character-select/manny/manny-icon.png",
+    "streaming/character-select/mel/mel-icon.png","streaming/character-select/marlene/marlene-icon.png","streaming/character-select/bill/bill-icon.png"};
+inline constexpr bool LowPicture(std::uint32_t character){return character==4||character==6;} // Lev and Yara.
 // Everything the page shows, worked out without the game so it can be checked alone.
 struct LobbyView {
     std::array<std::string,menu::LobbyTexts> text;
     std::array<const char*,4> label{};
     std::array<bool,4> usable{},shown{};
     std::array<bool,2> ready{}; // Host, guest.
+    std::array<std::array<const char*,2>,2> picture{{{menu::NoPicture,menu::NoPicture},{menu::NoPicture,menu::NoPicture}}};
 };
 struct LobbyInput {
     bool guest{},joined{},busy{}; // busy: another page is open or closing.
@@ -185,10 +214,12 @@ inline LobbyView DescribeLobby(const LobbyInput& in){
     v.text[HostTitle]=in.guest?"HOST":"HOST (YOU)";
     v.text[GuestTitle]=in.guest?"GUEST (YOU)":"GUEST";
     const auto name=[](const Seat& s){return s.Chosen()?CharacterNames[s.character]:"CHOOSING";};
-    v.text[HostName]=name(host);v.text[HostState]=host.Chosen()?"READY":"NOT READY";
+    v.text[HostName]=name(host);if(!host.Chosen())v.text[HostState]="NOT READY";
     v.text[GuestName]=in.joined?name(guest):"WAITING...";
-    if(in.joined)v.text[GuestState]=guest.ready?"READY":"NOT READY";
+    if(in.joined&&!guest.ready)v.text[GuestState]="NOT READY";
     v.ready={host.Chosen(),in.joined&&guest.ready};
+    const auto show=[&](unsigned card,const Seat& s){if(s.Chosen())v.picture[card][LowPicture(s.character)]=CharacterPictures[s.character];};
+    show(0,host);if(in.joined)show(1,guest);
     const bool leaving=in.guest&&(in.theirs.starting||in.theirs.launched);
     if(in.guest){
         v.label={in.mine.ready?"CANCEL READY":"READY","SELECT CHARACTER","LEAVE",""};

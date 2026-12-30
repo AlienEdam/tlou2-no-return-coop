@@ -59,6 +59,15 @@ struct OwnedObject {
         values[i]=value;return true;
     }
     bool Number(std::uint64_t key,float value) {return Set(key,2,std::bit_cast<std::uint32_t>(value));}
+    void Add(std::uint64_t key,std::uint8_t type,std::uint64_t value) { // Also a field that the document leaves out.
+        const int i=Field(&node,key);
+        if(i>=0){types[i]=type;values[i]=value;return;}
+        // The game searches an object marked as sorted by halves, so the new key goes where that search looks.
+        std::size_t at=keys.size();
+        if(node.pad[0]&1)for(at=0;at<keys.size()&&keys[at]<key;)++at;
+        const auto here=static_cast<std::ptrdiff_t>(at);
+        keys.insert(keys.begin()+here,key);types.insert(types.begin()+here,type);values.insert(values.begin()+here,value);Bind();
+    }
     bool Only(std::uint64_t key) { // Keep one field, drop the others.
         const int i=Field(&node,key);if(i<0)return false;
         values={values[i]};keys={keys[i]};types={types[i]};Bind();return true;

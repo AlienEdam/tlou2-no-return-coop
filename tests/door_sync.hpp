@@ -65,6 +65,22 @@ inline void Chains(){
     }
     c::Seen late;late.Note(name,1000);late.Drain(3000,[](d::Id){return false;});
     late.Drain(3001,[](d::Id)->bool{throw std::runtime_error("old release kept");});
+    // The network thread read its clock just before the game thread published.
+    {
+        const d::Seat us{room,true},them{room,false};
+        d::Channel a,b;a.Bind(us);b.Bind(them);
+        const auto pass=[&](d::Channel& from,d::Channel& to,d::Id now){
+            from.Send(now,sign,[&](d::Span bytes){Require(to.Receive(bytes,now,verify),"door packet");});
+        };
+        pass(a,b,9000);pass(b,a,9000);pass(a,b,9750);pass(b,a,9750);
+        a.Publish(us,{name,1},10001);a.Publish(us,{name+1,1},10000);
+        Require(a.published==2,"two published");
+        unsigned sent{};
+        a.Send(10000,sign,[&](d::Span bytes){sent=static_cast<unsigned>(bytes.size());});
+        unsigned idle{};
+        d::Channel quiet;quiet.Bind(us);quiet.Send(10000,sign,[&](d::Span bytes){idle=static_cast<unsigned>(bytes.size());});
+        Require(sent>idle,"a fresh door is sent, not dropped");
+    }
     std::puts("PASS r841 chained infected freed on one PC is freed once on the other");
 }
 inline void Run(){
