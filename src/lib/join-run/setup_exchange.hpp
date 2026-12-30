@@ -14,7 +14,8 @@ inline std::uint32_t Build(bool typed){
 inline constexpr Tick AddressMs=2200,RetryMs=250,BeatMs=125;
 // All advertised destinations start in the same pump. Only a successful
 // handshake can set the port that will later be used for gameplay.
-inline constexpr Tick RaceMs=10000;
+// Joins through the invite servers can take nine seconds when one of them is down.
+inline constexpr Tick RaceMs=15000;
 struct Targets {
     Invite invite;
     Endpoint target{},verifiedPeer{};

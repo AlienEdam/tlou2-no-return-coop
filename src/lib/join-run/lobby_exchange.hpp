@@ -11,6 +11,22 @@ struct Result {
     bool atCapacity{};
 };
 
+// The servers allow sixty requests per internet address, then one more every five
+// seconds. Count our own, so that a long wait still leaves room for a join. This
+// outlives an invite: pressing HOST again does not refill anything.
+class Allowance {
+    static constexpr std::uint64_t Each=5000,Full=60*Each;
+    std::uint64_t left_[2]{Full,Full},at_[2]{};
+    void Refill(unsigned i,std::uint64_t now){
+        if(now<=at_[i])return;
+        left_[i]=(std::min)(Full,left_[i]+(now-at_[i]));at_[i]=now;
+    }
+public:
+    std::uint64_t Left(unsigned i,std::uint64_t now){Refill(i,now);return left_[i]/Each;}
+    void Spend(unsigned i,std::uint64_t now){Refill(i,now);left_[i]-=(std::min)(left_[i],Each);}
+    void Empty(unsigned i,std::uint64_t now){Refill(i,now);left_[i]=0;} // The server refused one.
+};
+
 // Keep the original authenticated bytes until each provider has returned them.
 // A successful HTTP status alone does not prove that a poll can see a post.
 class Exchange {
@@ -58,6 +74,28 @@ class Exchange {
     unsigned replyProvider_{};
     trace::Context context_{};
     std::uint64_t guestAttempt_{};
+    // A waiting menu HOST asks the two servers in turn. Both see every guest.
+    Allowance own_;
+    Allowance* allowance_;
+    unsigned turn_{},failsInRow_[2]{};
+    std::uint64_t asked_[2]{};
+    static constexpr std::uint64_t Spare=20,Least=5,AloneMs=1400,SameServerMs=2900,SavingMs=5500,AnswerMs=15000,RefusedMs=10000;
+    template<class Transport> bool Refused(Transport& transport,unsigned i,std::uint64_t now){
+        if constexpr(requires{transport.Limited(i);})if(transport.Limited(i)){
+            allowance_->Empty(i,now);Note(now,"http","rate_limited",i);return true;
+        }
+        return false;
+    }
+    // A guest has been answered and its reply is on the way: do not make it wait.
+    bool Expecting(std::uint64_t now)const{
+        return offer_&&!offer_->delivery.wire.empty()&&now+90000<offer_->expires+AnswerMs;
+    }
+    bool Due(unsigned i,std::uint64_t now){
+        const auto left=allowance_->Left(i,now);
+        if(Expecting(now)&&left>=Least)return true;
+        // While the other server fails, this one carries the wait as long as it can afford to.
+        return !asked_[i]||now>=asked_[i]+(left>2*Spare&&failsInRow_[1-i]?AloneMs:left>Spare?SameServerMs:left>=Least?SavingMs:RefusedMs);
+    }
     void Note(std::uint64_t now,const char* step,const char* why,unsigned i)const{
         trace::Record(context_,now,step,why,i+1,guestAttempt_);
     }
@@ -89,12 +127,15 @@ class Exchange {
         d.retry[i]=0;
         const auto step=&d==&requestPost_?"lookup_sent":&d==&replyPost_?"reply_sent":
             offer_ && &d==&offer_->delivery?"offer_sent":"publication_sent";
+        bool refused=false;
         if(!d.posted[i]){
             const auto end=(std::min)(now+budget_,until);
+            allowance_->Spend(i,now);
             if constexpr(requires{transport.PostUntil(i,cipher_.topic,d.wire,end);})
                 d.posted[i]=transport.PostUntil(i,cipher_.topic,d.wire,end);
             else d.posted[i]=transport.Post(i,cipher_.topic,d.wire);
             Note(clock(),step,d.posted[i]?"ok":clock()>=end?"timeout":"post_failed",i);
+            if(!d.posted[i])refused=Refused(transport,i,clock());
         }
         if(d.posted[i]){
             const auto at=clock();
@@ -107,6 +148,7 @@ class Exchange {
             std::string cached;
             auto& body=feed?*feed:cached;
             bool read;
+            allowance_->Spend(i,at);
             if constexpr(requires{transport.GetUntil(i,cipher_.topic,body,end);})
                 read=transport.GetUntil(i,cipher_.topic,body,end);
             else read=transport.Get(i,cipher_.topic,body);
@@ -117,12 +159,14 @@ class Exchange {
                 return true;
             }
             Note(clock(),step,read?"missing_on_readback":clock()>=end?"timeout":"readback_failed",i);
+            if(!read)refused=Refused(transport,i,clock());
         }
         // A provider can accept a beacon before its feed catches up. Keep the
         // same authenticated bytes and retry just the read after a good POST.
         if(&d==&beacon_){d.retry[i]=clock()+1000;return false;}
         d.posted[i]=false;
-        d.retry[i]=clock()+retryMs_;
+        // One more request is allowed five seconds after a refusal, never sooner.
+        d.retry[i]=clock()+(refused?(std::max)(retryMs_,std::uint64_t{5000}):retryMs_);
         return false;
     }
     // Keep the most recent complete lines of each bounded response, in feed order.
@@ -208,10 +252,12 @@ class Exchange {
         result.remote=code;
     }
 public:
-    // Leave room in the ten-second menu race for the second provider, a
+    // Leave room in the menu race (RaceMs) for the second provider, a
     // readback and UDP authentication. INVITE retains its longer budgets.
-    explicit Exchange(Code code,unsigned menuTag=0):cipher_(code,menuTag),
-        budget_(menuTag?1500:RequestMs),retryMs_(menuTag?2000:15000){}
+    explicit Exchange(Code code,unsigned menuTag=0,Allowance* allowance=nullptr):cipher_(code,menuTag),
+        budget_(menuTag?1500:RequestMs),retryMs_(menuTag?2000:15000),allowance_(allowance?allowance:&own_){}
+    Exchange(const Exchange&)=delete;
+    Exchange& operator=(const Exchange&)=delete;
     // The worker owns these records. A transient menu reset pauses the worker
     // without changing the invite or the pair epoch. Keep replay tombstones.
     void Sync(const State& state,bool paired,std::uint64_t now){
@@ -263,7 +309,7 @@ public:
             return result;
         }
         // Do not wait for the next feed poll, or start another poll ahead of a retry.
-        const unsigned failures=state.menuTag?1u:2u;
+        const unsigned failures=state.menuTag?3u:2u; // One bad moment is not an outage.
         if(offer_&&offer_->Retry(now,budget_)<=now){
             SendOffer(transport,clock,state.deadline);
             result.unavailable=failedRounds_>=failures||failedWrites_>=failures;
@@ -273,6 +319,10 @@ public:
         if(state.phase==Phase::Publishing&&now>=state.publishBy){result.unavailable=true;return result;}
         if(now<nextPoll_)return result;
         nextPoll_=now+(state.menuTag?(state.phase==Phase::Lookup?750:1500):state.phase==Phase::Lookup?1500:5500);
+        const bool waiting=state.menuTag&&state.phase==Phase::Ready;
+        // Repeated joins share one allowance. The first ones keep their full speed.
+        if(state.menuTag&&state.phase==Phase::Lookup&&(std::min)(allowance_->Left(0,now),allowance_->Left(1,now))<Spare)
+            nextPoll_=now+1500;
         if(state.phase==Phase::Publishing){
             if(beacon_.wire.empty())beacon_.wire=cipher_.Seal(New(Kind::Ready),seconds);
             for(unsigned i=0;i<2&&clock()<state.publishBy;++i){
@@ -309,8 +359,13 @@ public:
         const auto reserve=budget_+WorkerIntervalMs;
         const auto pollBy=menuLookup?(replyBy>reserve?replyBy-reserve:0):state.deadline;
         bool attempted=false,online=false;
-        for(unsigned i=0;i<2&&!result.remote;++i){
+        const bool both=waiting&&Expecting(now);
+        // A server that fails is looked at again after the one that works, so it never delays a guest.
+        const unsigned first=!waiting?0:failsInRow_[0]!=failsInRow_[1]?unsigned(failsInRow_[0]>failsInRow_[1]):turn_;
+        for(unsigned n=0;n<2&&!result.remote;++n){
+            const unsigned i=first^n;
             if(clock()<retry_[i])continue;
+            if(waiting&&((online&&!both&&!failsInRow_[i])||!Due(i,clock())))continue;
             if(clock()+budget_>state.deadline)break;
             const auto until=offer_?(std::min)(pollBy,offer_->Retry(clock(),budget_)):pollBy;
             const auto begin=clock();
@@ -328,6 +383,7 @@ public:
                 }
             }else{
                 bool read=false;
+                allowance_->Spend(i,begin);asked_[i]=begin;
                 if constexpr(requires{transport.GetUntil(i,cipher_.topic,body,until);})
                     read=transport.GetUntil(i,cipher_.topic,body,state.menuTag?(std::min)(readBy,begin+budget_):until);
                 else if(begin+budget_<=readBy)read=transport.Get(i,cipher_.topic,body);
@@ -339,7 +395,12 @@ public:
                         break;
                     }
                     Note(clock(),"poll","read_failed",i);
-                    attempted=true;retry_[i]=clock()+retryMs_;continue;
+                    // Leave a server that keeps failing alone for longer, as long as the other one works.
+                    const bool refused=Refused(transport,i,clock());
+                    ++failsInRow_[i];
+                    attempted=true;
+                    retry_[i]=clock()+(!state.menuTag?retryMs_:refused?waiting?RefusedMs:5000:waiting&&failsInRow_[i]>=3&&!failsInRow_[1-i]?8000:retryMs_);
+                    continue;
                 }
             }
             attempted=true;
@@ -361,6 +422,8 @@ public:
                 lines.remove_prefix(end+1);
             }
             if(confirmed||result.remote)online=true;
+            failsInRow_[i]=0;
+            if(waiting)turn_=1-i;
         }
         if(online)failedRounds_=0;
         else if(attempted)++failedRounds_;

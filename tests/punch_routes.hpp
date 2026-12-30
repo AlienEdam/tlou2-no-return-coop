@@ -255,8 +255,8 @@ inline void Run(){
     setup::Session timeout;
     timeout.Join(8,30000,invite,100);
     auto silent=[](auto,const auto&){};
-    for(auto now:{100,2300,4500,10099})Check(timeout.Poll(now,{},false,silent)==Failure::None,"punch still live");
-    Check(timeout.Poll(10100,{},false,silent)==Failure::NoResponse,"bounded one-code timeout");
+    for(auto now:{100,2300,4500,10099,int(99+setup::RaceMs)})Check(timeout.Poll(now,{},false,silent)==Failure::None,"punch still live");
+    Check(timeout.Poll(100+setup::RaceMs,{},false,silent)==Failure::NoResponse,"bounded one-code timeout");
     direct::Path host,guest;
     const auto capability=setup::MenuCapability(secret);
     host.Begin(false,capability,100);guest.Begin(true,capability,100);

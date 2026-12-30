@@ -9,6 +9,7 @@ class Https {
     InternetHandle client_{WinHttpOpen(L"DirectJoin/1",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,WINHTTP_FLAG_ASYNC)};
     std::stop_token stop_;
     State job_;
+    bool limited_[2]{};
     bool Active() const {
         if(stop_.stop_requested())return false;
         std::lock_guard guard(shared.mutex);
@@ -16,6 +17,7 @@ class Https {
     }
     bool Request(unsigned server,const std::string& topic,const std::string& post,std::string* output,std::uint64_t until) {
         static constexpr const wchar_t* hosts[]={L"ntfy.sh",L"ntfy.adminforge.de"};
+        if(server<std::size(limited_))limited_[server]=false;
         const auto deadline=(std::min)(until,GetTickCount64()+RequestMs);
         const auto active=[this,deadline]{return GetTickCount64()<deadline&&Active()&&GetTickCount64()<deadline;};
         if(!client_.value||server>=std::size(hosts)||!active())return false;
@@ -34,7 +36,7 @@ class Https {
            !data->Await(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,deadline,active)||
            !WinHttpReceiveResponse(request.value,nullptr)||
            !data->Await(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,deadline,active))return false;
-        if(standalone_http::Response(request.value)!=200)return false;
+        if(const auto status=standalone_http::Response(request.value);status!=200){limited_[server]=status==429;return false;}
         if(!output)return active();
         while(active()){
             if(!WinHttpReadData(request.value,data->buffer,sizeof(data->buffer),nullptr)||
@@ -48,6 +50,7 @@ class Https {
 public:
     struct Interrupted {};
     std::uint64_t Now() const {return GetTickCount64();}
+    bool Limited(unsigned server) const {return limited_[server];} // Of the last request to it.
     explicit Https(std::stop_token stop):stop_(stop){}
     void Start(const State& job){job_=job;}
     bool GetUntil(unsigned server,const std::string& topic,std::string& output,std::uint64_t until){
@@ -63,6 +66,7 @@ public:
 };
 
 inline void Serve(std::stop_token stop) {
+    Allowance allowance; // For as long as the game runs, over every invite and join.
     std::unique_ptr<Exchange> exchange;
     std::unique_ptr<Https> transport;
     std::uint64_t generation{};
@@ -97,7 +101,7 @@ inline void Serve(std::stop_token stop) {
                     continue;
                 }
                 transport=std::make_unique<Https>(stop);
-                exchange=std::make_unique<Exchange>(job.code,job.menuTag);
+                exchange=std::make_unique<Exchange>(job.code,job.menuTag,&allowance);
                 generation=job.generation;
             }
             transport->Start(job);

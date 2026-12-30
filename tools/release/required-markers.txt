@@ -847,3 +847,4 @@ PASS r836 voice wheel: 12 characters with eight lines, hold and release, mouse k
 PASS r836 every wheel line said once here and once by the partner's character, in the hideout and in encounters, on both seats, with refusals
 PASS r836 voice wheel widget functions match the game and reject altered code
 PASS r837 voice wheel closes for pauses, loads, open pages and faults, uses its menu again and never stops the co-op start
+PASS r840 a HOST can wait ten minutes without using up the invite servers, joins as fast as before, outages shown late and cleared
