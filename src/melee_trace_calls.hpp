@@ -420,6 +420,16 @@ inline unsigned char TraceHitSelection(clicker_reaction::Sample* sample,U ctl,U 
     __try{return Stock<TakeHit,TakeHitFn>()(ctl,event,outA,outB);}
     __finally{clicker_reaction::observing.Set(prior);}
 }
+// The fields the stock wound list is filtered by. A knee shot found its own wound on
+// the shooter's PC and never on the other one, so both sides record what they had.
+inline void NoteWoundInput(U body,U event){
+    std::uint32_t kind{},count{},ratio{},item{},parts{};
+    std::uint64_t flags{},bytes{},source{};
+    if(!Argument(event+0x10,kind)||!Argument(event+0x60,flags)||!Argument(event+0x80,bytes)||!Argument(event+0x88,count)||
+       !Argument(event+0x8c,ratio)||!Argument(event+0x48,item)||!Argument(event+0x4c,parts)||!Argument(event,source))return;
+    obs::Note(obs::Knee,"wound input","bodyTag eventTag sourceTag kind flags bytes80 count88 ratioBits8c word48 word4c",
+        {obs::Tag(body),obs::Tag(event),obs::Tag(source),kind,flags,bytes,count,ratio,item,parts});
+}
 inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     const auto* from=_ReturnAddress();
     Call c(TakeHit,ctl,event,outA,outB,from);
@@ -457,6 +467,7 @@ inline unsigned char __fastcall HitHook(U ctl,U event,U outA,U outB){
     if(needsSample){passive.body=body;passive.fiber=Word(GetCurrentFiber());w=&passive;}
     const bool scoped=haveActor&&w&&w->fiber==Word(GetCurrentFiber())&&body==w->body;
     if(scoped){w->onset=GetTickCount64();w->controller=ctl;w->descriptor=w->symbol=0;w->committed=false;}
+    if(scoped)NoteWoundInput(body,event);
     const auto priorChoices=scoped?w->choices.calls:0;
     const auto answer=(needsSample||impact)?TraceHitSelection(w,ctl,event,outA,outB):Stock<TakeHit,decltype(&HitHook)>()(ctl,event,outA,outB);
     ObserveController("take hit",ctl,from,obs::Tag(event),0,answer);

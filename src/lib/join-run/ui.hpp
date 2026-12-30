@@ -815,10 +815,7 @@ inline void __fastcall MessageHook(void* page,const void* message) {
         }else native_address::prompt.hostClipboardSequence=clipboardSequence;
         return;
     }
-    if(const int button=menu::LobbyButton(id);button>=0){
-        if(setup::lobby)LobbyPress(static_cast<unsigned>(button));
-        return;
-    }
+    if(menu::LobbyButton(id)>=0)return; // LobbyEvent answers these.
     if(id==menu::DirectButton){
         const auto scene=native::CurrentScene();
         if(modal.page||!shared.ready||!shared.menuHooks||(scene!=Scene::Menu&&scene!=Scene::Hub))return;

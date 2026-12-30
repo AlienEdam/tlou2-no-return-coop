@@ -55,7 +55,7 @@ inline void Document(){
     const auto original=entries;
     {
         LobbyPatch patch;
-        Check(ui::InstallLobby(&patch,&doc)&&!patch.Install(&doc)&&nodes.count==3+4+8+3+LobbyTexts,"lobby page rebuilt once");
+        Check(ui::InstallLobby(&patch,&doc)&&!patch.Install(&doc)&&nodes.count==3+4+8+2+LobbyTexts,"lobby page rebuilt once");
         const auto at=[&](unsigned i){return reinterpret_cast<Container*>(nodes.values[i]);};
         const auto number=[&](const Container* n,const char* key){const int f=Field(n,Sid(key));Check(f>=0&&n->types[f]==2,"number");
             return std::bit_cast<float>(static_cast<std::uint32_t>(n->values[f]));};
@@ -89,14 +89,12 @@ inline void Document(){
             if(IsString(n,Sid("class"),"Text"))area(n,0,0,0);
             Check(!IsString(n,Sid("name"),"border")&&!IsString(n,Sid("name"),"mask")&&!IsString(n,Sid("name"),"description")&&!IsString(n,Sid("name"),"text0"),"demo parts left out");
         }
-        Check(buttons==4&&texts==LobbyTexts&&areas.size()==4+3+LobbyTexts,"four buttons and every text");
+        Check(buttons==4&&texts==LobbyTexts&&areas.size()==4+2+LobbyTexts,"four buttons and every text");
         for(std::size_t a=0;a<areas.size();++a){
             const auto& p=areas[a];Check(p.left>=0&&p.top>=0&&p.right<=3840&&p.bottom<=1950,"inside the page, above the prompts");
             for(std::size_t b=0;b<a;++b){
                 const auto& q=areas[b];
-                // An empty row's first cell may run on into the next two: they are empty then.
-                const bool row=p.top==q.top&&p.left>q.left&&q.left>2490;
-                Check(row||p.left>=q.right||q.left>=p.right||p.top>=q.bottom||q.top>=p.bottom,"no text over another");
+                Check(p.left>=q.right||q.left>=p.right||p.top>=q.bottom||q.top>=p.bottom,"no text over another");
             }
         }
         patch.Restore();
@@ -169,19 +167,19 @@ inline void Views(){
     auto v=view();
     Check(std::string_view(v.label[0])=="START RUN"&&std::string_view(v.label[1])=="SELECT CHARACTER"&&std::string_view(v.label[2])=="COPY CODE"&&
           std::string_view(v.label[3])=="LEAVE"&&!v.usable[0]&&v.usable[1]&&!v.usable[2]&&v.usable[3],"host alone, no code yet");
-    Check(v.text[menu::GuestTitle]=="WAITING FOR A PLAYER"&&v.text[menu::GuestName].empty()&&v.text[menu::GuestState].empty()&&v.text[menu::Party]=="1 / 2",
-          "the waiting text has its row to itself");
+    Check(v.text[menu::GuestTitle]=="GUEST"&&v.text[menu::GuestName]=="WAITING..."&&v.text[menu::GuestState].empty()&&!v.ready[0]&&!v.ready[1],
+          "an empty guest card");
     in.codeReady=true;Check(view().usable[2],"code can be copied");
     in.mine={0,1,true};Check(!view().usable[0]&&text(menu::HostName)=="ELLIE"&&text(menu::HostState)=="READY","no start alone");
     in.joined=true;in.theirs={11,1,false};
     Check(!view().usable[0]&&!view().usable[2]&&text(menu::GuestName)=="BILL"&&text(menu::GuestState)=="NOT READY","start greyed until the guest is ready");
-    in.theirs.ready=true;Check(view().usable[0]&&text(menu::GuestState)=="READY","start available");
+    in.theirs.ready=true;Check(view().usable[0]&&text(menu::GuestState)=="READY"&&view().ready[0]&&view().ready[1],"start available");
     in.mine={};Check(!view().usable[0],"the host needs a character too");
     in.mine={1,1,true};in.busy=true;Check(!view().usable[0]&&view().usable[3],"only LEAVE while another page is open");
     in={};in.guest=in.joined=true;v=view();
     Check(std::string_view(v.label[0])=="READY"&&std::string_view(v.label[2])=="LEAVE"&&!v.shown[3]&&!v.usable[3]&&!v.usable[0]&&v.usable[2],
           "guest buttons, READY needs a character");
-    in.mine={4,1,false};Check(view().usable[0]&&text(menu::GuestName)=="LEV"&&text(menu::GuestTitle)=="GUEST (YOU)"&&text(menu::Party)=="2 / 2","guest can get ready");
+    in.mine={4,1,false};Check(view().usable[0]&&text(menu::GuestName)=="LEV"&&text(menu::GuestTitle)=="GUEST (YOU)","guest can get ready");
     in.mine.ready=true;in.theirs={1,1,true,true};v=view();
     Check(!v.usable[0]&&!v.usable[1]&&v.usable[2]&&v.text[menu::HostName]=="ABBY","guest is held while the host starts, LEAVE stays");
     std::cout<<"PASS r835 lobby buttons, names and ready states for both players\n";
@@ -208,11 +206,13 @@ inline std::uintptr_t Find(std::uintptr_t page,const char* name){
     if(page!=lobbyPage.Address())return 0;
     for(unsigned i=0;i<4;++i)if(!std::strcmp(name,menu::LobbyButtons[i]))return 0x100+i;
     for(unsigned i=0;i<menu::LobbyTexts;++i)if(!std::strcmp(name,menu::LobbyTextNames[i]))return 0x200+i;
+    for(unsigned i=0;i<2;++i)if(!std::strcmp(name,menu::LobbyReady[i]))return 0x300+i;
     return 0;
 }
 inline bool Text(std::uintptr_t at,const char* text){Check(at>=0x200&&at<0x200+menu::LobbyTexts,"known text");drawn[at-0x200]=text;return true;}
 inline bool Off(std::uintptr_t at,bool value){off[at-0x100]=value;return true;}
-inline void Show(std::uintptr_t at,bool value){shown[at-0x100]=value;}
+inline std::array<bool,2> edges{};
+inline void Show(std::uintptr_t at,bool value){if(at>=0x300)edges[at-0x300]=value;else shown[at-0x100]=value;}
 inline bool Focus(std::uintptr_t at){Check(at==0x101,"start on SELECT CHARACTER");++focuses;return true;}
 inline void __fastcall Selector(int page){Check(page==5&&shared.flow.Attempt(),"selector page");++selectors;pages.push_back(&selector);}
 inline void __fastcall NewRun(int page){Check(page==1,"run type page");++runs;pages.push_back(&newRun);}
@@ -232,7 +232,11 @@ template<class Done> void Until(Done done,const char* what){
 inline void Send(std::uint64_t id){
     std::array<std::uint8_t,0x130> message{};Put(message.data(),id,8);ui::MessageHook(root.bytes.data(),message.data());
 }
-inline void Press(unsigned button){Send(menu::Sid(menu::LobbyButtons[button]));}
+// As the game does it: the event reaches the lobby page. The run menu never sees it.
+inline void Press(unsigned button){
+    std::array<std::uint8_t,0x130> message{};Put(message.data(),menu::Sid(menu::LobbyButtons[button]),8);
+    ui::LobbyEvent(lobbyPage.bytes.data(),message.data());
+}
 inline void Choose(std::uint32_t character,std::uint8_t* selection){
     Press(1);Until([&]{return pages.back()==&selector;},"selector opens");Frame(3);
     const auto before=replays;
@@ -259,6 +263,9 @@ inline void Pages(){
     Frame(4);Check(pushes==1&&focuses==1&&s.hostPage,"one lobby page");
     Until([]{return shown[3];},"buttons drawn");Check(off[0]&&!off[1]&&off[2]&&!off[3],"no start and no code yet");
     Press(0);Frame(4);Check(!runs,"START RUN refused alone");
+    Send(menu::Sid(menu::LobbyButtons[3]));Check(shared.flow.Attempt()==ui::lobbyUi.ticket&&shared.lobbyPresses[3]==0,"the run menu does not answer for the lobby");
+    {std::array<std::uint8_t,0x130> m{};Put(m.data(),menu::Sid(menu::LobbyButtons[3]),8);ui::LobbyEvent(root.bytes.data(),m.data());
+     Check(shared.flow.Attempt()==ui::lobbyUi.ticket&&shared.lobbyPresses[3]==0,"another page cannot press LEAVE");}
     // Back out of the selector, then choose.
     Press(1);Until([]{return pages.back()==&selector;},"selector opens");Frame(3);pages.pop_back();
     Until([]{return !ui::lobbyUi.Busy();},"selector closed with Back");Check(!s.seat.Chosen()&&!pops,"nothing chosen");

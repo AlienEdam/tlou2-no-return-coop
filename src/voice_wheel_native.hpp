@@ -30,6 +30,9 @@ constexpr Id Numbered(std::string_view name,unsigned i){
 inline std::atomic<bool> available{};
 inline std::atomic<Id> opened{},spoken{},refused{},faults{};
 inline std::atomic<unsigned> lastSlot{},lastResult{},lastBlock{};
+// How often each reason stopped the held key, and which widget had the focus.
+inline std::array<std::atomic<Id>,static_cast<unsigned>(Block::Count)> blocks{};
+inline std::atomic<Id> focusName{},focusOwner{},hiddenFocus{};
 inline int key='O';
 
 inline bool Verify(Ptr base){
@@ -112,6 +115,10 @@ inline bool Visibility(Ptr widget,bool& on){
     if(!widget||!mem::Read(widget,table)||!mem::Read(table+0x2f0,query)||!query)return false;
     on=reinterpret_cast<bool(__fastcall*)(Ptr)>(query)(widget);return true;
 }
+inline bool Seen(Ptr widget,bool& on){
+    __try{return Visibility(widget,on);}
+    __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 struct Game {
     POINT cursor{};
     bool Available()const{return available;}
@@ -124,8 +131,22 @@ struct Game {
     }
     bool Paused()const{return mem::Paused();}
     bool Window()const{return native_join::native_address::GameWindow()!=nullptr;}
-    // Results, boards, boxes and text fields own the focus. Plain play has none.
-    bool PageOpen()const{Ptr focus{};return !mem::TryFocusedWidget(focus)||focus;}
+    // Results, boards, boxes and text fields own the focus and can be seen. A widget
+    // that kept the focus after its page went away is hidden and does not count.
+    bool PageOpen()const{
+        Ptr focus{};
+        if(!mem::TryFocusedWidget(focus))return true;
+        if(!focus)return false;
+        Id name{},owner{};mem::Read(focus+0x128,name);mem::Read(focus+0xc0,owner);
+        focusName=name;focusOwner=owner;
+        for(unsigned i=0;focus&&i<24;++i){
+            bool on{};
+            if(!Seen(focus,on))return true;
+            if(!on){++hiddenFocus;return false;}
+            focus=mem::WidgetParent(focus);
+        }
+        return true;
+    }
     bool OtherWheel()const{return native::OtherWheel();}
     unsigned Character()const{return native::Character();}
     // The game reads the mouse itself. The screen cursor is the fallback.
@@ -168,7 +189,11 @@ struct Game {
     bool Visible()const{bool on{};return Visibility(stock::Widget(Ring),on)&&on;}
     void Fault(){++faults;available=false;}
     void Opened(){++opened;}
-    void Refused(Block why){lastBlock=static_cast<unsigned>(why);}
+    // The key is read for the whole PC, so typing in another program lands on Window.
+    void Refused(Block why){
+        ++blocks[static_cast<unsigned>(why)];
+        if(why!=Block::Window)lastBlock=static_cast<unsigned>(why);
+    }
     bool Speak(const voice_lines::Line& line,unsigned slot,Id now){
         const auto result=r15_audio::SpeakLine(mem::Player(0),line,now);
         lastSlot=slot;lastResult=static_cast<unsigned>(result);
@@ -182,7 +207,10 @@ inline void Tick(void* vm,Id now,bool held){
 }
 inline std::string Status(){
     const auto result=lastResult.load();
-    return "{\"available\":"+std::string(available?"true":"false")+",\"opened\":"+std::to_string(opened.load())+
+    std::string stopped;
+    for(unsigned i=1;i<blocks.size();++i)stopped+=(i>1?",\"":"\"")+std::string(BlockNames[i])+"\":"+std::to_string(blocks[i].load());
+    return "{\"blocks\":{"+stopped+"},\"focusName\":\""+std::to_string(focusName.load())+"\",\"focusOwner\":\""+std::to_string(focusOwner.load())+
+        "\",\"hiddenFocus\":"+std::to_string(hiddenFocus.load())+",\"available\":"+std::string(available?"true":"false")+",\"opened\":"+std::to_string(opened.load())+
         ",\"spoken\":"+std::to_string(spoken.load())+",\"refused\":"+std::to_string(refused.load())+
         ",\"faults\":"+std::to_string(faults.load())+",\"lastBlock\":\""+BlockNames[lastBlock.load()]+"\",\"lastSlot\":"+std::to_string(lastSlot.load())+
         ",\"lastResult\":\""+std::string(lastSlot.load()?ping_voice::SubmissionNames[result]:"none")+"\"}";

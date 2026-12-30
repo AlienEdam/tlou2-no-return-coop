@@ -919,6 +919,8 @@ public:
             <<",\"statusLastRequested\":\""<<std::hex<<shared.statusLastRequested.load()<<std::dec<<"\""
             <<",\"statusLastFile\":\""<<std::hex<<shared.statusLastFile.load()<<std::dec<<"\""
             <<",\"menuFocusReturns\":"<<shared.menuFocusReturns<<",\"menuFocusFailures\":"<<shared.menuFocusFailures
+            <<",\"lobbyEvents\":"<<shared.lobbyEvents<<",\"lobbyPresses\":["<<shared.lobbyPresses[0]<<','<<shared.lobbyPresses[1]<<','
+            <<shared.lobbyPresses[2]<<','<<shared.lobbyPresses[3]<<']'
             <<",\"simulatedNetwork\":"<<nr_netsim::Json()<<",\"earlyStarts\":"<<shared.earlyStarts<<",\"hostRunWaits\":"<<shared.runWaits<<",\"summarySkipped\":"<<shared.summarySkipped<<",\"summaryAccepted\":"<<shared.summaryAccepted<<",\"summaryFailures\":"<<shared.summaryFailures
             <<",\"autoReconnect\":false,\"nativeGameplayValidated\":false}";
         return out.str();

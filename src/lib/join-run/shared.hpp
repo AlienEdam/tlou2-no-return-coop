@@ -254,6 +254,7 @@ struct Shared {
     std::atomic<unsigned> statusTrampolineBytes{};
     std::atomic<const char*> statusTrampolineCheck{"not_requested"};
     std::atomic<std::uint64_t> menuFocusReturns{},menuFocusFailures{};
+    std::atomic<std::uint64_t> lobbyEvents{};std::array<std::atomic<std::uint64_t>,4> lobbyPresses{};
     std::atomic<std::uint64_t> earlyStarts{},runWaits{};
     std::atomic<std::uint64_t> summarySkipped{},summaryAccepted{},summaryFailures{};
     std::atomic<std::uint64_t> characterConfirmed{},characterExits{},characterWaits{},characterResumed{},characterFailures{};

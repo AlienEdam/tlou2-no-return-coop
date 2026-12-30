@@ -10,9 +10,10 @@ namespace native_join::menu {
 inline constexpr const char* LobbyPageName="menu/page-loadout-select-hands-on";
 inline constexpr std::array LobbyButtons{"buttonCoopLobby0","buttonCoopLobby1","buttonCoopLobby2","buttonCoopLobby3"};
 inline constexpr std::array LobbyLabels{"NATIVE_COOP_LOBBY_0","NATIVE_COOP_LOBBY_1","NATIVE_COOP_LOBBY_2","NATIVE_COOP_LOBBY_3"};
-enum LobbyText:unsigned {HostTitle,HostName,HostState,GuestTitle,GuestName,GuestState,Party,Status,LobbyTexts};
+enum LobbyText:unsigned {HostTitle,HostName,HostState,GuestTitle,GuestName,GuestState,Status,LobbyTexts};
 inline constexpr std::array<const char*,LobbyTexts> LobbyTextNames{"coopLobbyHostTitle","coopLobbyHostName","coopLobbyHostState",
-    "coopLobbyGuestTitle","coopLobbyGuestName","coopLobbyGuestState","coopLobbyParty","coopLobbyStatus"};
+    "coopLobbyGuestTitle","coopLobbyGuestName","coopLobbyGuestState","coopLobbyStatus"};
+inline constexpr std::array LobbyReady{"coopLobbyHostReady","coopLobbyGuestReady"}; // The bright edge of a ready player's card.
 inline int LobbyButton(std::uint64_t id){
     for(unsigned i=0;i<LobbyButtons.size();++i)if(id==Sid(LobbyButtons[i]))return static_cast<int>(i);
     return -1;
@@ -99,7 +100,7 @@ public:
         if(!part(groupTags)->Only(Sid("focusDirection"))||!stack.Set(Tags,6,At(parts.back()))||
            !stack.Set(Animation,6,reinterpret_cast<std::uint64_t>(still))||!stack.String(Name,"coopLobbyButtons")||
            !stack.String(Guid,Buttons)||!stack.String(Parent,Group)||!stack.Number(Sid("flowSpacing"),Row-ButtonHeight)||
-           !Place(stack,{Left,First-ButtonHeight/2,915,LobbyButtons.size()*Row}))return false;
+           !Place(stack,{Left,First-ButtonHeight/2,1000,LobbyButtons.size()*Row}))return false;
         for(unsigned i=0;i<LobbyButtons.size();++i){
             auto& button=add(5+i);
             if(!button.String(Name,LobbyButtons[i])||!button.String(LabelKey,LobbyLabels[i])||!button.String(Parent,Buttons)||
@@ -109,9 +110,9 @@ public:
         const auto free=[&](OwnedObject& node,const char* name,const char* guid,const Box& where){
             return node.String(Name,name)&&node.String(Guid,guid)&&node.String(Parent,Group)&&node.Number(Sid("depth"),static_cast<float>(++depth))&&Place(node,where);
         };
-        const auto fill=[&](const char* guid,const Box& where,const char* color,unsigned alpha){
+        const auto fill=[&](const char* guid,const Box& where,const char* color,unsigned alpha,const char* name="coopLobbyFill"){
             auto& image=add(3);
-            if(!free(image,"coopLobbyFill",guid,where)||!image.String(Sid("path"),"general-textures/square-32px.png")||
+            if(!free(image,name,guid,where)||!image.String(Sid("path"),"general-textures/square-32px.png")||
                !image.String(Sid("scaleMode"),"Stretch")||!image.Set(Alpha,1,alpha))return false;
             return color?Tint(image,color):image.Set(Sid("tint.start"),1,0xff000000)&&image.Set(Sid("tint.end"),1,0xff000000);
         };
@@ -120,30 +121,32 @@ public:
             return free(label,name,guid,where)&&label.String(Sid("text"),text)&&label.Set(Sid("alignH"),1,centred)&&label.Set(Sid("alignV"),1,1)&&
                 label.String(Style,style)&&Tint(label,color)&&(!outline||label.String(Sid("effect"),"SoftOutline"));
         };
-        constexpr auto Body="menu-large",Head="menu-header",White="t2-white",Grey="t2-med-grey",Line="t2-menu-line";
-        constexpr float PanelX=2490,PanelWidth=1230,RowX=PanelX+30,RowWidth=PanelWidth-60,Second=First+Row;
-        constexpr float NameX=RowX+64,CharacterX=2920,StateX=3340,TextHeight=70;
-        const auto row=[&](float x,float middle,float width){return Box{x,middle-TextHeight/2,width,TextHeight};};
-        if(!fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c10",{PanelX,332,PanelWidth,404},nullptr,0xb0)||
-           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c11",{RowX,First-60,RowWidth,120},nullptr,0x78)||
-           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c12",{RowX,Second-60,RowWidth,120},nullptr,0x78)||
-           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c13",{RowX,First-66,RowWidth,3},Line,0xff)||
-           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c14",{RowX,First+62,RowWidth,3},Line,0xff)||
-           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c15",{RowX,Second+62,RowWidth,3},Line,0xff)||
+        constexpr auto Head="menu-header",Small="menu-tooltip",White="t2-white",Grey="t2-med-grey",Line="t2-menu-line",Bright="t2-yellow";
+        // One card for each player: who it is, the character in large letters, and ready or not.
+        constexpr float CardX=2490,CardWidth=1230,CardHeight=300,TopCard=440,NextCard=TopCard+CardHeight+36,Edge=12;
+        constexpr float TextX=CardX+70,StateX=CardX+780,StateWidth=390;
+        constexpr auto row=[](float x,float middle,float width){return Box{x,middle-35,width,70};};
+        if(!fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c10",{CardX,TopCard,CardWidth,CardHeight},nullptr,0xb0)||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c11",{CardX,NextCard,CardWidth,CardHeight},nullptr,0xb0)||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c12",{CardX,TopCard,Edge,CardHeight},Line,0xff)||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c13",{CardX,NextCard,Edge,CardHeight},Line,0xff)||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c14",{CardX,TopCard,Edge,CardHeight},Bright,0xff,LobbyReady[0])||
+           !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c15",{CardX,NextCard,Edge,CardHeight},Bright,0xff,LobbyReady[1])||
            !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c16",{585,143,3,50},Line,0xff)||
            !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c17",{920,167,2780,3},Line,0xff)||
            !write("coopLobbyHead0","5b0e7e1fd1c14f3b9d5a6cf3f2a81c20","NO RETURN",row(150,168,420),false,Grey,Head,true)||
-           !write("coopLobbyHead1","5b0e7e1fd1c14f3b9d5a6cf3f2a81c21","CO-OP",row(652,168,250),false,White,Head,true)||
-           !write("coopLobbyHead2","5b0e7e1fd1c14f3b9d5a6cf3f2a81c22","PARTY",row(RowX+14,394,500),false,Grey,Body,false))return false;
-        struct Spot {const char* guid;Box where;bool centred;const char* color;};
-        constexpr auto cell=[](float x,float middle,float width){return Box{x,middle-TextHeight/2,width,TextHeight};};
+           !write("coopLobbyHead1","5b0e7e1fd1c14f3b9d5a6cf3f2a81c21","CO-OP",row(652,168,250),false,White,Head,true))return false;
+        struct Spot {const char* guid;Box where;bool centred;const char* color;const char* style;};
+        constexpr float Role=78,Who=182,Middle=CardHeight/2; // From the top of a card.
         constexpr std::array<Spot,Status> spots{{
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c01",cell(NameX,First,700),false,White},{"5b0e7e1fd1c14f3b9d5a6cf3f2a81c02",cell(CharacterX,First,400),true,White},
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c03",cell(StateX,First,340),true,White},{"5b0e7e1fd1c14f3b9d5a6cf3f2a81c04",cell(NameX,Second,700),false,White},
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c05",cell(CharacterX,Second,400),true,White},{"5b0e7e1fd1c14f3b9d5a6cf3f2a81c06",cell(StateX,Second,340),true,White},
-            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c07",cell(3560,394,130),true,White}}};
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c01",row(TextX,TopCard+Role,690),false,Grey,Small},
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c02",row(TextX,TopCard+Who,690),false,White,Head},
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c03",row(StateX,TopCard+Middle,StateWidth),true,White,"menu-large"},
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c04",row(TextX,NextCard+Role,690),false,Grey,Small},
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c05",row(TextX,NextCard+Who,690),false,White,Head},
+            {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c06",row(StateX,NextCard+Middle,StateWidth),true,White,"menu-large"}}};
         for(unsigned i=0;i<spots.size();++i)
-            if(!write(LobbyTextNames[i],spots[i].guid,"",spots[i].where,spots[i].centred,spots[i].color,Body,false))return false;
+            if(!write(LobbyTextNames[i],spots[i].guid,"",spots[i].where,spots[i].centred,spots[i].color,spots[i].style,false))return false;
         // What to do next, below the buttons, where the game's menus put their descriptions.
         auto& status=add(10);
         if(!free(status,LobbyTextNames[Status],"5b0e7e1fd1c14f3b9d5a6cf3f2a81c08",{Left,1180,1700,600})||!status.String(Sid("text"),"")||
@@ -164,6 +167,7 @@ struct LobbyView {
     std::array<std::string,menu::LobbyTexts> text;
     std::array<const char*,4> label{};
     std::array<bool,4> usable{},shown{};
+    std::array<bool,2> ready{}; // Host, guest.
 };
 struct LobbyInput {
     bool guest{},joined{},busy{}; // busy: another page is open or closing.
@@ -179,11 +183,12 @@ inline LobbyView DescribeLobby(const LobbyInput& in){
     LobbyView v;
     const auto& host=in.guest?in.theirs:in.mine;const auto& guest=in.guest?in.mine:in.theirs;
     v.text[HostTitle]=in.guest?"HOST":"HOST (YOU)";
-    v.text[GuestTitle]=!in.joined?"WAITING FOR A PLAYER":in.guest?"GUEST (YOU)":"GUEST";
-    v.text[Party]=in.joined?"2 / 2":"1 / 2";
+    v.text[GuestTitle]=in.guest?"GUEST (YOU)":"GUEST";
     const auto name=[](const Seat& s){return s.Chosen()?CharacterNames[s.character]:"CHOOSING";};
     v.text[HostName]=name(host);v.text[HostState]=host.Chosen()?"READY":"NOT READY";
-    if(in.joined){v.text[GuestName]=name(guest);v.text[GuestState]=guest.ready?"READY":"NOT READY";}
+    v.text[GuestName]=in.joined?name(guest):"WAITING...";
+    if(in.joined)v.text[GuestState]=guest.ready?"READY":"NOT READY";
+    v.ready={host.Chosen(),in.joined&&guest.ready};
     const bool leaving=in.guest&&(in.theirs.starting||in.theirs.launched);
     if(in.guest){
         v.label={in.mine.ready?"CANCEL READY":"READY","SELECT CHARACTER","LEAVE",""};

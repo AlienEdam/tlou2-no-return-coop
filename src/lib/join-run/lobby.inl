@@ -54,9 +54,22 @@ inline bool WidgetOff(std::uintptr_t widget,bool off) {
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+inline void LobbyPress(unsigned button);
+// A press goes from the button up through its own page and no further. The run menu is
+// beside that page, not above it, so the lobby page needs a handler of its own.
+inline void __fastcall LobbyEvent(void* page,const void* message) {
+    std::uint64_t id{};
+    if(!native::Read(reinterpret_cast<std::uintptr_t>(message),id))return;
+    ++shared.lobbyEvents;
+    const int button=menu::LobbyButton(id);
+    if(button<0||reinterpret_cast<std::uintptr_t>(page)!=lobbyUi.page.Get())return;
+    ++shared.lobbyPresses[static_cast<unsigned>(button)];
+    LobbyPress(static_cast<unsigned>(button));
+}
 inline bool PushLobby(void* stack) {
     __try {
-        reinterpret_cast<void(__fastcall*)(void*,const char*,int,std::uintptr_t)>(native::game+pin::PushPage.rva)(stack,menu::LobbyPageName,1,0);
+        reinterpret_cast<void(__fastcall*)(void*,const char*,int,void(__fastcall*)(void*,const void*))>
+            (native::game+pin::PushPage.rva)(stack,menu::LobbyPageName,1,&LobbyEvent);
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
@@ -112,6 +125,8 @@ inline void DrawLobby(const LobbyOps& ops,std::uintptr_t page,std::uint64_t now)
         if(ops.text(ops.find(page,menu::LobbyTextNames[i]),view.text[i].c_str()))lobbyUi.text[i]=view.text[i];
         else ++shared.progressLabelFailures;
     }
+    for(unsigned i=0;i<menu::LobbyReady.size();++i)
+        if(const auto edge=ops.find(page,menu::LobbyReady[i]))ops.show(edge,view.ready[i]);
     for(unsigned i=0;i<menu::LobbyButtons.size();++i){
         const auto button=ops.find(page,menu::LobbyButtons[i]);
         if(!button)continue;
@@ -119,7 +134,8 @@ inline void DrawLobby(const LobbyOps& ops,std::uintptr_t page,std::uint64_t now)
         std::array<char,65> current{};
         // Stock can write its own label again after a language or state change.
         if(label&&(!native_address::ReadWidgetText(label,current)||std::strcmp(current.data(),view.label[i])))ops.text(label,view.label[i]);
-        if(const auto lock=ops.find(button,"lock"))ops.show(lock,false); // Greyed is enough.
+        // Unselected buttons are grey too, so one that cannot be used also has the lock.
+        if(const auto lock=ops.find(button,"lock"))ops.show(lock,!view.usable[i]);
         ops.show(button,view.shown[i]);
         ops.off(button,!view.usable[i]);
     }
