@@ -74,12 +74,13 @@ class Exchange {
     unsigned replyProvider_{};
     trace::Context context_{};
     std::uint64_t guestAttempt_{};
-    // A waiting menu HOST asks the two servers in turn. Both see every guest.
+    // A waiting menu HOST asks both servers at full speed while there is plenty left,
+    // about the first minute. Then it asks them in turn. Most guests reach both.
     Allowance own_;
     Allowance* allowance_;
     unsigned turn_{},failsInRow_[2]{};
     std::uint64_t asked_[2]{};
-    static constexpr std::uint64_t Spare=20,Least=5,AloneMs=1400,SameServerMs=2900,SavingMs=5500,AnswerMs=15000,RefusedMs=10000;
+    static constexpr std::uint64_t Plenty=30,Spare=20,Least=5,SameServerMs=2900,SavingMs=5500,AnswerMs=15000,RefusedMs=10000;
     template<class Transport> bool Refused(Transport& transport,unsigned i,std::uint64_t now){
         if constexpr(requires{transport.Limited(i);})if(transport.Limited(i)){
             allowance_->Empty(i,now);Note(now,"http","rate_limited",i);return true;
@@ -92,9 +93,8 @@ class Exchange {
     }
     bool Due(unsigned i,std::uint64_t now){
         const auto left=allowance_->Left(i,now);
-        if(Expecting(now)&&left>=Least)return true;
-        // While the other server fails, this one carries the wait as long as it can afford to.
-        return !asked_[i]||now>=asked_[i]+(left>2*Spare&&failsInRow_[1-i]?AloneMs:left>Spare?SameServerMs:left>=Least?SavingMs:RefusedMs);
+        if(left>Plenty||(Expecting(now)&&left>=Least))return true;
+        return !asked_[i]||now>=asked_[i]+(left>Spare?SameServerMs:left>=Least?SavingMs:RefusedMs);
     }
     void Note(std::uint64_t now,const char* step,const char* why,unsigned i)const{
         trace::Record(context_,now,step,why,i+1,guestAttempt_);
@@ -359,7 +359,7 @@ public:
         const auto reserve=budget_+WorkerIntervalMs;
         const auto pollBy=menuLookup?(replyBy>reserve?replyBy-reserve:0):state.deadline;
         bool attempted=false,online=false;
-        const bool both=waiting&&Expecting(now);
+        const bool both=waiting&&(Expecting(now)||(std::min)(allowance_->Left(0,now),allowance_->Left(1,now))>Plenty);
         // A server that fails is looked at again after the one that works, so it never delays a guest.
         const unsigned first=!waiting?0:failsInRow_[0]!=failsInRow_[1]?unsigned(failsInRow_[0]>failsInRow_[1]):turn_;
         for(unsigned n=0;n<2&&!result.remote;++n){
@@ -395,11 +395,10 @@ public:
                         break;
                     }
                     Note(clock(),"poll","read_failed",i);
-                    // Leave a server that keeps failing alone for longer, as long as the other one works.
                     const bool refused=Refused(transport,i,clock());
                     ++failsInRow_[i];
                     attempted=true;
-                    retry_[i]=clock()+(!state.menuTag?retryMs_:refused?waiting?RefusedMs:5000:waiting&&failsInRow_[i]>=3&&!failsInRow_[1-i]?8000:retryMs_);
+                    retry_[i]=clock()+(!state.menuTag?retryMs_:refused?waiting?RefusedMs:5000:retryMs_);
                     continue;
                 }
             }

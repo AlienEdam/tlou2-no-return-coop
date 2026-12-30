@@ -65,6 +65,7 @@ struct Case {
     int down=-1;Time slow{};
     bool drained{}; // Something else behind the same address has used everything up.
     int guestDown=-1; // Only the guest cannot reach this one.
+    int back=-1; // The host could not reach this one until the guest pressed JOIN.
 };
 struct Outcome {bool joined{},warned{};Time took{};unsigned refused{};};
 inline Outcome Play(const Case& c,unsigned seed){
@@ -83,6 +84,7 @@ inline Outcome Play(const Case& c,unsigned seed){
         listen(begin);BeginMenuDirect(s,host->svc,begin);listen(begin+10);
         host->svc.path.advertised=net::hostEp;host->due=begin+10;host->line.slow=c.slow;
         if(c.down>=0)host->line.up[c.down]=false;
+        if(c.back>=0)host->line.up[c.back]=false;
     };
     open();
     if(c.drained)for(unsigned i:{0u,1u})servers.used[{1,i}]={0,begin};
@@ -90,6 +92,7 @@ inline Outcome Play(const Case& c,unsigned seed){
     if(c.again){wait(begin+100000);begin=host->due+1000;open();}
     const Time join=begin+c.arrives+random()%3000;
     wait(join);
+    if(c.back>=0)host->line.up[c.back]=true;
     Side guest(servers,c.sameHouse?1:2,random,guests);
     auto& m=*guest.menu;m.ready=m.menuHooks=true;
     auto& s=host->menu->preRun;
@@ -156,7 +159,11 @@ inline void Run(){
     all(Many("HOST pressed again",{0,false,true},{0,15},3),3700,5000);
     all(Many("only ntfy.sh works",{0,false,false,1},{0,5,30,90},3),6000,9900);
     all(Many("only the second server works",{0,false,false,0},{0,5,30,90},3),6000,9900);
-    all(Many("slow connection",{0,false,false,-1,500},{0,5,90},3),7000,9900);
+    all(Many("slow connection",{0,false,false,-1,500},{0,5,90},3),7500,9900);
+    for(int i:{0,1}){
+        all(Many(i?"guest reaches only ntfy.sh":"guest reaches only the second",{0,false,false,-1,0,false,i},{0,1,5,30,90},3),6500,9900);
+        all(Many("its only server was just down",{0,false,false,-1,500,false,1-i,i},{1,2,5,30,90},3),9900,13000);
+    }
     const auto empty=Many("allowance used up by others",{0,false,false,-1,0,true},{15,40,90},4);
     Check(empty.joined==empty.runs,"a shared address that ran out recovers while the HOST waits");
     Outage();

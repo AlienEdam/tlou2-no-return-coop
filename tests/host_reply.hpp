@@ -249,8 +249,7 @@ inline void SavedAttempt(){
     }
     // A network pass may run at the deadline before the menu retires JOIN.
     guest.Tick(10100,[&](Endpoint to,Span){Check(to==PublicHost,"last probe");++punch;});
-    Check(local==40&&punch==26,"saved send counts");
-    Check(session.Poll(100+setup::RaceMs,{},false,probe)==Failure::NoResponse,"JOIN ends");
+    Check(session.Poll(100+setup::RaceMs,{},false,probe)==Failure::NoResponse&&local==40&&punch==26,"saved send counts");
     setup::AttemptTrace trace;
     // One possible history for the surviving aggregate, not a packet capture.
     unsigned bindings{};

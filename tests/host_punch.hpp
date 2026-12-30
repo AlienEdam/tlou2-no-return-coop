@@ -207,7 +207,6 @@ inline void LateReply(unsigned provider,Return service,Time sendAt,bool lastPoll
     const auto& lost=guest.calls[provider?0:2];
     Check(lost.provider!=provider&&lost.post&&lost.end-lost.begin==1500,"failed provider consumed 1500 ms");
     Check(!pump(2150).remote,"guest checks just before HOST publishes");
-    if(provider)p.Pump(false,start+750); // HOST asks the servers in turn. This makes it the second one's.
     p.Pump(false,start+2250);
     const Time offered=lastPoll?Later+8199:2950;
     Check(pump(offered-50).remote&&guest.now==start+offered&&job.phase==lobby::Phase::Joining&&
@@ -270,8 +269,8 @@ inline void LateOffer(Time duration,bool outage=false){
     Check(guest.calls.size()==32&&guest.calls.back().end==Later+7350,"last empty feed before the offer");
     Check(p.g.path.advertised==net::guestEp&&!p.g.replyPending&&!p.g.path.candidate.port,"M2 waiting for a valid offer");
     host.now=start+Later+7500;
-    Check(!rv::Pump(server,host,p.h,*p.host,host.now).remote&&host.calls.size()==5&&
-          host.calls[1].post&&host.calls[1].end==Later+7600&&host.calls.back().end==Later+7750,"late host offer on both feeds");
+    Check(!rv::Pump(server,host,p.h,*p.host,host.now).remote&&host.calls.size()==6&&
+          host.calls[2].post&&host.calls[2].end==Later+7650&&host.calls.back().end==Later+7800,"late host offer on both feeds");
     guest.nextReadMs=duration;
     const auto offer=poll(Later+8000);
     const auto accepted=Later+8000+duration;
@@ -288,7 +287,7 @@ inline void LateOffer(Time duration,bool outage=false){
     host.now=start+Later+8700;
     const auto answer=rv::Pump(server,host,p.h,*p.host,host.now);
     Check(answer.remote.has_value()==!outage&&!p.h.path.peer.port&&!p.g.path.peer.port,"UDP proof still required");
-    if(!outage)Check(guest.calls.front().end==accepted+50&&host.calls.size()>5&&host.calls[5].end==Later+8750&&
+    if(!outage)Check(guest.calls.front().end==accepted+50&&host.calls.size()>6&&host.calls[6].end==Later+8750&&
                      p.h.path.candidate==net::guestEp,"host fetched the late reply at 8750 ms");
 }
 inline void Timing(){
