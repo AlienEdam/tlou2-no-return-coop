@@ -216,20 +216,38 @@ class Exchange {
         current.expires=now+90000;
     }
     template<class Transport,class Clock>
-    void SendOffer(Transport& transport,const Clock& clock,std::uint64_t deadline) {
+    void SendOffer(Transport& transport,const Clock& clock,std::uint64_t deadline,bool menu,std::uint64_t began,std::uint64_t seconds) {
         if(!offer_||offer_->delivery.wire.empty())return;
         auto& d=offer_->delivery;
         const auto until=(std::min)(deadline,offer_->expires);
         const unsigned first=offer_->provider[0]?0u:1u;
         bool failed=false;
+        std::string feeds[2];
         for(unsigned i:{first,1u-first}){
             const auto now=clock();
             if(d.confirmed[i]||now<d.retry[i]||(!offer_->provider[i]&&!d.retry[i]&&now<retry_[i]))continue;
             const auto limit=(std::min)(until,offer_->Limit(i,now));
-            if(!Deliver(transport,d,i,clock,limit)&&d.retry[i]>now)failed=true;
+            if(!Deliver(transport,d,i,clock,limit,menu?&feeds[i]:nullptr)&&d.retry[i]>now)failed=true;
         }
         if(d.confirmed[0]||d.confirmed[1])failedWrites_=0;
         else if(failed)++failedWrites_;
+        // The feed that confirmed this offer can already hold the request of a guest who
+        // cancelled and pressed JOIN again. Answer that one instead of this. Ends d.
+        const auto old=offer_->request;
+        for(unsigned i:{0u,1u}){
+            auto lines=Recent(feeds[i]);
+            while(!lines.empty()){
+                const auto end=lines.find('\n');
+                auto line=lines.substr(0,end);
+                if(line.ends_with('\r'))line.remove_suffix(1);
+                const auto at=clock();
+                if(auto message=cipher_.Open(line,seconds+(at-began)/1000);message&&message->kind==Kind::Request)
+                    ObserveRequest(*message,i,at);
+                if(end==lines.npos)break;
+                lines.remove_prefix(end+1);
+            }
+        }
+        if(offer_->request!=old)nextPoll_=clock();
     }
     void Handle(unsigned provider,const Message& message,const State& state,const std::string& local,
                 std::uint64_t now,Result& result) {
@@ -318,7 +336,7 @@ public:
         // Do not wait for the next feed poll, or start another poll ahead of a retry.
         const unsigned failures=state.menuTag?3u:2u; // One bad moment is not an outage.
         if(offer_&&offer_->Retry(now,budget_)<=now){
-            SendOffer(transport,clock,state.deadline);
+            SendOffer(transport,clock,state.deadline,state.menuTag!=0,now,seconds);
             result.unavailable=failedRounds_>=failures||failedWrites_>=failures;
             result.ready=!result.unavailable&&failedRounds_==0;
             return result;
@@ -450,7 +468,7 @@ public:
                         nextPoll_=at+1000;
                     }
                 }
-                SendOffer(transport,clock,state.deadline);
+                SendOffer(transport,clock,state.deadline,state.menuTag!=0,now,seconds);
             }
             result.unavailable=failedRounds_>=failures||failedWrites_>=failures;
             result.ready=online&&!result.unavailable;

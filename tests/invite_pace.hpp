@@ -149,6 +149,34 @@ inline void Outage(){
     host.line.up[1]=true;const auto back=host.due;
     until(back+13000);Check(!host.svc.lobby.MenuUnavailable(),"cleared soon after one server is back");
 }
+// A guest cancels and presses JOIN again while the host is still posting its first
+// offer. The readback of that offer already holds the new request.
+inline void PressedAgain(){
+    std::mt19937 random(7);Servers servers;lobby::Allowance hosts;
+    Side host(servers,1,random,hosts);
+    auto& m=*host.menu;m.ready=m.menuHooks=true;Check(m.BeginHosting(),"HOST");
+    Check(m.preRun.Poll(100,{},false,[](auto,const auto&){})==Failure::None,"listeners");
+    BeginMenuDirect(m.preRun,host.svc,100);host.svc.path.advertised=net::hostEp;host.due=200;
+    lobby::Cipher guest(host.svc.lobby.code,host.svc.lobby.menuTag);
+    const auto first=guest.Seal(lobby::GuestRequest(),100000),second=guest.Seal(lobby::GuestRequest(),100000);
+    servers.feeds.topics[1][guest.topic]=first+"\n";
+    struct Late {
+        Line& line;const std::string& request;unsigned posts{};
+        Time Now()const{return line.now;}
+        bool Limited(unsigned i)const{return line.Limited(i);}
+        bool GetUntil(unsigned i,const std::string& t,std::string& b,Time until){return line.GetUntil(i,t,b,until);}
+        bool PostUntil(unsigned i,const std::string& t,const std::string& b,Time until){
+            if(!posts++)line.servers.feeds.topics[i][t]+=request+"\n";
+            return line.PostUntil(i,t,b,until);
+        }
+    } late{host.line,second};
+    lobby::Exchange exchange(host.svc.lobby.code,host.svc.lobby.menuTag,&hosts);
+    const auto seen=[]{unsigned n{};for(const auto& e:lobby::trace::events)n+=e.step&&!std::strcmp(e.step,"lookup_received")&&!std::strcmp(e.reason,"ok");return n;};
+    lobby::trace::events={};lobby::trace::count=0;
+    host.line.now=200;rv::Pump(exchange,late,host.svc,m,200);
+    Check(late.posts&&seen()==2,"the new request is found with the old offer");
+    lobby::trace::events={};lobby::trace::count=0;
+}
 inline void Run(){
     const bool enabled=std::exchange(setup::enabled,true),allowed=std::exchange(setup::internetAllowed,true);
     const auto ticket=setup::requested.load();
@@ -172,6 +200,7 @@ inline void Run(){
     const auto empty=Many("allowance used up by others",{0,false,false,-1,0,true},{15,40,90},4);
     Check(empty.joined==empty.runs,"a shared address that ran out recovers while the HOST waits");
     Outage();
+    PressedAgain();
     setup::requested=ticket;setup::internetAllowed=allowed;setup::enabled=enabled;
     std::puts("PASS r840 a HOST can wait ten minutes without using up the invite servers, joins as fast as before, outages shown late and cleared");
 }
