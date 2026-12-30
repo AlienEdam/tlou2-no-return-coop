@@ -106,6 +106,12 @@ inline unsigned Character(){
     unsigned id{};
     return mem::Player(0)&&mem::Read(mem::game+0x4162d0c,id)&&id<voice_lines::Characters?id:voice_lines::Characters;
 }
+// Not guarded here: a fault has to reach Frame, which then turns the wheel off.
+inline bool Visibility(Ptr widget,bool& on){
+    Ptr table{},query{};
+    if(!widget||!mem::Read(widget,table)||!mem::Read(table+0x2f0,query)||!query)return false;
+    on=reinterpret_cast<bool(__fastcall*)(Ptr)>(query)(widget);return true;
+}
 struct Game {
     POINT cursor{};
     bool Available()const{return available;}
@@ -142,7 +148,7 @@ struct Game {
     void Show(){native::Show(native::Root,true);native::Show(Ring,true);}
     bool Hide(){
         native::Show(native::Root,false);
-        bool on{};return partner_hud::Visible(stock::Widget(native::Root),on)&&!on;
+        bool on{};return Visibility(stock::Widget(native::Root),on)&&!on;
     }
     void Layout(unsigned character){native::Layout(character);}
     void Mark(unsigned character,unsigned hover){
@@ -159,7 +165,7 @@ struct Game {
         reinterpret_cast<void*(__fastcall*)(Ptr,float*)>(mem::game+retail::voice_wheel::ReadPivotSs)(aim+0x188,screen);
         reinterpret_cast<void(__fastcall*)(Ptr,const float*)>(mem::game+retail::voice_wheel::PivotSs)(picture+0x188,screen);
     }
-    bool Visible()const{bool on{};return partner_hud::Visible(stock::Widget(Ring),on)&&on;}
+    bool Visible()const{bool on{};return Visibility(stock::Widget(Ring),on)&&on;}
     void Fault(){++faults;available=false;}
     void Opened(){++opened;}
     void Refused(Block why){lastBlock=static_cast<unsigned>(why);}

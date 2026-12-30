@@ -196,6 +196,24 @@ inline void Frames(){
         Play p;p.w.root=true;p.Open();p.w.available=false;p.Step(true);Check(!p.w.shown&&!p.w.steer,"hidden when it turns off");
     }
 }
+struct Seen {bool answered{},on{},fault{};};
+inline Seen Look(std::uintptr_t widget){
+    Seen s;
+    __try{s.answered=wheel::native::Visibility(widget,s.on);}__except(EXCEPTION_EXECUTE_HANDLER){s.fault=true;}
+    return s;
+}
+inline void Query(){
+    static bool answer;static bool throws;
+    using Fn=bool(__fastcall*)(std::uintptr_t);
+    static const Fn query=[](std::uintptr_t){if(throws)RaiseException(0xe0000001,0,0,nullptr);return answer;};
+    std::array<std::uintptr_t,0x300/8> table{};table[0x2f0/8]=reinterpret_cast<std::uintptr_t>(query);
+    std::uintptr_t widget=reinterpret_cast<std::uintptr_t>(table.data());
+    const auto at=reinterpret_cast<std::uintptr_t>(&widget);
+    throws=false;answer=true;auto s=Look(at);Check(s.answered&&s.on&&!s.fault,"visible");
+    answer=false;s=Look(at);Check(s.answered&&!s.on&&!s.fault,"hidden");
+    s=Look(0);Check(!s.answered&&!s.fault,"a missing menu is no fault");
+    throws=true;s=Look(at);Check(s.fault&&!s.answered,"a fault in the game's answer is not swallowed");
+}
 inline void Optional(){
     namespace pm=standalone::pin_match;
     static unsigned failures;failures=0;
@@ -207,7 +225,7 @@ inline void Optional(){
     pm::startup=before;
 }
 inline void Run(){
-    Table();Choice();Mouse();Frames();Optional();Wire();
+    Table();Choice();Mouse();Frames();Query();Optional();Wire();
     std::cout<<"PASS r836 voice wheel: 12 characters with eight lines, hold and release, mouse kept from the camera, both message forms\n"
         "PASS r837 voice wheel closes for pauses, loads, open pages and faults, uses its menu again and never stops the co-op start\n";
 }
