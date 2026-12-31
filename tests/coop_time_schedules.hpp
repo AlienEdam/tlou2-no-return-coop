@@ -3,7 +3,7 @@
 // remembers which input or state was delivered, never decoding the wire.
 enum class Fault {
     Pairing,Run,Loading,Mode,Map,Start,Trial,Seat,Count,Budget,Held,Callback,Clock,
-    Value0,Value1,Value2,Value3,Value4,Path,Box,Commit,LostPoll,Page,Button,Top,List,Paused,Result,Size
+    Value0,Value1,Value2,Value3,Value4,Path,Box,Commit,LostPoll,Size
 };
 struct Model {
     unsigned main=4,bag=1;
@@ -20,34 +20,12 @@ struct Model {
               "both manager clocks and HUD values match delivered physical seconds");
     }
 };
-inline void PageInput(Fault fault){
-    menu::Page page{"page",55,66};
-    menu::Controller ui;
-    const auto event=[&](std::initializer_list<Id> args){
-        return ui.Event(fault==Fault::Page?nullptr:&page,true,{args.begin(),args.size()});
-    };
-    if(fault==Fault::Page||fault==Fault::Button){
-        Check(!event({menu::Probe,fault==Fault::Button?2u:1u})&&!ui.target,"no page or unreadable command stays stock");
-    }
-    ui.target=&page;ui.owned=true;
-    if(fault==Fault::Result){
-        Check(!event({menu::Result,55,0,2}),"failed stack confirmation");
-    }else{
-        auto action=event({menu::Select,55,fault==Fault::Top?UINT64_MAX:66,fault==Fault::List?2u:1u,
-                           fault==Fault::Button?2u:0u,fault==Fault::Paused?2u:0u});
-        Check(action==(fault==Fault::Page?unsigned(menu::Action::Navigate):0u),"only usable page inputs affect controls");
-    }
-    Check(ui.target==&page&&ui.owned,"bad observation cannot retire the owned page");
-    Check(ui.Step(&page,true,false,false,66,true)==menu::Action::Navigate&&
-          ui.Step(&page,true,false,true,66,true)==menu::Action::Pop,"restored controls close the same page");
-}
 struct Station {
     hp::ScriptClock vm;
     bool complete{};
     void Sample(Pair& pair,bool host,unsigned second,bool open,Fault fault,const Model& expected){
         auto& c=host?pair.h:pair.g;
         const auto now=pair.now;
-        if(fault>=Fault::Page&&fault<Fault::Size)PageInput(fault);
         if(complete)return;
         const auto observe=[&](Fault bad){
             hp::Observation o{bad!=Fault::Pairing,bad!=Fault::Run,bad!=Fault::Loading,false,
@@ -74,7 +52,7 @@ struct Station {
             return vm.Commit(c,values,inputs);
         };
         auto result=apply(fault,false);
-        if(fault<Fault::Page){
+        if(fault<Fault::Size){
             Check(result==hp::Wait||result==hp::RetryRead,"failed input cannot release a script or write either clock");
             if(fault<=Fault::Trial)Check(pair.Send(host).empty(),"unknown room blocks transmission");
             result=apply(Fault::Size,fault==Fault::LostPoll);

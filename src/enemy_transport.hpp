@@ -33,7 +33,7 @@
 #include "coop_death_scene.hpp"
 #include "assault_clock.hpp"
 #include "hunted_preparation.hpp"
-#include "coop_pause.hpp"
+#include "shared_pause.hpp"
 #include "assault_director.hpp"
 #include "assault_members.hpp"
 #include "bystander_wire.hpp"
@@ -142,7 +142,6 @@ inline std::atomic<std::uint64_t> scopeVersion{1},hostCensusScope{};
 inline nr_enemy::Link CurrentLink(){return channel.Context(GetTickCount64());}
 inline void Clear(){
     hunted_prep::channel.Route({},false,false,false,hunted_prep::Reading::Left);
-    coop_pause::liveUntil=0;
     stage_priority::decisions.Route(0,false);
     engaged::state.Route(0,false);
     pair_direction::channel.Connect(0,0);

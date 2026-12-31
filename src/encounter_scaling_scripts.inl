@@ -3,7 +3,7 @@
 namespace scaling_vm {
 #include "theater_script.inl"
 enum class Edit { Clock,Spawn,Full,Health,Garage,PhaseMain,Attached,Listener,Thresholds,Released,Split,
-                  Received,Entered,Restored,Detached,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals,ArcadeThreshold,ArcadeTrigger,ArcadeMembers,ArcadeTimer,Preparation,BagOpen,BagClose,PrepEnd,LiveMenu,
+                  Received,Entered,Restored,Detached,Attacked,Inactive,Reset,FirstArrivals,SecondArrivals,ArcadeThreshold,ArcadeTrigger,ArcadeMembers,ArcadeTimer,Preparation,BagOpen,BagClose,PrepEnd,
     CourtOpening,CourtWait,CourtMembers,CourtPhase,CourtSet,Rifle,CombatPoll,SearchDeath,SearchTension,MolotovWait,Molotov,RevolverWait,Revolver,Handover,CourtRequest,MainBar,DetachedBar,RatResults,AwaitRun,EnterHub,Progress};
 struct Route {
     const char* manager;const char* state;const char* track;unsigned index,kind;Id event,hash;
@@ -34,7 +34,6 @@ constexpr Route routes[]{
     {"ss-survival-manager","--all--","main",0,2,Sid("backpack-closed"),0xa1356fb5dc995588,Edit::BagClose},
     {"ss-survival-manager","--all--","main",1,2,Sid("backpack-closed"),0x1e0d25d726330b7c,Edit::BagClose},
     {"ss-survival-manager","survival-preparation","main",6,0,0,0xa4e6c5523f88198f,Edit::PrepEnd},
-    {"ss-encounter-manager","--script--","main",0,3,0,0x1f9a9fb03a06174d,Edit::LiveMenu,{8}},
     {"ss-theater-infected-fight","threshold","first",3,0,0,0xf624b1524c26b000,Edit::FirstArrivals},
     {"ss-theater-infected-fight","threshold","second",2,0,0,0xb2967fb8db75757e,Edit::SecondArrivals},
     {"ss-t2r-flo-arcade-bloater-fight-reinforcements","wait-reinforce","main",0,0,0,0xcc895b0024836ab3,Edit::ArcadeThreshold},
@@ -249,7 +248,6 @@ inline bool ExtendRules(const Route& route,Lambda fn,std::vector<Id> words,Progr
         if(!SetupBoss(c,fn.count,boss_rooms::Court))return false;
     }else if(route.edit==Edit::CourtPhase||(route.edit>=Edit::Garage&&route.edit<=Edit::Restored))
         PhaseScript(c,route,fn.count);
-    else if(route.edit==Edit::LiveMenu)PauseMenu(c);
     else if(route.edit==Edit::AwaitRun){
         // Stock already waits here for the vendor script, with a run of its own that
         // the other hideout scripts can read. Wait on for the host's run, then make

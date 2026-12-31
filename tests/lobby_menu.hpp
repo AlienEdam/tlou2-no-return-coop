@@ -108,7 +108,7 @@ inline void Document(){
             for(const auto& card:LobbyPictures)for(unsigned low=0;low<2;++low)if(IsString(n,Sid("name"),card[low])){
                 Check(IsString(n,Sid("path"),NoPicture)&&IsString(n,Sid("scaleMode"),"StretchAspect"),"empty picture");++pictures;
                 if(!low)area(n,0,0,0); // The lower one takes its place, never beside it.
-                else Check(number(n,"pivotAs.x")+number(n,"rectSizeDelta.width")<=3020&&number(n,"pivotAs.x")>2502,"lower picture inside its half");
+                else Check(number(n,"pivotAs.x")+number(n,"rectSizeDelta.width")<=3070&&number(n,"pivotAs.x")>2392,"lower picture inside its half");
             }
             // READY stands where NOT READY does. Only one of them ever shows.
             if(IsString(n,Sid("class"),"Text")&&!word)area(n,0,0,0);

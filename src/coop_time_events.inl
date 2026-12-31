@@ -2,17 +2,8 @@
 bool CoopTimeEvent(std::uint64_t* out,std::span<const std::uint64_t> a){
     namespace vm=assault_director::script::scaling_vm;
     namespace hp=hunted_prep;
-    namespace ui=coop_pause;
     if(a.empty())return false;
     const auto cmd=a[0];
-    if(cmd==ui::Probe||cmd==ui::Select||cmd==ui::Path||cmd==ui::Result){
-        const auto now=GetTickCount64();
-        const auto* page=ui::pages.current.load();
-        const bool live=ui::enabled&&callbacksReady&&!nj::practiceProfile&&now<ui::liveUntil.load()&&
-            !actors::departing&&nj::shared.actorAllowed;
-        *out=ui::menu.Event(page,live,a);
-        return true;
-    }
     if(cmd!=vm::BeginPrep&&cmd!=vm::RunPrep&&cmd!=vm::ReadPrep&&cmd!=vm::CommitPrep&&
        cmd!=vm::OpenBag&&cmd!=vm::CloseBag&&cmd!=vm::EndPrep)return false;
     *out=hp::RetryRead;

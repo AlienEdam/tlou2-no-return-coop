@@ -142,6 +142,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"playerHitFeedback\":"<<player_feedback::journal.Json();
     victim_camera::Status(out);
     out<<",\"downedWatch\":";downed_watch::journal.Json(out);
+    out<<",\"sharedPause\":";shared_pause::channel.Json(out,shared_pause::native::installed,shared_pause::native::blocked.load(),GetTickCount64());
     out<<",\"postureTrace\":";posture_trace::journal.Json(out,posture_trace::native::installed);
     out<<",\"ownArrows\":";player_throw_arrow::journal.Json(out);
     out<<",\"enemyDetail\":";enemy_detail::journal.Json(out);
@@ -634,7 +635,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
         lastRunLive=run.live;
         standalone::reports::Status(role==Role::Host,run.live,static_cast<unsigned>(session->CurrentSeq()));
         encounter_scaling::HuntedEncounter::Key huntedRoom{};
-        bool leaveRoom=false;
+        bool leaveRoom=false,pauseTogether=false;
         std::uint64_t attempt{},bossMap{};
         bool leavingBoss{};
         {
@@ -658,8 +659,8 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 run.ended||scene==nj::Scene::Hub||scene==nj::Scene::Menu||nj::practiceProfile,place.node,place.start};
             hunted_prep::channel.Route(preparation,host,session->SupportsPreparation(),matching,observation.Read(preparation));
             const bool playing=run.live&&(scene==nj::Scene::Hub||scene==nj::Scene::Encounter);
-            coop_pause::liveUntil=playing&&admitted&&session->PeerPresent(now)&&!session->SameRole()&&
-                !nj::practiceProfile&&readPairing&&view.paired?now+500:0;
+            shared_pause::channel.Link({boots.host,boots.guest,host});
+            pauseTogether=playing&&admitted&&session->PeerPresent(now)&&!session->SameRole()&&!nj::practiceProfile;
             world_resources::Link(room,boots,host,session->SupportsSharedResources(),matching,
                                   scene==nj::Scene::Hub||scene==nj::Scene::Menu,shotPair&&session->SupportsSharedResources());
         }
@@ -729,6 +730,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                     if(scoring&&scoreboard::Decode(*signer,wire,packet)&&scoring==packet.room)scoreboard::ledger.Receive(packet);
                     return true;
                 }
+                if(shared_pause::channel.Receive(*signer,wire,now))return true;
                 if(world_resources::Receive(*signer,wire))return true;
                 if(world_resources::loot::Receive(*signer,wire))return true;
                 if(boss_schedule::channel.Receive(*signer,wire,now,readAt,enemies::scopeVersion.load()))return true;
@@ -794,6 +796,7 @@ void NetworkLoop(std::optional<Udp>& transport,std::uint16_t basePort,bool inter
                 scoreLease.Renew(scoring,now);scoreSigner=signer;scorePeer=peer;
             }
             if(auto packet=scoreboard::ledger.Send(scoring,now))send(scoreboard::Encode(*signer,*packet));
+            shared_pause::channel.SendDue(*signer,now,pauseTogether,send);
             world_resources::SendDue(*signer,now,lastResourceSend,send);
             world_resources::loot::SendDue(*signer,now,lastLootSend,send);
             enemies::Send(now,send);guest_combat::channel.Flush(now,send);host_wounds::channel.Flush(now,send);

@@ -1,10 +1,8 @@
 #pragma once
 #include "../src/hunted_adapter.hpp"
-#include "../src/coop_pause.hpp"
 
 namespace coop_time_tests {
 namespace hp=standalone::hunted_prep;
-namespace menu=standalone::coop_pause;
 using Id=hp::Id;
 using Packet=std::vector<std::uint8_t>;
 constexpr hp::Room room{33,44,55,1,1};
@@ -340,104 +338,9 @@ inline void RoomReadings(nr_enemy::Signer& signer){
 }
 #include "coop_time_schedules.hpp"
 #include "coop_time_departure.hpp"
-inline void Menu(){
-    using namespace menu;
-    using native_join::menu::Container;
-    using native_join::menu::Sid;
-    Id key=Sid("name"),nodesKey=native_join::menu::NodesKey;
-    Id label1=reinterpret_cast<Id>("buttonResume"),label2=reinterpret_cast<Id>("buttonOptions");
-    std::uint8_t text=4,array=5,object=6,types[]={6,6};
-    Container first{6,{},1,&label1,&text,&key},second{6,{},1,&label2,&text,&key};
-    Id items[]={reinterpret_cast<Id>(&first),reinterpret_cast<Id>(&second)};
-    Container nodes{5,{},2,items,types,{}};
-    Id base=reinterpret_cast<Id>(&nodes);
-    Container root{6,{},1,&base,&array,&nodesKey};
-    Id addr=reinterpret_cast<Id>(&root);Container doc{5,{},1,&addr,&object,{}};
-    Page page{};
-    Check(!Identify("menu/pause-card",&doc,page)&&Identify("menu/page-pause.widget",&doc,page)&&
-          page.top==Sid("canvas.hudRoot.hudMenuStack.menu/page-pause"),"recognize a loaded pause document");
-    Catalogue cat;cat.Loaded(&root,page);
-    Page other{};Check(Identify("pc/page-pause",&doc,other),"second loaded candidate");
-    cat.Loaded(&doc,other);Check(!cat.current.load(),"ambiguous page stays stock");cat.Unloaded(&doc);
-    Check(cat.current.load()&&cat.current.load()->name==page.name,"unload resolves ambiguity");
-    for(bool live:{true,false})for(unsigned phase=0;phase<4;++phase)for(unsigned mask=0;mask<256;++mask){
-        Controller ctl;bool shown=false,prior=false;
-        unsigned wave=0,grab=0,downed=800,movie=0,world=0;
-        for(unsigned j=0;j<8;++j){
-            bool press=(mask&(1u<<j))!=0;
-            const bool scriptedHold=phase==3&&j<2;
-            auto action=ctl.Step(&page,live,scriptedHold,press,shown?page.top:0,shown);
-            auto expected=!live||scriptedHold?Action::Stock:press&&!prior?(shown?Action::Pop:Action::Push):
-                shown?Action::Navigate:Action::Stock;
-            Check(action==expected,"online page edges through waves, grabs, downed and cinematics");
-            if(live&&!scriptedHold&&press&&!prior){
-                if(!shown)Check(ctl.Request(&page,page.name,live)==page.path,"resolved push");
-                shown=!shown;
-                Check(ctl.ResultOf(page.name,shown?page.top:0,shown)==(shown?Action::Navigate:Action::Disable),
-                      "stack confirms press");
-            }
-            prior=press;
-            // Model the separate world consumers. Only the pre-existing cinematic
-            // hold may stop a co-op frame. Menu ownership never spends a grab or down.
-            if(live&&!scriptedHold){
-                ++world;
-                if(!phase)++wave;
-                if(phase==1)grab+=16;
-                if(phase==2)downed-=16;
-                if(phase==3)movie+=16;
-            }
-        }
-        if(live)Check(world==(phase==3?6u:8u)&&wave==(phase==0?8u:0u)&&grab==(phase==1?128u:0u)&&
-            downed==(phase==2?672u:800u)&&movie==(phase==3?96u:0u),"menu preserves independent simulation progress");
-    }
-    // The stack is the oracle. Each slot independently selects normal,
-    // missing, ambiguous or disconnected discovery. A child may cover the
-    // page at any slot. Pop can fail, and the first push can arrive late.
-    for(unsigned mask=0;mask<4096;++mask)for(unsigned delay=0;delay<4;++delay)for(bool fails:{false,true}){
-        Controller c;
-        Check(c.Step(&page,true,false,true,0,false)==Action::Push&&
-              c.Request(&page,page.name,true)==page.path,"attempt one push");
-        Check(c.ResultOf(page.name,delay?0:page.top,!delay)==(delay?Action::Stock:Action::Navigate),
-              "missing page leaves both input paths stock");
-        bool removed=false;
-        for(unsigned i=0;i<4&&!removed;++i){
-            const unsigned fault=(mask>>(3*i))&7;
-            const bool live=(fault&3)!=3,child=(fault&4)!=0,down=i%2!=0,shown=i>=delay;
-            const Page* available=(fault&3)==1?nullptr:(fault&3)==2?&other:&page;
-            Check(c.Probe(available,live,down)==&page,"remember requested identity across discovery gaps");
-            const auto action=c.Step(available,live,false,down,shown?(child?42:page.top):0,shown);
-            const auto expected=!shown?Action::Stock:down&&!child?Action::Pop:Action::Navigate;
-            Check(action==expected,"keep controls while visible, never pop a child or suppress a failed push");
-            if(expected==Action::Pop){
-                removed=!fails;
-                Check(c.ResultOf(page.name,fails?page.top:0,fails)==(fails?Action::Navigate:Action::Disable),
-                      "failed pop retains navigation and ownership");
-            }
-        }
-        if(!removed){
-            Check(c.Step(nullptr,false,false,false,page.top,true)==Action::Navigate&&
-                  c.Step(nullptr,false,false,true,page.top,true)==Action::Pop&&
-                  c.ResultOf(page.name,0,false)==Action::Disable,"fresh press closes the same page");
-        }
-        Check(!c.target&&!c.owned&&c.Step(&page,true,false,false,page.top,true)==Action::Stock,
-              "unrelated page remains stock");
-    }
-    Controller c;
-    Check(c.Step(&page,true,false,true,0,false)==Action::Push&&
-          !c.Request(nullptr,page.name,true)&&!c.Request(&other,page.name,true)&&
-          !c.Request(&page,page.name,false)&&!c.target,"failed path lookup cannot claim a page");
-    Check(!c.Probe(nullptr,true,true)&&c.Step(&page,true,false,true,0,false)==Action::Stock,
-          "held stock input cannot open the newly discovered page");
-    Check(c.Request(&page,page.name,true)&&c.ResultOf(page.name,page.top,true)==Action::Navigate&&
-          c.Step(&page,true,true,true,page.top,true)==Action::Stock&&
-          c.Step(&page,true,false,true,page.top,true)==Action::Navigate&&
-          c.Step(&page,true,false,false,0,false)==Action::Stock&&!c.target,"cinematic, release and native Back");
-    std::puts("PASS r764 online pause controller, stock fallback, child pages, refusal and external holds");
-    std::puts("PASS r764 32768 menu schedules against visible stack, delayed push, failed pop and control gaps");
-}
 inline void Run(){
     nr_enemy::Signer signer(encounter_join::Digest{});
     Capability();Boundaries(signer);Reconnect(signer);Schedules(signer);Authority(signer);
-    RoomReadings(signer);InputSchedules(signer);Departures(signer);Menu();
+    RoomReadings(signer);InputSchedules(signer);Departures(signer);
 }
 } // namespace coop_time_tests

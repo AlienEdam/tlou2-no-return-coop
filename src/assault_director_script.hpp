@@ -1,7 +1,6 @@
 #pragma once
 #include "assault_director.hpp"
 #include "hunted_adapter.hpp"
-#include "coop_pause.hpp"
 #include "encounter_scaling.hpp"
 #include "encounter_spawn.hpp"
 #include "spawn_choices.hpp"

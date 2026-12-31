@@ -54,6 +54,7 @@
 #include "breakable_glass_native.hpp"
 #include "door_sync_native.hpp"
 #include "posture_trace_native.hpp"
+#include "shared_pause_native.hpp"
 #include "chain_release_native.hpp"
 #include "level_listener.hpp"
 #include "retail_pins.hpp"
@@ -701,6 +702,7 @@ void ServiceEnemies(void* context,std::uint64_t caller,std::uint64_t symbol,std:
     if(context&&!held&&r15_context::OwnsIdleFrame()){victim_camera::Frame(GetTickCount64());player_feedback::personal::Frame();}
     enemy_ping_game::Script(context,now,held);
     voice_wheel::native::Tick(context,now,held);
+    shared_pause::native::Frame(context); // After the revive, whose list of allowed commands it replaces.
     player_throw_mine::Frame mineFrame(context);
     player_fire_flame::Pump(now,context,!held&&nj::shared.actorAllowed,serial);
     if(context&&!held){
@@ -1402,7 +1404,7 @@ void ConfigureDiagnosticTraces(const wchar_t* ini){
     scoreboard::section::trace.enabled=option(L"TraceStatisticsSection")!=0;
     nj::lobby::trace::enabled=option(L"TraceShortJoin")!=0;
     hunted_prep::enabled=option(L"SharedHuntedPreparation")!=0;
-    coop_pause::enabled=option(L"CoopLivePauseMenu")!=0;
+    shared_pause::native::enabled=option(L"CoopLivePauseMenu")!=0;
     encounter_scaling::traceHunted=option(L"TraceHuntedCap")!=0;
     paired_kill::native::enabled=option(L"TracePairedKills")!=0;
     impact::ring.enabled=option(L"TraceImpactFeedback")||option(L"TraceCameraHistory");
@@ -1550,6 +1552,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
        !Hook(enemy_shots::EmitSite.rva,&enemy_shots::Emit,enemy_shots::stockEmit)||!player_throw_arrow::Install(base)||
        !player_throw_mine::Install(base)||!player_shot_surface::Install(base)||
        !breakables::native::Install(base)||!doors::native::Install(base))return start_report::Refused(__LINE__);
+    shared_pause::native::Install(base); // Without it one player still stops his own game.
     if(downed_watch::journal.enabled)posture_trace::native::Install(base); // Diagnostic: may stay off.
     world_resources::native::processLookup=[](std::uint64_t id){return peer_death_damage::Resolve(gameBase,id);};
     world_resources::native::enemyLookup=[](std::uint64_t id,world_resources::loot::Enemy& enemy){

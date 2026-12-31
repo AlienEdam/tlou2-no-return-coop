@@ -1412,6 +1412,7 @@ static void CombinedReplay(const std::filesystem::path& ini){
 #include "host_reply.hpp"
 #include "setup_menu.hpp"
 #include "lobby_menu.hpp"
+#include "shared_pause.hpp"
 #include "voice_wheel_checks.hpp"
 #include "setup_replay.hpp"
 #include "setup_return.hpp"
@@ -1963,6 +1964,7 @@ int main(int argc,char** argv){
         if(argc==4&&std::string_view(argv[1])=="hunted-births"){hunted_birth_tests::Replay(argv[2],argv[3]);return 0;}
         if(argc==4&&std::string_view(argv[1])=="encounter-buddy"){buddy_tests::Run(argv[2],argv[3]);return 0;}
         if(argc==2&&std::string_view(argv[1])=="coop-time"){coop_time_tests::Run();return 0;}
+        if(argc==2&&std::string_view(argv[1])=="shared-pause"){shared_pause_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="hunted-routing"){hunted_routing_tests::Run();return 0;}
         if(argc==2&&std::string_view(argv[1])=="assault-time"){r70_assault_tests::Units();return 0;}
         if(argc==2&&std::string_view(argv[1])=="wave-stages"){wave_stage_tests::Run();return 0;}
@@ -2273,7 +2275,7 @@ int main(int argc,char** argv){
     r227_tests::Run();
     encounter_scaling_tests::Units();
     boss_phase_tests::Run();
-    coop_time_tests::Run();
+    coop_time_tests::Run();shared_pause_tests::Run();
     play2_tests::Run();
     partner_fire_tests::Run();
     hunted_routing_tests::Run();

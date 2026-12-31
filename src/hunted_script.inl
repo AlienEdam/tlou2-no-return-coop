@@ -1,59 +1,11 @@
 // Included in scaling_vm. These constants are the fields and close function
 // on the stock ss-survival-manager backpack actions, not the active wave loop.
 namespace prep=standalone::hunted_prep;
-namespace pause_ui=standalone::coop_pause;
 constexpr Id Allowance=0xdf79b395afa8f2d6ULL,Held=0x532200d143c3b61aULL,ResumeHud=0xa25a821c23f73c83ULL;
 constexpr Id BeginPrep=Sid("nr-hunted-prep-begin"),RunPrep=Sid("nr-hunted-prep-frame"),
     ReadPrep=Sid("nr-hunted-prep-value"),OpenBag=Sid("nr-hunted-open"),CloseBag=Sid("nr-hunted-close"),
     EndPrep=Sid("nr-hunted-prep-end"),CommitPrep=Sid("nr-hunted-prep-commit");
 
-inline void PauseMenu(Code c){
-    // Twelve Weeks suppresses the stock pause command for this frame and
-    // pushes a normal HUD page. Keep the original manager update in all cases.
-    auto stock=c.Redirect(0);
-    c.Sym(35,Sid("pause"));c.Call(Sid("joypad-command-active?"),36,{35});
-    c.Event(pause_ui::Probe,30,{36});
-    const auto disabled=c.JumpTo(IfNot,30);
-    c.Sym(31,pause_ui::Stack);c.Op(U16,32);
-    const auto inspect=[&]{
-        c.Call(Sid("menu2-get-top-page-in-stack"),33,{31,32});
-        c.Call(Sid("menu2-is-page-on-stack?"),34,{31,30});
-    };
-    const auto matches=[&](pause_ui::Action a){
-        c.Op(U16,39,unsigned(a));c.Op(Equal,39,38,39);
-    };
-    inspect();
-    c.Call(Sid("game-paused?"),37,{32});
-    c.Event(pause_ui::Select,38,{30,33,34,36,37});
-    matches(pause_ui::Action::Push);
-    const auto notPush=c.JumpTo(IfNot,39);
-    c.Event(pause_ui::Path,40,{30});
-    const auto missing=c.JumpTo(IfNot,40);
-    c.Call(Sid("menu2-push-page"),46,{31,40,32});
-    const auto pushed=c.JumpTo(Branch,0);
-    c.Here(notPush);
-    matches(pause_ui::Action::Pop);
-    const auto unchanged=c.JumpTo(IfNot,39);
-    c.Call(Sid("menu2-pop-page"),46,{31,30});
-    c.Here(pushed);
-    // Never suppress stock input on the strength of a request. Check the
-    // actual stack before committing either input change for this frame.
-    inspect();
-    c.Event(pause_ui::Result,38,{30,33,34});
-    c.Here(unchanged);
-    const auto leave=c.JumpTo(IfNot,38);
-    c.Call(Sid("disable-pause-menu/f"),46,{});
-    matches(pause_ui::Action::Navigate);
-    const auto closed=c.JumpTo(IfNot,39);
-    // Twelve Weeks polls pause first. Keep only menu navigation for the
-    // physical player, without stopping CPU actors, clocks or remote input.
-    c.Sym(30,Sid("menu-back"));c.Sym(31,Sid("menu-select"));c.Sym(32,Sid("menu-left"));
-    c.Sym(33,Sid("menu-up"));c.Sym(34,Sid("menu-right"));c.Sym(35,Sid("menu-down"));
-    c.Sym(36,Sid("menu-up-hold"));c.Sym(37,Sid("menu-down-hold"));c.Sym(38,Sid("menu-select-vc"));
-    c.Call(Sid("joypad-disable-all-commands-except"),46,{30,31,32,33,34,35,36,37,38});
-    for(auto at:{disabled,leave,missing,closed})c.Here(at);
-    c.Resume(0,stock);
-}
 inline void Preparation(Code c,Edit edit){
     auto stock=c.Redirect(0);
     if(edit!=Edit::Preparation){

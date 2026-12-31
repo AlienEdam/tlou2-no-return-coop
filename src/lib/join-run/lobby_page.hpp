@@ -131,8 +131,8 @@ public:
         };
         constexpr auto Head="menu-header",Small="menu-tooltip",White="t2-white",Grey="t2-med-grey",Line="t2-menu-line",Bright="t2-yellow";
         // One card for each player: the picture on the left, then who it is, the character and ready or not.
-        constexpr float CardX=2490,CardWidth=1230,CardHeight=420,TopCard=360,NextCard=TopCard+CardHeight+36,Edge=12;
-        constexpr float TextX=CardX+530,TextWidth=660;
+        constexpr float CardX=2380,CardWidth=1340,CardHeight=700,TopCard=300,NextCard=TopCard+CardHeight+36,Edge=12;
+        constexpr float TextX=CardX+690,TextWidth=620;
         constexpr auto row=[](float x,float middle,float width){return Box{x,middle-35,width,70};};
         if(!fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c10",{CardX,TopCard,CardWidth,CardHeight},nullptr,0xb0)||
            !fill("5b0e7e1fd1c14f3b9d5a6cf3f2a81c11",{CardX,NextCard,CardWidth,CardHeight},nullptr,0xb0)||
@@ -150,15 +150,16 @@ public:
                 image.Set(Alpha,1,0xff)&&image.Set(Sid("tint.start"),1,0xffffffff)&&image.Set(Sid("tint.end"),1,0xffffffff);
         };
         // The pictures are 600 wide and 662 high, those of Lev and Yara 386 and 360. All are cut off at
-        // the bottom, so they stand on the bottom of the card.
-        constexpr float Tall=400,Low=288,Centre=CardX+262;
+        // the bottom, so they stand on the bottom of the card. The game draws them without smaller
+        // copies, so at half their size or less the edges get rough: 680 of 2160 lines is 453 at 1440p.
+        constexpr float Tall=680,Low=372,Wide=616,Centre=CardX+350;
         for(unsigned i=0;i<2;++i){
             const float bottom=(i?NextCard:TopCard)+CardHeight;
-            if(!picture(LobbyPictures[i][0],i?"5b0e7e1fd1c14f3b9d5a6cf3f2a81c52":"5b0e7e1fd1c14f3b9d5a6cf3f2a81c50",{Centre-182,bottom-Tall,364,Tall})||
-               !picture(LobbyPictures[i][1],i?"5b0e7e1fd1c14f3b9d5a6cf3f2a81c53":"5b0e7e1fd1c14f3b9d5a6cf3f2a81c51",{Centre-240,bottom-Low,480,Low}))return false;
+            if(!picture(LobbyPictures[i][0],i?"5b0e7e1fd1c14f3b9d5a6cf3f2a81c52":"5b0e7e1fd1c14f3b9d5a6cf3f2a81c50",{Centre-Wide/2,bottom-Tall,Wide,Tall})||
+               !picture(LobbyPictures[i][1],i?"5b0e7e1fd1c14f3b9d5a6cf3f2a81c53":"5b0e7e1fd1c14f3b9d5a6cf3f2a81c51",{Centre-Wide/2,bottom-Low,Wide,Low}))return false;
         }
         struct Spot {const char* guid;Box where;bool centred;const char* color;const char* style;};
-        constexpr float Role=110,Who=205,State=312; // From the top of a card.
+        constexpr float Role=245,Who=340,State=447; // From the top of a card.
         constexpr std::array<Spot,Status> spots{{
             {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c01",row(TextX,TopCard+Role,TextWidth),false,Grey,Small},
             {"5b0e7e1fd1c14f3b9d5a6cf3f2a81c02",row(TextX,TopCard+Who,TextWidth),false,White,Head},
