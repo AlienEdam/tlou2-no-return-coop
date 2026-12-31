@@ -7,6 +7,7 @@
 #include "coop_revive_target.hpp"
 #include "coop_revive_play.hpp"
 #include "downed_watch.hpp"
+#include "posture_trace_native.hpp"
 #include "game_input.hpp"
 #include "victim_camera_view.hpp"
 
@@ -77,6 +78,13 @@ inline void WatchDown(void* vm,const coop_revive_play::Seats& s,const coop_reviv
             std::uint64_t out{};
             if(play::input::Invoke(play::input::Command,vm,&camera,out))r.camera=out!=0;
             if(play::input::Invoke(play::input::Command,vm,&move,out))r.move=out!=0;
+            // Why the game would refuse a key press to stand.
+            std::uintptr_t controller{};
+            if(s.object[0]&&mem::Read(s.object[0]+posture_trace::Controller,controller)){
+                r.stance=posture_trace::ReadState(controller,read);
+                const auto a=posture_trace::native::Ask(s.object[0],r.stance.prone);
+                r.mayStand={a.player,a.room,a.height};
+            }
             return true;
         });
         const auto manager=victim_camera::Viewport(s.object[0]).manager;

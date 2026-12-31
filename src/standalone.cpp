@@ -53,6 +53,7 @@
 #include "player_shot_surface.hpp"
 #include "breakable_glass_native.hpp"
 #include "door_sync_native.hpp"
+#include "posture_trace_native.hpp"
 #include "chain_release_native.hpp"
 #include "level_listener.hpp"
 #include "retail_pins.hpp"
@@ -1549,6 +1550,7 @@ bool Prepare(std::uintptr_t base,bool withPractice,std::string_view imageHash) {
        !Hook(enemy_shots::EmitSite.rva,&enemy_shots::Emit,enemy_shots::stockEmit)||!player_throw_arrow::Install(base)||
        !player_throw_mine::Install(base)||!player_shot_surface::Install(base)||
        !breakables::native::Install(base)||!doors::native::Install(base))return start_report::Refused(__LINE__);
+    if(downed_watch::journal.enabled)posture_trace::native::Install(base); // Diagnostic: may stay off.
     world_resources::native::processLookup=[](std::uint64_t id){return peer_death_damage::Resolve(gameBase,id);};
     world_resources::native::enemyLookup=[](std::uint64_t id,world_resources::loot::Enemy& enemy){
         nr_enemy::View row;

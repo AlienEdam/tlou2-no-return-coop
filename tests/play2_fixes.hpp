@@ -166,7 +166,32 @@ inline void Downed(){
     Check(limits.rows[0][0]==dw::Limit{1,0,2,true,true}&&limits.rows[0][1]==dw::Limit{2,1,1,true,false},
         "a separate block on the camera is told apart from our own allowed list");
     put(set+0x20,int{9});Check(dw::ReadLimits(image,camera,move,read).count[0]==-1,"an impossible count is refused");
-    dw::Row r{};r.limits=limits;j->Put(r);std::ostringstream text;j->Json(text);
+    // The game's own posture state, and who changed it.
+    namespace pt=standalone::posture_trace;
+    constexpr Id control=0x50000,handle=0x60000,heap=0x70000,process=heap+0x40;
+    put(control+0xe0,int{0});put(control+0xe4,int{2});
+    Check(pt::ReadState(control,read)==pt::State{0,2,{}},"no prone process");
+    put(control+0x118,handle);put(control+0x120,std::uint32_t{0x40});put(control+0x124,std::uint32_t{77});
+    put(handle+8,heap);put(process+0x78,std::uint32_t{76});
+    Check(!pt::ReadState(control,read).prone.alive,"an ended prone process is not read");
+    put(process+0x78,std::uint32_t{77});put(process+0x223,std::uint8_t{1});put(process+0x2b0,int{2});put(process+0x2b8,int{0});
+    const auto stance=pt::ReadState(control,read);
+    Check(stance.prone==pt::Process{true,process,1,2,0},"the live prone process is read");
+    Check(pt::ReadState(0,read)==pt::State{}&&pt::ReadState(0x99000,read)==pt::State{},"an unreadable controller is empty");
+    auto journal=std::make_unique<pt::Journal>();
+    pt::Event e{};e.kind=pt::Kind::Stand;e.subject=control;e.first=e.last=10;e.before=e.after=stance;e.from[0]=0xc9e153;
+    journal->Put(e);e.first=e.last=20;journal->Put(e);
+    Check(journal->count==1&&journal->rows[0].times==2&&journal->rows[0].first==10&&journal->rows[0].last==20,"repeats are counted, not stored");
+    e.from[0]=0xcdd22a;journal->Put(e);e.after.wanted=2;journal->Put(e);
+    Check(journal->count==3,"another caller or result is a new line");
+    for(unsigned n=0;n<1500;++n){e.argument=int(n)+1;journal->Put(e);}
+    std::ostringstream lines;journal->Json(lines,true);
+    Check(journal->count==1503&&lines.str().starts_with("{\"installed\":1,\"total\":1503")&&
+          lines.str().find("\"kind\":\"stand\",\"argument\":1500")!=std::string::npos&&
+          lines.str().find("\"wanted\":[0,2],\"before\":[1,1,2,0]")!=std::string::npos,"the newest lines are written");
+    std::cout<<"PASS r843 posture changes name their caller\n";
+    dw::Row r{};r.limits=limits;r.stance=stance;r.mayStand={0,1,1};j->Put(r);std::ostringstream text;j->Json(text);
+    Check(text.str().find("\"wanted\":[2,0],\"prone\":[1,1,2,0],\"mayStand\":[0,1,1]}")!=std::string::npos,"the reasons are written");
     Check(text.str().find("[2,1,1,1,0]")!=std::string::npos,"the block is written out");
     Check(text.str().find("\"game\":[0,0,0,0,0]")!=std::string::npos,"the game's own input is written beside the pointer");
 }

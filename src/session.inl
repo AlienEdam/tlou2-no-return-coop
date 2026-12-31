@@ -142,6 +142,7 @@ std::string BuildLiveStatus(const LiveStatusSample& sample){
        <<",\"playerHitFeedback\":"<<player_feedback::journal.Json();
     victim_camera::Status(out);
     out<<",\"downedWatch\":";downed_watch::journal.Json(out);
+    out<<",\"postureTrace\":";posture_trace::journal.Json(out,posture_trace::native::installed);
     out<<",\"ownArrows\":";player_throw_arrow::journal.Json(out);
     out<<",\"enemyDetail\":";enemy_detail::journal.Json(out);
     out<<",\"healthWrites\":";health_writes::journal.Json(out,native_join::native::game);

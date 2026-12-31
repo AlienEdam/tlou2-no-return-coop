@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <ostream>
+#include "posture_trace.hpp"
 
 // r815 play 5: a downed player lost camera and movement, and nothing was
 // recorded past the first 1.5 s. This reads the whole down and 5 s after it.
@@ -58,6 +59,8 @@ struct Row {
     long gameX{},gameY{};unsigned gameMoves{},gameKeys{},gamePackets{};
     std::array<float,3> body{},view{},forward{};
     Limits limits{};
+    posture_trace::State stance{};
+    std::array<int,3> mayStand{-1,-1,-1}; // Player, room to stand, room to crouch.
 };
 struct Journal {
     static constexpr unsigned Limit=2048;
@@ -105,7 +108,9 @@ struct Journal {
                 }
                 out<<"]}";
             }
-            out<<"]}";
+            out<<"],\"wanted\":["<<r.stance.before<<','<<r.stance.wanted<<"],\"prone\":";
+            posture_trace::Journal::Write(out,r.stance.prone);
+            out<<",\"mayStand\":["<<r.mayStand[0]<<','<<r.mayStand[1]<<','<<r.mayStand[2]<<"]}";
         }
         out<<"]}";
     }
