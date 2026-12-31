@@ -284,7 +284,7 @@ class Theater(Vm):
 
 def theater(directory):
     for phase in (1,2):
-        code = program(directory / f"ss-theater-infected-fight-{23+phase}.bin")
+        code = program(directory / f"ss-theater-infected-fight-{22+phase}.bin")
         solo = Theater(phase,False)
         solo.run(code,0)
         assert solo.stock == 1 and not solo.spawned
