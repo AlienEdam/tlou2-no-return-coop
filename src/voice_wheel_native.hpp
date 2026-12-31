@@ -32,7 +32,7 @@ inline std::atomic<Id> opened{},spoken{},refused{},faults{};
 inline std::atomic<unsigned> lastSlot{},lastResult{},lastBlock{};
 // How often each reason stopped the held key, and which widget had the focus.
 inline std::array<std::atomic<Id>,static_cast<unsigned>(Block::Count)> blocks{};
-inline std::atomic<Id> focusName{},focusOwner{},hiddenFocus{};
+inline std::atomic<Id> focusName{},focusOwner{},hiddenFocus{},emptyFocus{};
 inline int key='O';
 
 inline bool Verify(Ptr base){
@@ -119,6 +119,8 @@ inline bool Seen(Ptr widget,bool& on){
     __try{return Visibility(widget,on);}
     __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+constexpr bool NoSelection(Id focused){return focused==stock::sid("noFocus");}
+static_assert(NoSelection(6090936971669266190ull)); // The id both PCs recorded.
 struct Game {
     POINT cursor{};
     bool Available()const{return available;}
@@ -139,6 +141,9 @@ struct Game {
         if(!focus)return false;
         Id name{},owner{};mem::Read(focus+0x128,name);mem::Read(focus+0xc0,owner);
         focusName=name;focusOwner=owner;
+        // Stock parks the focus on an empty item of this name when nothing is selected.
+        // In r842 play it blocked the key on both PCs for the whole session.
+        if(NoSelection(name)){++emptyFocus;return false;}
         for(unsigned i=0;focus&&i<24;++i){
             bool on{};
             if(!Seen(focus,on))return true;
@@ -210,7 +215,7 @@ inline std::string Status(){
     std::string stopped;
     for(unsigned i=1;i<blocks.size();++i)stopped+=(i>1?",\"":"\"")+std::string(BlockNames[i])+"\":"+std::to_string(blocks[i].load());
     return "{\"blocks\":{"+stopped+"},\"focusName\":\""+std::to_string(focusName.load())+"\",\"focusOwner\":\""+std::to_string(focusOwner.load())+
-        "\",\"hiddenFocus\":"+std::to_string(hiddenFocus.load())+",\"available\":"+std::string(available?"true":"false")+",\"opened\":"+std::to_string(opened.load())+
+        "\",\"hiddenFocus\":"+std::to_string(hiddenFocus.load())+",\"emptyFocus\":"+std::to_string(emptyFocus.load())+",\"available\":"+std::string(available?"true":"false")+",\"opened\":"+std::to_string(opened.load())+
         ",\"spoken\":"+std::to_string(spoken.load())+",\"refused\":"+std::to_string(refused.load())+
         ",\"faults\":"+std::to_string(faults.load())+",\"lastBlock\":\""+BlockNames[lastBlock.load()]+"\",\"lastSlot\":"+std::to_string(lastSlot.load())+
         ",\"lastResult\":\""+std::string(lastSlot.load()?ping_voice::SubmissionNames[result]:"none")+"\"}";

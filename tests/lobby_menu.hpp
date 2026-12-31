@@ -223,6 +223,23 @@ inline void Views(){
     }
     in.guest=in.joined=false;v=view();Check(v.picture[1][0]==none&&v.picture[1][1]==none,"no picture of a partner who is not here");
     std::cout<<"PASS r842 lobby pictures for all characters\n";
+    // Every skin in the game's list shows its own picture for its own character only.
+    std::set<std::uint32_t> seen;std::uint64_t before{};
+    for(const auto& row:setup::LookPictures){
+        Check(row.look>before,"looks are sorted and unique");before=row.look;
+        const std::string_view path=row.path;unsigned owners{};
+        for(std::uint32_t c=0;c<setup::CharacterNames.size();++c){
+            const std::string_view base=setup::CharacterPictures[c];
+            const bool own=path.starts_with(base.substr(0,base.rfind('/')+1));
+            Check(std::string_view(setup::PictureOf(c,row.look))==(own?path:base),"a skin of another character is not shown");
+            if(!own)continue;
+            ++owners;seen.insert(c);in={};in.joined=in.guest=true;in.mine={c,1,false};in.theirs={c,row.look,true};v=view();
+            Check(v.picture[0][setup::LowPicture(c)]==path&&v.picture[1][setup::LowPicture(c)]==base,"each card shows its own skin");
+        }
+        Check(owners==1,"one character per skin");
+    }
+    Check(seen.size()==12&&std::size(setup::LookPictures)==78,"skins of every character");
+    std::cout<<"PASS r843 lobby shows the chosen skin of both players\n";
     std::cout<<"PASS r835 lobby buttons, names and ready states for both players\n";
 }
 

@@ -11,7 +11,8 @@
 // recorded past the first 1.5 s. This reads the whole down and 5 s after it.
 namespace standalone::downed_watch {
 using Id=std::uint64_t;
-inline constexpr Id Every=100,After=5000;
+inline constexpr Id Every=100,After=5000,Stuck=60000;
+inline constexpr int Flat=1; // coop_revive_play::retail::Prone
 // Joypad::DisableCommands keeps one list per kind and priority on the
 // controller. Kind 1 allows only its names. Kind 2 blocks its names.
 inline constexpr std::uintptr_t Controllers=0x4250bb8,First=0x520,Stride=0x2570,Player=2;
@@ -63,15 +64,18 @@ struct Journal {
     bool enabled{};
     std::mutex lock;
     std::array<Row,Limit> rows{};
-    Id count{},next{},until{},episode{},binding{};
+    Id count{},next{},until{},episode{},binding{},downAt{};
     // Script frame only. Says whether this frame should be read.
     bool Due(Id now,bool down,Id ep,Id bind){
         if(!enabled)return false;
-        if(down){until=now+After;episode=ep;binding=bind;}
+        if(down){downAt=now;until=now+After;episode=ep;binding=bind;}
         if(!until||now>until||now<next)return false;
         next=now+Every;return true;
     }
-    void Put(Row r){r.episode=episode;r.binding=binding;std::lock_guard guard(lock);rows[count++%Limit]=r;}
+    void Put(Row r){
+        // r842 play: revived, still prone, and free only a minute later.
+        if(!r.down&&r.posture==Flat&&r.tick<downAt+Stuck)until=r.tick+After;
+        r.episode=episode;r.binding=binding;std::lock_guard guard(lock);rows[count++%Limit]=r;}
     void Json(std::ostream& out){
         struct Copy {decltype(rows) r;Id total;};
         auto copy=std::make_unique<Copy>();

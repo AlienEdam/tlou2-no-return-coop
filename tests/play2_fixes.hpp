@@ -139,6 +139,15 @@ inline void Downed(){
     }
     Check(during>=220&&later>=40&&later<=52,"the whole down and five seconds after it are read");
     Check(j->rows[j->count-1].episode==92,"the time after a down keeps its episode");
+    // Revived but still on the ground: keep reading until up, for at most a minute.
+    for(const Id up:{Id{20000},Id{900000}}){
+        auto k=std::make_unique<dw::Journal>();k->enabled=true;Id last{};
+        for(Id t=1000;t<=120000;t+=16){
+            const bool down=t<5000;
+            if(k->Due(t,down,down?93:0,1)){dw::Row r{};r.tick=t;r.down=down;r.posture=down||t<up?dw::Flat:3;k->Put(r);last=t;}
+        }
+        Check(up==20000?last>=24800&&last<=25100:last>=69500&&last<=70100,"a stuck player is read until it is up, or for a minute");
+    }
     constexpr Id camera=11,move=22,image=0x140000000,manager=0x10000,set=0x20000,row=0x30000;
     std::map<std::uintptr_t,std::vector<std::uint8_t>> memory;
     const auto put=[&](std::uintptr_t at,const auto& v){auto& b=memory[at];b.resize(sizeof v);std::memcpy(b.data(),&v,sizeof v);};

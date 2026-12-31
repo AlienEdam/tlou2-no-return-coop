@@ -23,7 +23,7 @@ struct Screen {
                 Need(i==patient,"the helper's own posture cannot be commanded by patient recovery");
                 Need((i?view.remoteRescuedEpisode:view.localRescuedEpisode)==rise[i].episode,
                      "no native posture read or request before the matching health acknowledgement");
-                if(firstRequest&&now-firstRequest>=1100){uprightAt=now;++readbacks;return true;}
+                if(firstRequest&&now-firstRequest>=1100){if(!uprightAt){uprightAt=now;++readbacks;}return true;}
                 if(request){
                     Need(!lastRequest||now-lastRequest>=150,"a pending native posture is not restarted each service frame");
                     if(!firstRequest)firstRequest=now;
@@ -33,7 +33,7 @@ struct Screen {
             });
         }
         const auto exits=output.confirmed;
-        show.Tick(view,actors,now,output,rise[show.pair.patient].until!=0);
+        show.Tick(view,actors,now,output,rise[show.pair.patient].Rising(now)); // As PoseFrame does.
         if(show.exiting&&now>=show.end){
             const auto pose=show.authored->AtTime({t::Clips,t::StageRoles},5.f,float(now-show.exitBegan)*.001f);
             heldFinalFrame|=pose.phase[0]==1.f&&pose.phase[1]==1.f;
@@ -118,7 +118,9 @@ inline void Guardrails(bool remote){
     upright.Tick(v,remote?1u:0u,patient,950,alreadyUp);restore();
     upright.Tick(v,remote?1u:0u,patient,975,alreadyUp);
     upright.Tick(v,remote?1u:0u,patient,976,alreadyUp);
-    Need(probes==1&&upright.confirmed&&!upright.until,"an already upright patient is released on the first readback");
+    Need(probes==(remote?1u:2u)&&upright.confirmed&&!upright.Rising(976),"an already upright patient frees the finish on the first readback");
+    upright.Tick(v,remote?1u:0u,patient,1700,alreadyUp);
+    Need(!upright.until,"an already upright patient is released once it stayed up");
     v=Held(remote);(remote?v.remoteEpisode:v.localEpisode)=13;tick(1000);
     restore();(remote?v.remoteRescuedEpisode:v.localRescuedEpisode)=13;tick(1100);
     Need(commands==2&&rise.until,"a genuine second down and rescue starts its own transition");
@@ -172,14 +174,14 @@ inline void NativeDecision(bool remote){
     Need(commands==1&&dispatches==3&&reads>10&&!rise.until,
          "unreadable posture retries two failed native dispatches, delivers one blind Stand and observes a bounded readback");
     rise={};view=Held(remote);tick(2000);posture=1;Finished(view,remote);tick(2050);
-    posture=0;tick(2300);
+    posture=0;tick(2300);tick(2800);
     Need(commands==1&&!rise.until,"an initially upright patient receives no command even after deliberately going prone");
     rise={};view=Held(remote);tick(3000);posture.reset();Finished(view,remote);tick(3050);
     posture=0;tick(3200);
     Need(commands==3&&rise.until,"after a single blind attempt only a readable low stance can authorize another request");
     if(remote)x+=.35f;else movingInput=true;
     tick(3350);
-    posture.reset();tick(3600);
+    posture.reset();tick(3600);tick(4100);
     Need(commands==3&&!rise.until,"the owner's movement input and observer's patient displacement each end retries before another stance override");
     // r826 play: revived but flat on the ground, with a movement key held.
     rise={};view=Held(remote);commands=0;movingInput=false;tick(20000);posture=2;Finished(view,remote);tick(20050);
@@ -191,7 +193,22 @@ inline void NativeDecision(bool remote){
         for(rv::Id ms=25025;ms<=31000;ms+=25)tick(ms);
         Need(!rise.until&&commands<70,"stand requests for a stuck patient are bounded");
         rise={};view=Held(remote);tick(40000);posture=2;Finished(view,remote);tick(40050);tick(43000);
-        x+=.35f;tick(43200);Need(!rise.until,"crawling away ends the requests");
+        x+=.35f;tick(43200);Need(rise.until!=0,"crawling is not getting up");
+        for(rv::Id ms=43225;ms<=51000;ms+=25){x+=.02f;tick(ms);}
+        Need(!rise.until,"requests while crawling are bounded");
+        // r842 play: a key held, up for a moment, back on the ground, then crawling.
+        rise={};view=Held(remote);tick(70000);posture=2;commands=0;Finished(view,remote);movingInput=true;tick(70050);
+        for(rv::Id ms=70075;ms<=71500;ms+=25){
+            posture=(ms>=70250&&ms<70350)||(ms>=70575&&ms<70675)?1:2;x+=.02f;tick(ms);
+        }
+        Need(rise.until!=0&&commands>=6,"a player who fell back is still asked to stand");
+        posture=1;for(rv::Id ms=71525;ms<=72100;ms+=25)tick(ms);
+        Need(rise.until!=0,"up has to last");
+        const auto asked=commands;for(rv::Id ms=72125;ms<=72300;ms+=25)tick(ms);
+        Need(!rise.until&&commands==asked,"standing for a while ends the requests");
+        posture=2;for(rv::Id ms=72325;ms<=74000;ms+=25)tick(ms);
+        Need(commands==asked,"going prone on purpose later is left alone");
+        movingInput=false;
         // r827 review: the revived player helps the partner from the ground two seconds later.
         rise={};view=Held(remote);tick(60000);posture=2;Finished(view,remote);tick(60050);tick(62000);
         Need(rise.until!=0,"still asked to stand before helping");
@@ -200,7 +217,7 @@ inline void NativeDecision(bool remote){
         view.helping=false;for(rv::Id ms=64025;ms<=66000;ms+=25)tick(ms);
         Need(commands==before&&!rise.until,"helping the partner ends the requests for good");
         rise={};view=Held(remote);tick(50000);posture=2;Finished(view,remote);tick(50050);tick(53000);
-        posture=1;tick(53025);Need(!rise.until,"standing ends the requests");
+        posture=1;tick(53025);tick(53750);Need(!rise.until,"standing ends the requests");
     }
 }
 
@@ -208,6 +225,7 @@ inline void Run(){
     for(bool hostPatient:{false,true})SignedRescue(hostPatient);
     for(bool remote:{false,true}){Guardrails(remote);NativeDecision(remote);}
     std::cout<<"PASS r261 confirmed revive raises the patient under the authored finish on both seats\n";
+    std::cout<<"PASS r843 a revived player who drops back to the ground is asked to stand again\n";
     std::cout<<"PASS r261 revive handoff rejects stale, cancelled and replaced patients\n";
 }
 }

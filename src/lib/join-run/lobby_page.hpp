@@ -189,6 +189,18 @@ inline constexpr std::array<const char*,12> CharacterPictures{
     "streaming/character-select/joel/joel-icon.png","streaming/character-select/lev/lev-icon.png","streaming/character-select/tommy/tommy-icon.png",
     "streaming/character-select/yara/yara-icon.png","streaming/character-select/jesse/jesse-icon.png","streaming/character-select/manny/manny-icon.png",
     "streaming/character-select/mel/mel-icon.png","streaming/character-select/marlene/marlene-icon.png","streaming/character-select/bill/bill-icon.png"};
+struct LookPicture {std::uint64_t look;const char* path;};
+inline constexpr LookPicture LookPictures[]={
+#include "look_pictures.inl"
+};
+// The picture of the chosen skin. An unknown skin, or one of another character, gets the default outfit.
+inline const char* PictureOf(std::uint32_t character,std::uint64_t look){
+    const std::string_view base=CharacterPictures[character];
+    const auto folder=base.substr(0,base.rfind('/')+1);
+    const auto* end=std::end(LookPictures);
+    const auto* row=std::lower_bound(std::begin(LookPictures),end,look,[](const LookPicture& a,std::uint64_t id){return a.look<id;});
+    return row!=end&&row->look==look&&std::string_view(row->path).starts_with(folder)?row->path:CharacterPictures[character];
+}
 inline constexpr bool LowPicture(std::uint32_t character){return character==4||character==6;} // Lev and Yara.
 // Everything the page shows, worked out without the game so it can be checked alone.
 struct LobbyView {
@@ -218,7 +230,7 @@ inline LobbyView DescribeLobby(const LobbyInput& in){
     v.text[GuestName]=in.joined?name(guest):"WAITING...";
     if(in.joined&&!guest.ready)v.text[GuestState]="NOT READY";
     v.ready={host.Chosen(),in.joined&&guest.ready};
-    const auto show=[&](unsigned card,const Seat& s){if(s.Chosen())v.picture[card][LowPicture(s.character)]=CharacterPictures[s.character];};
+    const auto show=[&](unsigned card,const Seat& s){if(s.Chosen())v.picture[card][LowPicture(s.character)]=PictureOf(s.character,s.look);};
     show(0,host);if(in.joined)show(1,guest);
     const bool leaving=in.guest&&(in.theirs.starting||in.theirs.launched);
     if(in.guest){

@@ -91,8 +91,10 @@ struct NativeCast {
                     if(!Control(vm,retail::Stand))return false;
                     ++patientStandRequests[i];return true;
                 });
-            if(result==RiseResult::Standing)++patientStandReadbacks[i];
-            if(result==RiseResult::Moving)++patientMovementExits[i];
+            // Once each time the player gets up, not on every frame it stays up.
+            if(!stance.counted&&result==RiseResult::Standing)++patientStandReadbacks[i];
+            if(!stance.counted&&result==RiseResult::Moving)++patientMovementExits[i];
+            stance.counted=result!=RiseResult::Waiting||(stance.counted&&!stance.flat);
             return result!=RiseResult::Waiting;
         });
     }

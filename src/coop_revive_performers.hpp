@@ -41,6 +41,7 @@ inline bool FirstDown(const coop_revive::View& v,Id previous){
 enum class RiseResult { Waiting,Standing,Moving };
 struct PatientStance {
     bool attempted{},dispatched{},flat{};
+    bool owner{},counted{}; // Owner: this PC's own player.
     float startX{},startZ{};
     template<class Posture,class MoveInput,class Stand>
     RiseResult Advance(std::optional<Posture> posture,Posture upright,Posture prone,bool request,float x,float z,MoveInput moveInput,Stand stand){
@@ -50,7 +51,9 @@ struct PatientStance {
         // is unavailable. Later requests require a positive low-posture read.
         // A key press is not movement while the body is still flat. In r826 play
         // that ended the requests and left the patient stuck on the ground.
-        if(attempted&&(std::hypot(x-startX,z-startZ)>.30f||(!flat&&moveInput()))){flat=false;return RiseResult::Moving;}
+        // Crawling is not getting up either. In r842 play the host held a key, crawled
+        // away between two requests and stayed on the ground for a minute.
+        if(attempted&&((std::hypot(x-startX,z-startZ)>.30f&&!(owner&&flat))||(!flat&&moveInput()))){flat=false;return RiseResult::Moving;}
         if(request&&(posture||!dispatched)){
             if(!attempted){attempted=true;startX=x;startZ=z;}
             if(stand())dispatched=true;
@@ -62,23 +65,23 @@ struct PatientStance {
 // change on the same confirmed rescue, before the upright overlay fades away.
 struct PatientRise {
     Body body{};
-    static constexpr Id RiseMs=1300,FlatMs=10000;
-    Id binding{},episode{},until{},retryAt{},began{};
+    static constexpr Id RiseMs=1300,FlatMs=10000,SettleMs=700;
+    Id binding{},episode{},until{},retryAt{},began{},upAt{};
     bool observedDown{},confirmed{};
     PatientStance stance{};
     // The authored finish waits only for the ordinary rise.
-    bool Rising(Id now)const{return until&&now-began<RiseMs;}
+    bool Rising(Id now)const{return until&&!upAt&&now-began<RiseMs;}
     bool NeedsFrame(Id rescued)const{return until||(observedDown&&!confirmed&&episode==rescued);}
     template<class Stand> void Tick(const coop_revive::View& v,unsigned seat,const Body& current,Id now,Stand stand){
         const auto id=seat?v.remoteEpisode:v.localEpisode;
         if(!current||!v.binding||!id||v.terminal){*this={};return;}
         if(current!=body||v.binding!=binding||episode!=id){
-            *this={};body=current;binding=v.binding;episode=id;
+            *this={};body=current;binding=v.binding;episode=id;stance.owner=!seat;
         }
         if(seat?v.remoteDown:v.localDown){observedDown=true;return;}
         const auto rescued=seat?v.remoteRescuedEpisode:v.localRescuedEpisode;
         if(rescued!=episode||!observedDown)return;
-        if(until&&now>=until&&!(!seat&&stance.flat&&now-began<FlatMs))until=0;
+        if(until&&now>=until&&!(!seat&&(stance.flat||upAt)&&now-began<FlatMs))until=0;
         if(seat&&!v.negotiated)return;
         if(!confirmed){
             confirmed=true;began=now;until=now+RiseMs;
@@ -86,8 +89,16 @@ struct PatientRise {
         // Helping from the ground keeps this player prone. The rescue owns their posture.
         if(!seat&&v.helping)until=0;
         if(!until)return;
-        const bool request=now>=retryAt;
-        if(stand(request)){until=0;return;}
+        // The game can put the player back on the ground right after it stood up, so
+        // up only counts once it has lasted. Until then nothing new is asked.
+        const bool request=now>=retryAt&&(!upAt||stance.flat);
+        if(stand(request)){
+            if(!upAt)upAt=now;
+            if(seat||now-upAt>=SettleMs)until=0;
+            return;
+        }
+        if(upAt&&stance.flat)upAt=0;
+        else if(upAt&&now-upAt>=SettleMs){until=0;return;}
         if(request)retryAt=now+150;
     }
 };
