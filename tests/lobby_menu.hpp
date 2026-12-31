@@ -1,5 +1,6 @@
 #pragma once
 #include "setup_menu.hpp"
+#include <map>
 #include <set>
 
 namespace lobby_tests {
@@ -240,6 +241,48 @@ inline void Views(){
     }
     Check(seen.size()==12&&std::size(setup::LookPictures)==78,"skins of every character");
     std::cout<<"PASS r843 lobby shows the chosen skin of both players\n";
+    // A skin from another mod is found in the list the game has loaded.
+    {
+        std::map<std::uintptr_t,std::uint8_t> memory;
+        const auto put=[&](std::uintptr_t at,const auto& value){
+            std::uint8_t raw[sizeof value];std::memcpy(raw,&value,sizeof value);for(auto b:raw)memory[at++]=b;
+        };
+        const auto letters=[&](std::uintptr_t at,const std::string& s){for(char c:s)memory[at++]=std::uint8_t(c);memory[at]=0;};
+        const auto read=[&](std::uintptr_t at,auto& value){
+            std::uint8_t raw[sizeof value];
+            for(auto& b:raw){const auto i=memory.find(at++);if(i==memory.end())return false;b=i->second;}
+            std::memcpy(&value,raw,sizeof value);return true;
+        };
+        using Ptr=std::uintptr_t;constexpr std::uint64_t modded=0x1b8811323cbfdd13;
+        const std::string lake="streaming/character-select/ellie/ellie-icon-aquarium.png";
+        put(0x100,Ptr{0x200});put(0x108,std::int32_t{2});put(0x200,Ptr{0x300});put(0x208,Ptr{0x400});
+        put(0x30c,std::uint32_t{1});put(0x338,Ptr{0x500});put(0x500,Ptr{0x520});put(0x508,std::int32_t{1});put(0x520,Ptr{0x600});
+        put(0x40c,std::uint32_t{0});put(0x438,Ptr{0x540});put(0x540,Ptr{0x560});put(0x548,std::int32_t{2});
+        put(0x560,Ptr{0x600});put(0x568,Ptr{0x700});
+        put(0x600,std::uint64_t{5});put(0x610,Ptr{0x800});put(0x700,modded);put(0x710,Ptr{0x900});
+        letters(0x800,"streaming/character-select/abby/abby-icon.png");letters(0x900,lake);
+        const auto find=[&](std::uint32_t c,std::uint64_t look){return setup::LivePicture(0x100,c,look,read);};
+        Check(!setup::KnownLook(modded)&&find(0,modded)==lake,"the added skin's own picture");
+        Check(find(1,modded).empty()&&find(2,modded).empty()&&find(0,7).empty()&&find(0,0).empty()&&find(12,modded).empty(),"another character, unknown and empty skins");
+        Check(find(1,5)=="streaming/character-select/abby/abby-icon.png"&&find(0,5).empty(),"a picture outside the character's folder is refused");
+        Check(setup::LivePicture(0,0,modded,read).empty()&&setup::LivePicture(0x5000,0,modded,read).empty(),"no list");
+        letters(0x900,std::string(200,'x'));Check(find(0,modded).empty(),"an endless path is refused");
+        letters(0x900,lake+" ");Check(find(0,modded).empty(),"a path with a space is refused");
+        letters(0x900,lake);put(0x548,std::int32_t{100000});Check(find(0,modded).empty(),"an impossible count is refused");put(0x548,std::int32_t{2});
+        ui::SkinPictures cache;unsigned asked{};bool ready{};
+        const auto lookup=[&](std::uint32_t c,std::uint64_t look){++asked;return ready?find(c,look):std::string{};};
+        const setup::Seat seat{0,modded,false};
+        Check(!cache.Get(seat,1000,lookup)&&!cache.Get(seat,1500,lookup)&&asked==1,"a list that is not loaded is not asked every frame");
+        ready=true;const char* found=cache.Get(seat,2000,lookup);
+        Check(found&&found==lake&&cache.Get(seat,9000,lookup)==found&&asked==2,"found once and kept");
+        Check(!cache.Get({},9000,lookup)&&!cache.Get({0,setup::LookPictures[0].look,false},9000,lookup)&&asked==2,"original skins are not looked up");
+        for(bool guest:{false,true}){
+            in={};in.joined=true;in.guest=guest;in.mine=seat;in.theirs={0,setup::LookPictures[0].look,true};in.myPicture=found;v=view();
+            Check(v.picture[guest][0]==std::string_view(lake)&&v.picture[!guest][0]!=std::string_view(lake),"on the right card");
+        }
+        in={};in.mine=seat;v=view();Check(v.picture[0][0]==std::string_view(setup::CharacterPictures[0]),"the default outfit when it cannot be found");
+    }
+    std::cout<<"PASS r844 lobby shows skins added by other mods\n";
     std::cout<<"PASS r835 lobby buttons, names and ready states for both players\n";
 }
 

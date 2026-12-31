@@ -89,6 +89,29 @@ inline bool SetPicture(std::uintptr_t widget,const char* path) {
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+inline std::uintptr_t SelectionList(){
+    __try{return reinterpret_cast<std::uintptr_t(__fastcall*)()>(native::game+pin::SelectionList.rva)();}
+    __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+}
+// Pictures found so far. The card compares addresses, so a path keeps its own.
+struct SkinPictures {
+    struct Entry {std::uint32_t character;std::uint64_t look;std::string path;std::uint64_t next;};
+    std::list<Entry> entries;
+    template<class Find> const char* Get(const setup::Seat& s,std::uint64_t now,Find find){
+        if(!s.Chosen()||!s.look||setup::KnownLook(s.look))return nullptr;
+        auto at=std::find_if(entries.begin(),entries.end(),[&](const Entry& e){return e.character==s.character&&e.look==s.look;});
+        if(at==entries.end()){
+            if(entries.size()>=64)return nullptr;
+            at=entries.insert(entries.end(),{s.character,s.look,{},0});
+        }
+        if(at->path.empty()&&now>=at->next){at->next=now+1000;at->path=find(s.character,s.look);}
+        return at->path.empty()?nullptr:at->path.c_str();
+    }
+};
+inline SkinPictures skinPictures; // Game menu thread only.
+inline std::string FindSkinPicture(std::uint32_t character,std::uint64_t look){
+    return setup::LivePicture(SelectionList(),character,look,[](std::uintptr_t at,auto& value){return native::Read(at,value);});
+}
 struct LobbyOps {
     StackGetter stack=&Stack;
     const char* (*blocker)(void*)=&MenuBlocker;
@@ -100,6 +123,7 @@ struct LobbyOps {
     void (*show)(std::uintptr_t,bool)=&ShowWidget;
     bool (*focus)(std::uintptr_t)=&native::TakeFocus;
     bool (*picture)(std::uintptr_t,const char*)=&SetPicture;
+    std::string (*skin)(std::uint32_t,std::uint64_t)=&FindSkinPicture;
 };
 inline const char* LobbyLabel(std::uint64_t id){
     for(unsigned i=0;i<menu::LobbyLabels.size();++i)if(id==menu::Sid(menu::LobbyLabels[i])){
@@ -133,6 +157,7 @@ inline void DrawLobby(const LobbyOps& ops,std::uintptr_t page,std::uint64_t now)
     }
     in.busy=lobbyUi.Busy();in.codeReady=!lobbyUi.pending&&!lobbyUi.code.empty();in.copied=lobbyUi.copied;
     in.advice=lobbyUi.advice;in.notice=lobbyUi.notice;
+    in.myPicture=skinPictures.Get(in.mine,now,ops.skin);in.theirPicture=skinPictures.Get(in.theirs,now,ops.skin);
     const auto view=setup::DescribeLobby(in);
     for(unsigned i=0;i<menu::LobbyTexts;++i)if(view.text[i]!=lobbyUi.text[i]){
         if(ops.text(ops.find(page,menu::LobbyTextNames[i]),view.text[i].c_str()))lobbyUi.text[i]=view.text[i];

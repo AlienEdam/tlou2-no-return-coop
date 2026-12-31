@@ -13,6 +13,7 @@
 #include "lobby_worker.hpp"
 #include "../action-follow/look_catalog.hpp"
 #include "../../third_party/minhook/include/MinHook.h"
+#include <list>
 #include <unordered_map>
 
 namespace native_join::ui {

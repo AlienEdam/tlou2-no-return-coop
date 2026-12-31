@@ -2,6 +2,8 @@
 #include "menu_document.hpp"
 #include "setup_exchange.hpp"
 #include <algorithm>
+#include <iterator>
+#include <string>
 
 // The lobby of JoinFlow=3 is a stock page that retail never opens: a leftover
 // four-button menu from a demo. Its document is rearranged in memory while it is
@@ -201,6 +203,38 @@ inline const char* PictureOf(std::uint32_t character,std::uint64_t look){
     const auto* row=std::lower_bound(std::begin(LookPictures),end,look,[](const LookPicture& a,std::uint64_t id){return a.look<id;});
     return row!=end&&row->look==look&&std::string_view(row->path).starts_with(folder)?row->path:CharacterPictures[character];
 }
+inline bool KnownLook(std::uint64_t look){
+    const auto* end=std::end(LookPictures);
+    const auto* row=std::lower_bound(std::begin(LookPictures),end,look,[](const LookPicture& a,std::uint64_t id){return a.look<id;});
+    return row!=end&&row->look==look;
+}
+// A skin added by another mod: the list this game has loaded names its picture.
+// The list holds one entry per character, each with its own rows of skins.
+template<class Read> std::string LivePicture(std::uintptr_t list,std::uint32_t character,std::uint64_t look,Read read){
+    if(!list||character>=std::size(CharacterPictures)||!look)return {};
+    std::uintptr_t entries{};std::int32_t count{};
+    if(!read(list,entries)||!read(list+8,count)||!entries||count<=0||count>64)return {};
+    for(std::int32_t i=0;i<count;++i){
+        std::uintptr_t entry{},rows{},row{},text{};std::uint32_t number{};std::int32_t skins{};
+        if(!read(entries+8ull*i,entry)||!entry||!read(entry+0xc,number)||number!=character)continue;
+        if(!read(entry+0x38,rows)||!rows||!read(rows,row)||!row||!read(rows+8,skins)||skins<=0||skins>256)return {};
+        for(std::int32_t k=0;k<skins;++k){
+            std::uintptr_t skin{};std::uint64_t id{};
+            if(!read(row+8ull*k,skin)||!skin||!read(skin,id)||id!=look)continue;
+            if(!read(skin+0x10,text)||!text)return {};
+            std::string path;
+            for(char c{};path.size()<96;path+=c){
+                if(!read(text+path.size(),c))return {};
+                if(!c)break;
+                if(c<=' '||c>'~')return {};
+            }
+            const std::string_view base=CharacterPictures[character];
+            return path.starts_with(base.substr(0,base.rfind('/')+1))&&path.ends_with(".png")?path:std::string{};
+        }
+        return {};
+    }
+    return {};
+}
 inline constexpr bool LowPicture(std::uint32_t character){return character==4||character==6;} // Lev and Yara.
 // Everything the page shows, worked out without the game so it can be checked alone.
 struct LobbyView {
@@ -213,6 +247,7 @@ struct LobbyView {
 struct LobbyInput {
     bool guest{},joined{},busy{}; // busy: another page is open or closing.
     Seat mine,theirs;
+    const char* myPicture{};const char* theirPicture{}; // Of a skin that is not in the original game.
     // The host's code: whether it can be copied now, was copied, and what the connection says.
     bool codeReady{},copied{};
     std::string advice;
@@ -230,8 +265,10 @@ inline LobbyView DescribeLobby(const LobbyInput& in){
     v.text[GuestName]=in.joined?name(guest):"WAITING...";
     if(in.joined&&!guest.ready)v.text[GuestState]="NOT READY";
     v.ready={host.Chosen(),in.joined&&guest.ready};
-    const auto show=[&](unsigned card,const Seat& s){if(s.Chosen())v.picture[card][LowPicture(s.character)]=PictureOf(s.character,s.look);};
-    show(0,host);if(in.joined)show(1,guest);
+    const auto show=[&](unsigned card,const Seat& s,const char* live){
+        if(s.Chosen())v.picture[card][LowPicture(s.character)]=live?live:PictureOf(s.character,s.look);
+    };
+    show(0,host,in.guest?in.theirPicture:in.myPicture);if(in.joined)show(1,guest,in.guest?in.myPicture:in.theirPicture);
     const bool leaving=in.guest&&(in.theirs.starting||in.theirs.launched);
     if(in.guest){
         v.label={in.mine.ready?"CANCEL READY":"READY","SELECT CHARACTER","LEAVE",""};
