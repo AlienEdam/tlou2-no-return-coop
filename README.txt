@@ -28,11 +28,12 @@ Install
 3. Use the same build on both PCs.
 
 Play
-The default co-op actions are INVITE and JOIN RUN. If both PCs set JoinFlow=2,
-use HOST and JOIN instead. Share the HOST code privately.
+Both players need the same version.
 
-1. The host selects INVITE, shares the copied code privately and enters the hideout.
-2. The guest selects JOIN RUN, types the code with its dash or pastes it, then picks a character.
+1. The host selects HOST and shares the copied code privately.
+2. The guest selects JOIN and types the code with its dash or pastes it.
+   Both players then wait in a lobby. Each picks a character, the guest selects READY
+   and the host selects START RUN.
    LAN and VPN players can still enter the host's IPv4 address instead.
    LAN and VPN use UDP ports 28772 and 28773.
 3. Both players arrive in the host's hideout and pick the encounter from the host's board.

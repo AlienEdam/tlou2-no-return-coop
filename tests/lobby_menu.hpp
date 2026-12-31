@@ -168,6 +168,9 @@ inline void Messages(){
     Check(!valid(true,UINT32_MAX,0,1)&&!valid(true,12,1,0)&&!valid(true,UINT32_MAX,3,0)&&!valid(true,1,1,2)&&!valid(false,1,1,8)&&
           !valid(false,1,1,2)&&!valid(false,1,1,5),"impossible seats refused");
     Message extra;extra.sequence=1;extra.kind=Kind::Lobby;extra.settings.rules=1;Check(!extra.Valid(),"no settings in a lobby message");
+    // Without an INI the lobby is on.
+    const wchar_t* none=L"C:\\no-such-folder-r845\\NoReturnCoop.ini";
+    Check(setup::Flow(none)==3&&setup::Enabled(none)&&setup::Lobby(none),"the lobby is the default");
     // JoinFlow=2 and 3 must never pair, and must say why.
     const auto with=[&](bool on,bool typed,bool outside){setup::lobby=on;return setup::PathBuild(typed,outside);};
     for(bool typed:{false,true})for(bool outside:{false,true}){
